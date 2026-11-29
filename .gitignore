@@ -6,3 +6,4 @@ ui/assets/clawd/
 
 # tools/preview/config-dump build output
 tools/preview/config-dump/target/
+__pycache__/
