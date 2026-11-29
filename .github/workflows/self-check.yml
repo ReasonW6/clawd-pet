@@ -84,9 +84,11 @@ jobs:
           node-version: 22
 
       - name: Install WebKitGTK WebDriver
+        # man-db rebuilds its index after every install, which takes minutes on the runner.
         run: |
+          sudo rm -f /var/lib/man-db/auto-update
           sudo apt-get update
-          sudo apt-get install -y webkit2gtk-driver xvfb fonts-noto-cjk fonts-noto-color-emoji
+          sudo apt-get install -y --no-install-recommends webkit2gtk-driver libgl1-mesa-dri xvfb xauth fonts-noto-cjk fonts-noto-color-emoji
 
       - name: Import animations
         run: |
