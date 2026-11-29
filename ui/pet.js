@@ -1452,6 +1452,17 @@ function toast(text, { sticky = false, ms = TOAST_MS, onClick = null, card = nul
   queueHitRects();
 }
 
+/** Shown at start when the hooks aren't in settings.json. Events reaching the pet say
+ *  otherwise (hooks set up by hand, or in another settings file), so the first one
+ *  takes it down and keeps it from coming, and the bubble is free for the work. */
+const HOOKS_HINT = "还没连上 Claude Code，点这里去设置里安装联动～";
+let heardFromClaude = false;
+
+function heardClaude() {
+  heardFromClaude = true;
+  if (toastText === HOOKS_HINT) clearToast();
+}
+
 function clearToast() {
   clearTimeout(toastTimer);
   toastText = null;
@@ -3065,8 +3076,12 @@ async function boot() {
   collectCheer = (await invoke("collection_known", { slugs: allSlugs }).catch(() => null)) || 0;
   applyConfig(await invoke("get_config"));
 
-  await listen("hook-event", (e) => onHook(e.payload));
+  await listen("hook-event", (e) => {
+    heardClaude();
+    onHook(e.payload);
+  });
   await listen("permission-request", (e) => {
+    heardClaude();
     const req = { id: e.payload.id, payload: e.payload.payload };
     if (req.payload.tool_name === "AskUserQuestion") {
       req.ask = askState(req.payload);
@@ -3162,7 +3177,7 @@ async function boot() {
   setShown(await getCurrentWindow().isVisible());
   if (!(await invoke("hooks_installed"))) {
     setTimeout(() => {
-      toast("还没连上 Claude Code，点这里去设置里安装联动～", { ms: 15000, onClick: () => invoke("open_settings") });
+      if (!heardFromClaude) toast(HOOKS_HINT, { ms: 15000, onClick: () => invoke("open_settings") });
     }, 6000);
   }
 }
