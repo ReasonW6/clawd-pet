@@ -1,0 +1,106 @@
+# Checks a change without a local Windows machine: builds and tests on Windows, starts
+# the pet and screenshots it reacting to hook events, and screenshots the pages in a
+# browser with a stand-in backend (tools/preview). Screenshots are uploaded as artifacts.
+name: Self-check
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: self-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows (check, test, run)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+
+      - name: node --check
+        shell: pwsh
+        run: Get-ChildItem ui/*.js, scripts/*.mjs | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { exit 1 } }
+
+      - name: cargo check
+        working-directory: src-tauri
+        run: cargo check --release
+
+      - name: cargo test
+        working-directory: src-tauri
+        run: cargo test --release --no-fail-fast
+
+      - name: Import animations
+        shell: pwsh
+        # Only the GIFs and manifest of the clawd-400 pack: the pet's own scenes need the
+        # clawd-400 engine to render and are left out here.
+        run: |
+          git clone --depth 1 https://github.com/khiqwq/clawd-400.git "$env:RUNNER_TEMP/clawd-400-src"
+          $pack = "$env:RUNNER_TEMP/clawd-400"
+          New-Item -ItemType Directory -Force $pack | Out-Null
+          Copy-Item -Recurse "$env:RUNNER_TEMP/clawd-400-src/gifs" $pack
+          Copy-Item "$env:RUNNER_TEMP/clawd-400-src/manifest.json" $pack
+          node scripts/import-assets.mjs $pack
+
+      - name: Build
+        run: |
+          npm ci
+          npx tauri build --no-bundle
+
+      - name: Run and screenshot
+        shell: pwsh
+        run: pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out shots/windows
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-screenshots
+          path: shots/windows
+          if-no-files-found: ignore
+
+  web:
+    name: Pages in a browser (stand-in backend)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install WebKitGTK WebDriver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y webkit2gtk-driver xvfb fonts-noto-cjk fonts-noto-color-emoji
+
+      - name: Import animations
+        run: |
+          git clone --depth 1 https://github.com/khiqwq/clawd-400.git "$RUNNER_TEMP/clawd-400-src"
+          mkdir -p "$RUNNER_TEMP/clawd-400"
+          cp -r "$RUNNER_TEMP/clawd-400-src/gifs" "$RUNNER_TEMP/clawd-400-src/manifest.json" "$RUNNER_TEMP/clawd-400/"
+          node scripts/import-assets.mjs "$RUNNER_TEMP/clawd-400"
+
+      - name: Screenshot the scenes
+        run: xvfb-run -a -s "-screen 0 1600x1200x24" python3 tools/preview/shoot.py shots/web
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-screenshots
+          path: shots/web
+          if-no-files-found: ignore
