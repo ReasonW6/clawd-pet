@@ -11,6 +11,8 @@
 //! the key sent wherever it likes. After a change of address the key is filled in again.
 
 use crate::config::{AiConfig, Config};
+use crate::lock::Locked;
+use crate::log::OrLog;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -22,6 +24,9 @@ const PREFIX: &str = "clawd-pet/";
 
 /// Why the vault last turned a key down at startup, for the settings page.
 static TROUBLE: Mutex<Option<String>> = Mutex::new(None);
+/// One change to the vault at a time from this process (`migrate`, `set`, `rename`): a key
+/// is written and read back, or moved, with no other change landing in between.
+static VAULT: Mutex<()> = Mutex::new(());
 
 /// Where each key may go: the file, and provider id -> address.
 static BOUND: Mutex<Option<(PathBuf, Map<String, Value>)>> = Mutex::new(None);
@@ -43,7 +48,7 @@ fn plain_mut<'a>(ai: &'a mut AiConfig, which: &str) -> Option<&'a mut String> {
 /// empty for none.
 pub fn key(plain: &str, which: &str) -> String {
     match plain.trim() {
-        "" => cred::read(&target(which)).ok().flatten().unwrap_or_default().trim().to_owned(),
+        "" => cred::read(&target(which)).or_log(&format!("read the key for {which}")).flatten().unwrap_or_default().trim().to_owned(),
         plain => plain.to_owned(),
     }
 }
@@ -55,13 +60,15 @@ fn store(which: &str, key: &str) -> Result<(), String> {
     cred::write(&target, key)?;
     match cred::read(&target)? {
         Some(back) if back == key => Ok(()),
-        _ => Err("写进去的和读出来的对不上".into()),
+        Some(_) => Err("写进去的和读出来的对不上".into()),
+        None => Err("写进去了，却读不出来".into()),
     }
 }
 
 /// Moves the keys config.json still holds into the vault, taking each out of `ai` only
 /// once the vault has it. Gives back whether `ai` changed (and wants saving).
 pub fn migrate(ai: &mut AiConfig) -> bool {
+    let _vault = VAULT.locked();
     let mut changed = false;
     let mut trouble = None;
     let plains = ai.profiles.iter_mut().map(|(id, p)| (id.as_str(), &mut p.api_key));
@@ -74,10 +81,13 @@ pub fn migrate(ai: &mut AiConfig) -> bool {
                 plain.clear();
                 changed = true;
             }
-            Err(e) => trouble = Some(e),
+            Err(e) => {
+                crate::log::error(format_args!("move the key for {which} into the Credential Manager: {e}"));
+                trouble = Some(e);
+            }
         }
     }
-    *TROUBLE.lock().unwrap() = trouble;
+    *TROUBLE.locked() = trouble;
     changed
 }
 
@@ -86,15 +96,20 @@ pub fn migrate(ai: &mut AiConfig) -> bool {
 /// through. A key that doesn't go in leaves config.json as it was; removing one takes it
 /// out of config.json even when the vault fails, as config.json holds one just then.
 pub fn set(ai: &mut AiConfig, which: &str, key: &str) -> (bool, Result<(), String>) {
+    let _vault = VAULT.locked();
     let key = key.trim();
     if !key.is_empty() {
         if let Err(e) = store(which, key) {
+            crate::log::error(format_args!("store the key for {which}: {e}"));
             return (false, Err(format!("没能存进 Windows 凭据管理器：{e}")));
         }
     }
     let changed = plain_mut(ai, which).is_some_and(|p| !std::mem::take(p).is_empty());
     let done = if key.is_empty() {
-        cred::delete(&target(which)).map_err(|e| format!("没能从 Windows 凭据管理器里删掉：{e}"))
+        cred::delete(&target(which)).map_err(|e| {
+            crate::log::error(format_args!("delete the key for {which}: {e}"));
+            format!("没能从 Windows 凭据管理器里删掉：{e}")
+        })
     } else {
         Ok(())
     };
@@ -118,7 +133,7 @@ pub fn strip_file(path: &Path) {
     }
     if let Ok(text) = serde_json::to_string_pretty(&cfg) {
         if let Err(e) = crate::memory::write(path, &text) {
-            eprintln!("couldn't take the keys out of {}: {e}", path.display());
+            crate::log::error(format_args!("couldn't take the keys out of {}: {e}", path.display()));
         }
     }
 }
@@ -146,6 +161,7 @@ fn strip(cfg: &mut Value, held: impl Fn(&str, &str) -> bool) -> bool {
 /// Moves the key of provider `from` to provider `to` (the settings page turning a
 /// template's settings into a provider of the user's own). Gives back whether `ai` changed.
 pub fn rename(ai: &mut AiConfig, from: &str, to: &str) -> Result<bool, String> {
+    let _vault = VAULT.locked();
     if let Some(key) = cred::read(&target(from))? {
         store(to, &key)?;
         cred::delete(&target(from))?;
@@ -169,7 +185,7 @@ pub fn load_bindings(dir: &Path, builtin: impl Fn(&str, &str) -> bool) {
     let path = dir.join("key-urls.json");
     let mut map = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Map<String, Value>>(&b).ok()).unwrap_or_default();
     let old = rewrite_builtin(&mut map, builtin);
-    *BOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, map));
+    *BOUND.locked() = Some((path, map));
     if old {
         change_bindings(|_| ());
     }
@@ -189,7 +205,7 @@ fn rewrite_builtin(map: &mut Map<String, Value>, builtin: impl Fn(&str, &str) ->
 
 /// The address `which`'s key was saved for, if it is known.
 pub fn bound(which: &str) -> Option<String> {
-    let bound = BOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let bound = BOUND.locked();
     bound.as_ref()?.1.get(which)?.as_str().map(str::to_owned)
 }
 
@@ -208,13 +224,12 @@ pub fn unbind(which: &str) {
 }
 
 fn change_bindings(f: impl FnOnce(&mut Map<String, Value>)) {
-    let mut bound = BOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let mut bound = BOUND.locked();
     let Some((path, map)) = bound.as_mut() else { return };
     f(map);
     if let Ok(text) = serde_json::to_string_pretty(map) {
-        if let Err(e) = crate::memory::write(path, &text) {
-            eprintln!("clawd-pet: could not save {}: {e}", path.display());
-        }
+        // A failure is logged there; the bindings in memory still hold.
+        let _ = crate::memory::write(path, &text);
     }
 }
 
@@ -276,7 +291,7 @@ fn tail(key: &str) -> String {
 /// turned it down, and `trouble` says why.
 pub fn status(ai: &AiConfig) -> Value {
     let mut keys = Map::new();
-    let mut trouble = TROUBLE.lock().unwrap().clone();
+    let mut trouble = TROUBLE.locked().clone();
     match cred::list(PREFIX) {
         Ok(list) => {
             for (which, key) in list {
@@ -325,7 +340,7 @@ mod cred {
             return String::new();
         }
         let blob = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-        let units: Vec<u16> = blob.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        let units: Vec<u16> = blob.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
         String::from_utf16_lossy(&units)
     }
 
@@ -426,6 +441,11 @@ mod tests {
     use super::*;
     use crate::config::AiProfile;
 
+    /// The tests that use the real vault run one after another: it is one store for the
+    /// whole machine, and on the Windows runner a key written while another test wrote,
+    /// read and deleted its own sometimes read back as missing.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
     /// A provider id of the test's own, so that tests running side by side don't meet.
     fn which(name: &str) -> String {
         format!("test-{}-{name}", std::process::id())
@@ -444,6 +464,7 @@ mod tests {
 
     #[test]
     fn round_trip() {
+        let _serial = SERIAL.locked();
         let w = which("round");
         let _cleanup = Cleanup(&[&w]);
         assert_eq!(cred::read(&target(&w)), Ok(None));
@@ -459,6 +480,7 @@ mod tests {
 
     #[test]
     fn migrates_and_strips() {
+        let _serial = SERIAL.locked();
         let w = which("migrate");
         let _cleanup = Cleanup(&[&w]);
         let mut ai = AiConfig::default();
@@ -477,6 +499,7 @@ mod tests {
 
     #[test]
     fn sets_renames_and_removes() {
+        let _serial = SERIAL.locked();
         let (a, b) = (which("from"), which("to"));
         let _cleanup = Cleanup(&[&a, &b]);
         let mut ai = AiConfig::default();

@@ -7,6 +7,8 @@
 //! keystrokes are never read.
 
 use crate::config::Config;
+use crate::lock::Locked;
+use crate::log::OrLog;
 use notify::event::{ModifyKind, RenameMode};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{json, Value};
@@ -37,13 +39,13 @@ impl Events {
     }
 
     fn emit_now(&self, kind: &'static str, detail: Value) {
-        let _ = self.app.emit("user-event", json!({ "kind": kind, "detail": detail }));
+        self.app.emit("user-event", json!({ "kind": kind, "detail": detail })).or_log("emit user-event");
     }
 
     /// Emit unless the same kind fired within the cooldown.
     fn emit(&self, kind: &'static str, detail: Value) {
         {
-            let mut last = self.last.lock().unwrap();
+            let mut last = self.last.locked();
             let now = Instant::now();
             if last.get(kind).is_some_and(|t| now.duration_since(*t) < COOLDOWN) {
                 return;
@@ -79,13 +81,14 @@ pub fn watch(events: &Events, cfg: &Config, downloads: Option<PathBuf>, git_trac
 
     if cfg.sys.files {
         for folder in cfg.sys.folders.iter().flatten() {
-            let _ = watcher.watch(Path::new(folder), RecursiveMode::NonRecursive);
+            // A folder that's gone (an unplugged drive) is the usual reason.
+            watcher.watch(Path::new(folder), RecursiveMode::NonRecursive).or_log(&format!("watch {folder}"));
         }
     }
     for bin in &watched_bins {
-        let _ = watcher.watch(bin, RecursiveMode::NonRecursive);
+        watcher.watch(bin, RecursiveMode::NonRecursive).or_log(&format!("watch {}", bin.display()));
     }
-    let _ = watcher.watch(git_trace, RecursiveMode::NonRecursive);
+    watcher.watch(git_trace, RecursiveMode::NonRecursive).or_log("watch the git-trace folder");
     Some(watcher)
 }
 
@@ -112,9 +115,8 @@ fn trashed(e: &notify::Event, bins: &[PathBuf]) -> Option<&'static str> {
     match e.kind {
         EventKind::Create(_) => Some("trash"),
         EventKind::Remove(_) => {
-            let holds_items = |bin: &PathBuf| {
-                std::fs::read_dir(bin).is_ok_and(|mut items| items.any(|i| i.is_ok_and(|i| record(&i.file_name()))))
-            };
+            let holds_items =
+                |bin: &PathBuf| std::fs::read_dir(bin).is_ok_and(|mut items| items.any(|i| i.is_ok_and(|i| record(&i.file_name()))));
             (!bins.iter().any(holds_items)).then_some("trash-empty")
         }
         _ => None,
@@ -129,11 +131,7 @@ fn classify(e: &notify::Event, downloads: Option<&Path>) -> Option<&'static str>
     let created = matches!(e.kind, EventKind::Create(_));
     let renamed_to = matches!(e.kind, EventKind::Modify(ModifyKind::Name(RenameMode::To)));
     let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
-    let temp = name.starts_with("~$")
-        || name.starts_with('.')
-        || name == "desktop.ini"
-        || name == "thumbs.db"
-        || TEMP_EXTS.contains(&ext);
+    let temp = name.starts_with("~$") || name.starts_with('.') || name == "desktop.ini" || name == "thumbs.db" || TEMP_EXTS.contains(&ext);
     if temp || !(created || renamed_to) {
         return None;
     }
@@ -215,7 +213,7 @@ pub fn watch_foreground(events: Events, config: Arc<Mutex<Config>>, on_change: i
                 if pid != CLAUDE_APP.load(Ordering::SeqCst) && win::is_claude_app(&path) && follow_claude_app(&events, pid) {
                     events.emit_now("claude-open", Value::Null);
                 }
-                if config.lock().unwrap().sys.apps {
+                if config.locked().sys.apps {
                     let exe = win::exe_name(&path);
                     if exe != front {
                         front = exe.clone();
@@ -299,7 +297,7 @@ pub fn spawn_poller(events: Events, config: Arc<Mutex<Config>>) {
             std::thread::sleep(Duration::from_secs(1));
             tick += 1;
             let (alone_minutes, on_clipboard, on_network, on_power) = {
-                let cfg = config.lock().unwrap();
+                let cfg = config.locked();
                 (cfg.alone_minutes, cfg.sys.clipboard, cfg.sys.network, cfg.sys.power)
             };
 
@@ -328,7 +326,7 @@ pub fn spawn_poller(events: Events, config: Arc<Mutex<Config>>) {
                 }
             }
 
-            if on_network && tick % 5 == 0 {
+            if on_network && tick.is_multiple_of(5) {
                 let now = win::is_online();
                 if online.is_some_and(|prev| prev != now) {
                     events.emit(if now { "online" } else { "offline" }, Value::Null);
@@ -336,7 +334,7 @@ pub fn spawn_poller(events: Events, config: Arc<Mutex<Config>>) {
                 online = Some(now);
             }
 
-            if on_power && tick % 20 == 0 {
+            if on_power && tick.is_multiple_of(20) {
                 if let Some((plugged, percent)) = win::battery() {
                     let low = !plugged && percent <= 20;
                     if let Some((was_plugged, was_low)) = power {
@@ -361,29 +359,26 @@ mod win {
     use std::mem::{size_of, zeroed};
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    };
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     use windows_sys::Win32::Networking::WinInet::InternetGetConnectedState;
     use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
-    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SYNCHRONIZE,
+        OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_NEW, ABN_FULLSCREENAPP, APPBARDATA};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
-        GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, KillTimer, RegisterClassW,
-        SetTimer, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_STYLE, MSG,
-        WINEVENT_OUTOFCONTEXT, WM_APP, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowRect,
+        GetWindowThreadProcessId, IsWindowVisible, KillTimer, RegisterClassW, SetTimer, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+        EVENT_SYSTEM_MINIMIZESTART, GWL_STYLE, MSG, WINEVENT_OUTOFCONTEXT, WM_APP, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_TOOLWINDOW,
+        WS_POPUP,
     };
 
     pub fn fullscreen_at(x: i32, y: i32, exclude: &[String]) -> bool {

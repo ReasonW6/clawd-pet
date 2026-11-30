@@ -1,6 +1,8 @@
 //! Installs / removes the pet's HTTP hooks in the user's Claude Code settings.
 //! Our entries are recognised by their URL prefix, so other hooks are never touched.
 
+use crate::lock::Locked;
+use crate::log::OrLog;
 use crate::server::PORT;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -12,7 +14,7 @@ use std::sync::{Mutex, MutexGuard};
 static SETTINGS: Mutex<()> = Mutex::new(());
 
 pub fn lock_settings() -> MutexGuard<'static, ()> {
-    SETTINGS.lock().unwrap_or_else(|e| e.into_inner())
+    SETTINGS.locked()
 }
 
 /// Events forwarded to `/event`. PermissionRequest goes to `/permission` separately.
@@ -43,9 +45,7 @@ pub fn claude_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
         return PathBuf::from(dir);
     }
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .unwrap_or_default();
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).unwrap_or_default();
     PathBuf::from(home).join(".claude")
 }
 
@@ -105,16 +105,12 @@ pub fn upgrade() -> bool {
     if !add_token(hooks) {
         return false;
     }
-    if let Err(e) = write_settings(&v) {
-        eprintln!("clawd-pet: could not add the token to the hooks: {e}");
-    }
+    write_settings(&v).or_log("add the token to the hooks");
     true
 }
 
 fn is_ours(h: &Value) -> bool {
-    h.get("url")
-        .and_then(Value::as_str)
-        .is_some_and(|u| u.starts_with(&base_url()))
+    h.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with(&base_url()))
 }
 
 pub fn read_settings() -> Result<Value, String> {
@@ -162,27 +158,16 @@ fn strip(hooks: &mut Map<String, Value>) {
 
 pub fn is_installed() -> bool {
     let Ok(v) = read_settings() else { return false };
-    v.get("hooks")
-        .and_then(Value::as_object)
-        .is_some_and(|h| {
-            h.values()
-                .filter_map(Value::as_array)
-                .flatten()
-                .filter_map(|g| g.get("hooks").and_then(Value::as_array))
-                .flatten()
-                .any(is_ours)
-        })
+    v.get("hooks").and_then(Value::as_object).is_some_and(|h| {
+        h.values().filter_map(Value::as_array).flatten().filter_map(|g| g.get("hooks").and_then(Value::as_array)).flatten().any(is_ours)
+    })
 }
 
 pub fn install() -> Result<(), String> {
     let _lock = lock_settings();
     let mut v = read_settings()?;
     let root = v.as_object_mut().ok_or("settings.json 不是 JSON 对象")?;
-    let hooks = root
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or("settings.json 里的 hooks 不是对象")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({})).as_object_mut().ok_or("settings.json 里的 hooks 不是对象")?;
     strip(hooks);
     let mut add = |event: &str, h: Value| {
         let groups = hooks.entry(event).or_insert_with(|| json!([]));

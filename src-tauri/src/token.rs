@@ -12,6 +12,7 @@
 //! Desktop app keeps sessions open for long. Web pages are kept out by the Host and
 //! Origin checks meanwhile; what the grace lets in is only other programs on the machine.
 
+use crate::lock::Locked;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -38,10 +39,8 @@ fn load_or_make(dir: &Path) -> String {
         Ok(t) if valid(t.trim()) => t.trim().to_string(),
         _ => {
             let t = fresh();
-            let _ = std::fs::create_dir_all(dir);
-            if let Err(e) = crate::memory::write(&path, &t) {
-                eprintln!("clawd-pet: could not save {}: {e}", path.display());
-            }
+            // memory::write makes the folder and logs a failure itself.
+            let _ = crate::memory::write(&path, &t);
             t
         }
     }
@@ -65,7 +64,7 @@ fn fresh() -> String {
 
 /// Lets requests without the header count for `GRACE` from now.
 pub fn allow_missing() {
-    *MISSING_OK_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + GRACE);
+    *MISSING_OK_UNTIL.locked() = Some(Instant::now() + GRACE);
 }
 
 /// Whether a request carrying `header` (the value of `X-Clawd-Token`, if any) may in.
@@ -76,7 +75,7 @@ pub fn admits(header: Option<&str>) -> bool {
 fn admits_with(token: &str, header: Option<&str>, missing_ok: &Mutex<Option<Instant>>, now: Instant) -> bool {
     match header {
         Some(h) => !token.is_empty() && same(h.trim().as_bytes(), token.as_bytes()),
-        None => missing_ok.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| now < t),
+        None => missing_ok.locked().is_some_and(|t| now < t),
     }
 }
 

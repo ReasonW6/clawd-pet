@@ -15,6 +15,8 @@
 //! against such a side, the pet tells the page (`peek-push` event), which tucks it in
 //! there if it is dropped.
 
+use crate::lock::Locked;
+use crate::log::OrLog;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -50,17 +52,17 @@ static SLIDE: AtomicU64 = AtomicU64::new(0);
 
 /// Where the pet's body is in the window, as the page last said.
 pub fn body() -> Option<[f64; 4]> {
-    *BODY.lock().unwrap()
+    *BODY.locked()
 }
 
 /// At startup: the side the pet was tucked behind when it quit. It stays put until the
 /// page says where to cut it.
 pub fn restore(side: Option<Side>) {
-    *PEEK.lock().unwrap() = side.map(|s| (s, None));
+    *PEEK.locked() = side.map(|s| (s, None));
 }
 
 pub fn peeking() -> Option<Side> {
-    PEEK.lock().unwrap().map(|(s, _)| s)
+    PEEK.locked().map(|(s, _)| s)
 }
 
 /// Tucks the pet behind `side`, the screen's edge at `cut` (logical px from the
@@ -72,18 +74,18 @@ pub fn peeking() -> Option<Side> {
 pub fn peek(w: &WebviewWindow, side: Option<Side>, cut: f64) -> bool {
     match side {
         Some(side) if body().is_none() => {
-            *PEEK.lock().unwrap() = Some((side, Some(cut)));
+            *PEEK.locked() = Some((side, Some(cut)));
             return true;
         }
-        Some(side) if can_peek(w, side) => *PEEK.lock().unwrap() = Some((side, Some(cut))),
+        Some(side) if can_peek(w, side) => *PEEK.locked() = Some((side, Some(cut))),
         Some(_) => {
-            if PEEK.lock().unwrap().take().is_some() {
+            if PEEK.locked().take().is_some() {
                 slide(w);
             }
             return false;
         }
         None => {
-            if PEEK.lock().unwrap().take().is_none() {
+            if PEEK.locked().take().is_none() {
                 return true;
             }
         }
@@ -95,15 +97,15 @@ pub fn peek(w: &WebviewWindow, side: Option<Side>, cut: f64) -> bool {
 /// A drag began: out of peeking, and nothing pushed against yet.
 pub fn drag_started() {
     SLIDE.fetch_add(1, Ordering::SeqCst);
-    *PEEK.lock().unwrap() = None;
-    *PUSH.lock().unwrap() = None;
+    *PEEK.locked() = None;
+    *PUSH.locked() = None;
 }
 
 /// From the page: where the pet's body is. Moves the window back onto the screen if a
 /// new size took the body past an edge.
 pub fn set_body(w: &WebviewWindow, body: [f64; 4]) {
     {
-        let mut b = BODY.lock().unwrap();
+        let mut b = BODY.locked();
         if *b == Some(body) {
             return;
         }
@@ -117,13 +119,13 @@ pub fn set_body(w: &WebviewWindow, body: [f64; 4]) {
 pub fn tell(w: &WebviewWindow) {
     let edges = current(w);
     {
-        let mut sent = SENT.lock().unwrap();
+        let mut sent = SENT.locked();
         if *sent == Some(edges) {
             return;
         }
         *sent = Some(edges);
     }
-    let _ = w.emit_to(w.label(), "edges", edges);
+    w.emit_to(w.label(), "edges", edges).or_log("emit edges");
 }
 
 #[cfg(windows)]
@@ -151,6 +153,8 @@ pub fn install(_app: &tauri::AppHandle, _w: &WebviewWindow) {}
 #[cfg(windows)]
 mod imp {
     use super::{Edges, Side, BODY, PEEK, PUSH, SLIDE};
+    use crate::lock::Locked;
+    use crate::log::OrLog;
     use std::mem::{size_of, zeroed};
     use std::sync::atomic::Ordering;
     use std::sync::OnceLock;
@@ -163,8 +167,8 @@ mod imp {
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetWindowRect, SetWindowPos, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOVING, WM_SETTINGCHANGE,
+        GetCursorPos, GetWindowRect, SetWindowPos, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WM_DISPLAYCHANGE,
+        WM_DPICHANGED, WM_MOVING, WM_SETTINGCHANGE,
     };
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -209,9 +213,7 @@ mod imp {
             // A monitor or the taskbar changed; or the window's DPI did, which tao
             // answers with its own SetWindowPos inside DefSubclassProc, so only now is
             // the window where it ends up.
-            WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE
-                if msg != WM_SETTINGCHANGE || wp == SPI_SETWORKAREA as usize =>
-            {
+            WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE if msg != WM_SETTINGCHANGE || wp == SPI_SETWORKAREA as usize => {
                 if let Some(w) = APP.get().and_then(|a| a.get_webview_window("main")) {
                     fit(&w);
                     super::tell(&w);
@@ -228,7 +230,7 @@ mod imp {
 
     /// The pet's body on screen for a window at `win`, physical px.
     fn body_at(h: HWND, win: &RECT) -> Option<RECT> {
-        let [x, y, width, height] = (*BODY.lock().unwrap())?;
+        let [x, y, width, height] = (*BODY.locked())?;
         let s = scale(h);
         let at = |base: i32, v: f64| base + (v * s).round() as i32;
         Some(RECT { left: at(win.left, x), top: at(win.top, y), right: at(win.left, x + width), bottom: at(win.top, y + height) })
@@ -282,7 +284,7 @@ mod imp {
     /// A point of the pet's body that is on screen: tucked in, just inside the cut.
     fn inside(h: HWND, win: &RECT, body: &RECT) -> POINT {
         let mid = middle(body);
-        match *PEEK.lock().unwrap() {
+        match *PEEK.locked() {
             Some((side, Some(cut))) => {
                 let x = win.left + (cut * scale(h)).round() as i32;
                 POINT { x: if side == Side::Right { x - 1 } else { x }, y: mid.y }
@@ -341,9 +343,9 @@ mod imp {
     }
 
     fn note_push(side: Option<Side>) {
-        if std::mem::replace(&mut *PUSH.lock().unwrap(), side) != side {
+        if std::mem::replace(&mut *PUSH.locked(), side) != side {
             if let Some(app) = APP.get() {
-                let _ = app.emit_to("main", "peek-push", side);
+                app.emit_to("main", "peek-push", side).or_log("emit peek-push");
             }
         }
     }
@@ -352,7 +354,7 @@ mod imp {
     /// with the pet on the monitor it is mostly on. None while unknown.
     fn target(h: HWND, win: &RECT) -> Option<(i32, i32)> {
         let body = body_at(h, win)?;
-        let peek = *PEEK.lock().unwrap();
+        let peek = *PEEK.locked();
         match peek {
             Some((side, Some(cut))) => {
                 let area = work_area(inside(h, win, &body))?;
@@ -382,7 +384,15 @@ mod imp {
                 let t = 1.0 - (1.0 - f64::from(i) / f64::from(SLIDE_STEPS)).powi(3);
                 let at = |a: i32, b: i32| a + (f64::from(b - a) * t).round() as i32;
                 unsafe {
-                    SetWindowPos(h as HWND, std::ptr::null_mut(), at(from.left, to.0), at(from.top, to.1), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    SetWindowPos(
+                        h as HWND,
+                        std::ptr::null_mut(),
+                        at(from.left, to.0),
+                        at(from.top, to.1),
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
                 }
             }
         });
@@ -403,8 +413,8 @@ mod imp {
             return;
         }
         if super::peeking().is_some_and(|side| !can_peek(w, side)) {
-            *PEEK.lock().unwrap() = None;
-            let _ = w.emit_to(w.label(), "peek", None::<Side>);
+            *PEEK.locked() = None;
+            w.emit_to(w.label(), "peek", None::<Side>).or_log("emit peek");
         }
         if let Some((x, y)) = target(h, &win).filter(|&to| to != (win.left, win.top)) {
             SLIDE.fetch_add(1, Ordering::SeqCst);
@@ -422,6 +432,11 @@ mod imp {
         let Some(area) = work_area(on) else { return Edges::default() };
         let s = scale(h);
         let off = |n: i32| f64::from(n.max(0)) / s;
-        Edges { left: off(area.left - win.left), top: off(area.top - win.top), right: off(win.right - area.right), bottom: off(win.bottom - area.bottom) }
+        Edges {
+            left: off(area.left - win.left),
+            top: off(area.top - win.top),
+            right: off(win.right - area.right),
+            bottom: off(win.bottom - area.bottom),
+        }
     }
 }

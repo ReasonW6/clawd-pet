@@ -9,7 +9,11 @@
     "triggers": "node scripts/gen-triggers.mjs",
     "dev": "tauri dev",
     "build": "tauri build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "node --test \"tests/*.test.mjs\""
+  },
+  "engines": {
+    "node": ">=22"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

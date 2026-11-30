@@ -1,0 +1,4 @@
+# The same as src-tauri/rustfmt.toml: this crate formats config.rs too (through #[path]),
+# and CI checks it, so the two must agree.
+max_width = 140
+use_small_heuristics = "Max"

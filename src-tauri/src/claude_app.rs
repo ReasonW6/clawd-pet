@@ -27,6 +27,7 @@ pub fn focus(_title: Option<String>) {}
 #[cfg(windows)]
 mod imp {
     use std::time::Duration;
+    use windows::core::{BOOL, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
     use windows::Win32::System::Variant::VARIANT;
@@ -36,10 +37,9 @@ mod imp {
     };
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        SetForegroundWindow, ShowWindow, GW_OWNER, SW_RESTORE, SW_SHOWNORMAL,
+        EnumWindows, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
+        GW_OWNER, SW_RESTORE, SW_SHOWNORMAL,
     };
-    use windows::core::{BOOL, HSTRING, PCWSTR};
 
     /// The app's visible, titled top-level window. Handles go between threads as numbers.
     pub fn main_window(pid: u32) -> Option<usize> {

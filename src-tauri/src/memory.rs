@@ -20,6 +20,8 @@
 
 use crate::ai;
 use crate::config::Config;
+use crate::lock::Locked;
+use crate::log::OrLog;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -182,7 +184,7 @@ impl Drop for Manual {
 }
 
 fn cfg() -> Config {
-    CONFIG.get().map(|c| c.lock().unwrap().clone()).unwrap_or_default()
+    CONFIG.get().map(|c| c.locked().clone()).unwrap_or_default()
 }
 
 /// Whether the pet remembers anything.
@@ -191,30 +193,38 @@ pub fn on(cfg: &Config) -> bool {
 }
 
 fn with<R>(f: impl FnOnce(&mut Store) -> R) -> Option<R> {
-    STORE.lock().unwrap().as_mut().map(f)
+    STORE.locked().as_mut().map(f)
 }
 
 /// Reads what was remembered, at startup.
 pub fn load(dir: PathBuf, config: Arc<Mutex<Config>>) {
     let _ = CONFIG.set(config);
-    let mut state: State = std::fs::read_to_string(dir.join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let mut state: State =
+        std::fs::read_to_string(dir.join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let note = std::fs::read_to_string(dir.join("note.md")).unwrap_or_default();
     // A dream the pet quit in the middle of: those days are still to dream about.
     let dirty = !state.dreaming.is_empty();
     for (day, d) in std::mem::take(&mut state.dreaming) {
         state.pending.entry(day).or_default().absorb(d);
     }
-    *STORE.lock().unwrap() = Some(Store { dir, state, note, dirty });
+    *STORE.locked() = Some(Store { dir, state, note, dirty });
 }
 
-/// Writes `text` to `path` whole or not at all.
+/// Writes `text` to `path` whole or not at all. A failure is logged here, so callers
+/// only decide whether to try again.
 pub fn write(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    let result = (|| {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = &result {
+        crate::log::error(format_args!("write {}: {e}", path.display()));
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+    result
 }
 
 impl Store {
@@ -228,6 +238,8 @@ impl Store {
     fn save_note(&mut self, note: String) {
         self.note = note;
         self.state.version += 1;
+        // Logged in `write`; the note in memory is still the new one, and the next
+        // rewrite writes it again.
         let _ = write(&self.dir.join("note.md"), &self.note);
         self.save_state();
     }
@@ -244,7 +256,7 @@ pub fn flush() {
 
 /// Tells the settings page to show the memory again.
 fn changed(app: &AppHandle) {
-    let _ = app.emit_to("settings", "memory", ());
+    app.emit_to("settings", "memory", ()).or_log("emit memory");
 }
 
 // ---------------------------------------------------------------- dates
@@ -370,7 +382,8 @@ fn describe(d: &Day) -> String {
         let mut by: Vec<(&String, &[u32; 2])> = d.projects.iter().collect();
         by.sort_by(|a, b| b.1[1].cmp(&a.1[1]).then(b.1[0].cmp(&a.1[0])));
         // "?": not in a project folder of its own (a scratch session, say).
-        let names: Vec<String> = by.iter().take(4).map(|(k, v)| format!("{} {} 个", if *k == "?" { "零散的" } else { k.as_str() }, v[0])).collect();
+        let names: Vec<String> =
+            by.iter().take(4).map(|(k, v)| format!("{} {} 个", if *k == "?" { "零散的" } else { k.as_str() }, v[0])).collect();
         let mut s = format!("用户用 Claude Code 完成了 {turns} 个任务（{}，共约 {minutes} 分钟）", names.join("、"));
         if d.big > 0 {
             s += &format!("，其中 {} 个跑了 5 分钟以上", d.big);
@@ -503,7 +516,32 @@ pub fn memo(app: &AppHandle, action: &str, text: &str) -> Result<String, String>
 /// not when the user said little in a turn or two and nothing that sounds like it.
 pub fn worth(turns: &[ai::Turn]) -> bool {
     const SIGNS: &[&str] = &[
-        "记住", "记得", "忘掉", "忘了吧", "别叫", "别再", "不要再", "以后", "我是", "我在", "我叫", "我的", "我家", "我养", "喜欢", "讨厌", "不喜欢", "下周", "明天", "后天", "周末", "生日", "面试", "考试", "搬家", "工作",
+        "记住",
+        "记得",
+        "忘掉",
+        "忘了吧",
+        "别叫",
+        "别再",
+        "不要再",
+        "以后",
+        "我是",
+        "我在",
+        "我叫",
+        "我的",
+        "我家",
+        "我养",
+        "喜欢",
+        "讨厌",
+        "不喜欢",
+        "下周",
+        "明天",
+        "后天",
+        "周末",
+        "生日",
+        "面试",
+        "考试",
+        "搬家",
+        "工作",
     ];
     let said: Vec<&str> = turns.iter().filter(|t| t.role == "user").map(|t| t.text.as_str()).collect();
     let chars: usize = said.iter().map(|t| t.chars().count()).sum();
@@ -548,6 +586,7 @@ fn job() -> &'static tauri::async_runtime::Mutex<()> {
 }
 
 fn fail(app: &AppHandle, e: String) {
+    crate::log::error(format_args!("memory rewrite: {}", crate::log::outside(&e)));
     with(|s| {
         s.state.last_error = e;
         s.dirty = true;
@@ -563,7 +602,11 @@ fn fail(app: &AppHandle, e: String) {
 /// Gives back the reply it went with.
 async fn rewrite(app: &AppHandle, system: &str, memos: usize, forgets: u64, ask: impl Fn(&str, &str) -> String) -> Result<Value, String> {
     for _ in 0..2 {
-        let Some((note, version, taken)) = with(|s| (s.note.clone(), s.state.version, memos_text(&s.state.memos[..memos.min(s.state.memos.len())]))) else { return Err(String::new()) };
+        let Some((note, version, taken)) =
+            with(|s| (s.note.clone(), s.state.version, memos_text(&s.state.memos[..memos.min(s.state.memos.len())])))
+        else {
+            return Err(String::new());
+        };
         let ai_cfg = cfg().ai;
         let text = ai::complete(&ai_cfg, system, &ask(&note, &taken)).await?;
         let v = parse(&text).ok_or("模型回的不是要的格式，这次没整理")?;
@@ -722,7 +765,7 @@ impl Why {
 /// Tells the main window a dream is (or is no longer) asking the model, for its dream
 /// animations. Sent only when the model is asked.
 fn dreaming(app: &AppHandle, on: bool) {
-    let _ = app.emit_to("main", "dream", on);
+    app.emit_to("main", "dream", on).or_log("emit dream");
 }
 
 /// Goes over the days since the last dream while the pet sleeps: they go into the note,
@@ -746,7 +789,8 @@ pub async fn dream(app: AppHandle, today: String, why: Why, now: String) {
     let taken = with(|s| {
         let st = &mut s.state;
         st.pending.retain(|_, d| !d.is_empty());
-        let days: Vec<String> = st.pending.keys().filter(|d| d.as_str() < today.as_str() || (why != Why::CatchUp && **d == today)).cloned().collect();
+        let days: Vec<String> =
+            st.pending.keys().filter(|d| d.as_str() < today.as_str() || (why != Why::CatchUp && **d == today)).cloned().collect();
         if days.is_empty() && st.memos.is_empty() && why != Why::Manual {
             return None;
         }

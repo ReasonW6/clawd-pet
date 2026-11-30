@@ -244,6 +244,7 @@ Claude 没活给它的时候，它一段一段地演小场景（戴厨师帽 →
 | `%USERPROFILE%\.clawd-pet\collection.json` | 动画图鉴 |
 | `%USERPROFILE%\.clawd-pet\hook-token` | 本地服务的口令，hook 和状态栏中继带着它 |
 | `%USERPROFILE%\.clawd-pet\key-urls.json` | 每个密钥只发往的地址（不含密钥） |
+| `%USERPROFILE%\.clawd-pet\clawd-pet.log` | 出错记录（只记哪一步失败、为什么，不特意记你说的话和做的事，但可能带着文件路径（里面有 Windows 用户名）和 AI 服务商报错的开头几十个字；满 512 KB 换成 `.log.old`，两个加起来不超过 1 MB）。桌宠哪里不对劲时，把它附上来就好 |
 | Windows 凭据管理器 `clawd-pet/*` | API 密钥 |
 
 `~/.claude/settings.json` 的 hook、状态栏和全局 git 配置，只在你点开关时才改，关掉开关就恢复原样；改 `settings.json` 之前会先备份。唯一的例外是旧版本装的 hook 在启动时补上口令（只改桌宠自己的条目）。
@@ -283,6 +284,7 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 | [`ui/anims.js`](ui/anims.js) | 「剧本」：每种状态、场景、作息、情绪、节日、系统事件播哪些动画 |
 | [`ui/pet.js`](ui/pet.js) | 状态机：会话、场景调度、情绪、睡眠、互动、气泡、额度 |
 | [`ui/settings.html`](ui/settings.html) | 设置窗口 |
+| [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) | 不碰页面的纯函数（时间工具、挑动画、额度计算），`npm test` 测它们 |
 | [`ui/markdown.js`](ui/markdown.js) | 把聊天回复的 Markdown 和公式画成 HTML |
 | [`src-tauri/src/main.rs`](src-tauri/src/main.rs) | 窗口、托盘、鼠标穿透、配置 |
 | [`src-tauri/src/server.rs`](src-tauri/src/server.rs) | 接收 hook 的本地 HTTP 服务，挂起权限请求 |

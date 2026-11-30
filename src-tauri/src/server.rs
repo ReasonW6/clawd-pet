@@ -24,6 +24,8 @@
 //! `MAX_CONNECTIONS` while its body is read and it is served; nothing without the token
 //! gets one.
 
+use crate::lock::Locked;
+use crate::log::OrLog;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -139,7 +141,7 @@ impl Shared {
     /// Takes held request `id` off the list. `going`: its call may run, or still wait
     /// in Claude Code, from now on (it wasn't denied, and nothing showed it ended).
     fn take(&self, id: u64, going: bool) -> Option<Pending> {
-        let mut pending = self.pending.lock().unwrap();
+        let mut pending = self.pending.locked();
         let p = pending.remove(&id)?;
         self.let_go(&p, going);
         Some(p)
@@ -158,8 +160,16 @@ impl Shared {
         self.stir(&p.session, false);
         if going {
             let id = p.call.clone().unwrap_or_else(|| format!("let-go-{}", self.last_stir.load(Ordering::SeqCst)));
-            let call = Call { id, session: p.session.clone(), agent: p.agent.clone(), tool: p.tool.clone(), input: Value::Null, stir: 0, let_go: true };
-            self.remember(&mut self.calls.lock().unwrap(), call);
+            let call = Call {
+                id,
+                session: p.session.clone(),
+                agent: p.agent.clone(),
+                tool: p.tool.clone(),
+                input: Value::Null,
+                stir: 0,
+                let_go: true,
+            };
+            self.remember(&mut self.calls.locked(), call);
         }
     }
 
@@ -174,7 +184,7 @@ impl Shared {
 
     /// Lets go of the held requests `stale` picks, as answered elsewhere with `outcome`.
     fn release(&self, outcome: Option<&'static str>, stale: impl Fn(&Pending) -> bool) {
-        self.pending.lock().unwrap().retain(|_, p| {
+        self.pending.locked().retain(|_, p| {
             let drop = stale(p);
             if drop {
                 // Released by what showed the call ended, or its thread's turn did.
@@ -194,12 +204,12 @@ impl Shared {
         if !is_session_id(session) {
             return mark;
         }
-        let mut stirs = self.stirs.lock().unwrap();
+        let mut stirs = self.stirs.locked();
         if trim && stirs.len() >= STIRS_KEPT && !stirs.contains_key(session) {
             // `let_go` takes the locks the other way round.
             drop(stirs);
-            let held: HashSet<String> = self.pending.lock().unwrap().values().map(|p| p.session.clone()).collect();
-            stirs = self.stirs.lock().unwrap();
+            let held: HashSet<String> = self.pending.locked().values().map(|p| p.session.clone()).collect();
+            stirs = self.stirs.locked();
             stirs.retain(|k, _| held.contains(k));
         }
         stirs.insert(session.to_string(), mark);
@@ -208,15 +218,15 @@ impl Shared {
 
     /// The session's last stir, or 0.
     fn stirred(&self, session: &str) -> u64 {
-        self.stirs.lock().unwrap().get(session).copied().unwrap_or(0)
+        self.stirs.locked().get(session).copied().unwrap_or(0)
     }
 
     /// Forgets the session's stirs when it has no held request, which may still be
     /// looking at them.
     fn forget_stirs(&self, session: &str) {
-        let held = self.pending.lock().unwrap().values().any(|p| p.session == session);
+        let held = self.pending.locked().values().any(|p| p.session == session);
         if !held {
-            self.stirs.lock().unwrap().remove(session);
+            self.stirs.locked().remove(session);
         }
     }
 
@@ -227,7 +237,7 @@ impl Shared {
     /// for a subagent doesn't). That nothing else stirred since is `ShellRuns`' part.
     fn alone(&self, id: u64) -> bool {
         let session = {
-            let pending = self.pending.lock().unwrap();
+            let pending = self.pending.locked();
             let Some(me) = pending.get(&id) else { return false };
             let output = |p: &Pending| OUTPUT_TOOLS.contains(&p.tool.as_str());
             if pending.iter().any(|(&k, p)| k != id && p.session == me.session && output(p)) {
@@ -235,7 +245,7 @@ impl Shared {
             }
             me.session.clone()
         };
-        !self.calls.lock().unwrap().iter().any(|c| c.session == session && !SUBAGENT_TOOLS.contains(&c.tool.as_str()))
+        !self.calls.locked().iter().any(|c| c.session == session && !SUBAGENT_TOOLS.contains(&c.tool.as_str()))
     }
 
     /// Keeps track of tool calls, and lets go of the requests an event shows were
@@ -260,7 +270,7 @@ impl Shared {
                     stir,
                     let_go: false,
                 };
-                self.remember(&mut self.calls.lock().unwrap(), call);
+                self.remember(&mut self.calls.locked(), call);
             }
             // The tool ran, so it was allowed.
             "PostToolUse" | "PostToolUseFailure" => {
@@ -269,19 +279,19 @@ impl Shared {
                 // its call back (`let_go`) with `pending` locked, so either order of the
                 // two leaves no call behind.
                 self.release(ALLOWED, |p| p.call.as_deref() == Some(id));
-                self.calls.lock().unwrap().retain(|c| c.id != id);
+                self.calls.locked().retain(|c| c.id != id);
             }
             // The turn of that thread is over: it ended, or a new prompt ended it.
             "Stop" | "StopFailure" | "SubagentStop" | "UserPromptSubmit" => {
                 self.release(None, |p| p.session == session && p.agent.as_deref() == agent);
-                self.calls.lock().unwrap().retain(|c| !(c.session == session && c.agent.as_deref() == agent));
+                self.calls.locked().retain(|c| !(c.session == session && c.agent.as_deref() == agent));
                 if agent.is_none() {
                     self.forget_stirs(session);
                 }
             }
             "SessionEnd" => {
                 self.release(None, |p| p.session == session);
-                self.calls.lock().unwrap().retain(|c| c.session != session);
+                self.calls.locked().retain(|c| c.session != session);
                 self.forget_stirs(session);
             }
             _ => {}
@@ -294,7 +304,7 @@ impl Shared {
     /// thread and tool. With the call's id, its session's stir as of the call.
     fn claim(&self, p: &Value) -> Option<(String, u64)> {
         let (session, agent, tool) = (p["session_id"].as_str()?, p["agent_id"].as_str(), p["tool_name"].as_str()?);
-        let mut calls = self.calls.lock().unwrap();
+        let mut calls = self.calls.locked();
         let ours = |c: &Call| !c.let_go && c.session == session && c.agent.as_deref() == agent && c.tool == tool;
         let i = calls.iter().position(|c| ours(c) && c.input == p["tool_input"]).or_else(|| {
             let mut same = calls.iter().enumerate().filter(|(_, c)| ours(c)).map(|(i, _)| i);
@@ -310,7 +320,7 @@ impl Shared {
 /// From the session's transcript: the calls still waiting for permission in `session`.
 pub fn asking(session: &str) -> Vec<String> {
     let Some(shared) = SHARED.get() else { return Vec::new() };
-    let pending = shared.pending.lock().unwrap();
+    let pending = shared.pending.locked();
     pending.values().filter(|p| p.session == session).filter_map(|p| p.call.clone()).collect()
 }
 
@@ -332,7 +342,7 @@ pub fn answered(call: &str, outcome: Option<&'static str>) {
 pub fn interrupted(session: &str) {
     if let Some(shared) = SHARED.get() {
         shared.release(None, |p| p.session == session);
-        shared.calls.lock().unwrap().retain(|c| !(c.session == session && c.agent.is_none()));
+        shared.calls.locked().retain(|c| !(c.session == session && c.agent.is_none()));
     }
 }
 
@@ -462,7 +472,7 @@ impl Waiting {
     fn take(&'static self, stream: &TcpStream, max: usize) -> io::Result<Place> {
         let mine = stream.try_clone()?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = self.list.locked();
         while list.len() >= max {
             let Some((_, oldest)) = list.pop_front() else { break };
             let _ = oldest.shutdown(Shutdown::Both);
@@ -473,7 +483,7 @@ impl Waiting {
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.list.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.list.locked().len()
     }
 }
 
@@ -486,7 +496,7 @@ struct Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        self.waiting.list.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != self.id);
+        self.waiting.list.locked().retain(|(id, _)| *id != self.id);
     }
 }
 
@@ -577,10 +587,7 @@ fn read_body(r: &mut impl BufRead, headers: &HashMap<String, String>) -> io::Res
         }
         body.resize(len, 0);
         r.read_exact(&mut body)?;
-    } else if headers
-        .get("transfer-encoding")
-        .is_some_and(|v| v.eq_ignore_ascii_case("chunked"))
-    {
+    } else if headers.get("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
         loop {
             let mut left = MAX_CHUNK_LINE;
             read_line_within(r, &mut line, &mut left)?;
@@ -683,7 +690,10 @@ fn handle(stream: TcpStream, waiting: Place, app: &AppHandle, shared: &Shared) -
             // interrupts and reply lines would otherwise quietly stop working.
             static TOLD: AtomicBool = AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
-                eprintln!("clawd-pet: ignoring a transcript outside {}: {p}", crate::hooks::claude_dir().join("projects").display());
+                crate::log::error(format_args!(
+                    "ignoring a transcript outside {}: {p}",
+                    crate::hooks::claude_dir().join("projects").display()
+                ));
             }
             v.as_object_mut()?.remove("transcript_path");
         }
@@ -778,7 +788,7 @@ fn emit_hook(app: &AppHandle, mut payload: Value) {
             o.insert("tool_input".into(), json!({ "command": command }));
         }
     }
-    let _ = app.emit("hook-event", payload);
+    app.emit("hook-event", payload).or_log("emit hook-event");
 }
 
 fn permission(stream: TcpStream, app: &AppHandle, shared: &Shared, payload: Value) -> io::Result<()> {
@@ -803,9 +813,9 @@ fn permission(stream: TcpStream, app: &AppHandle, shared: &Shared, payload: Valu
         call: claimed.as_ref().map(|(call, _)| call.clone()),
     };
     let session = held.session.clone();
-    shared.pending.lock().unwrap().insert(id, held);
+    shared.pending.locked().insert(id, held);
     let mut runs = SHELL_TOOLS.contains(&tool).then(|| ShellRuns::new(&session, shared, claimed.map(|(_, n)| n), id));
-    let _ = app.emit("permission-request", json!({ "id": id, "payload": payload }));
+    app.emit("permission-request", json!({ "id": id, "payload": payload })).or_log("emit permission-request");
 
     let started = Instant::now();
     stream.set_nonblocking(true)?;
@@ -835,7 +845,7 @@ fn permission(stream: TcpStream, app: &AppHandle, shared: &Shared, payload: Valu
     match answer {
         Answer::Bubble(body) => respond(&stream, 200, &body),
         Answer::Elsewhere(outcome) => {
-            let _ = app.emit("permission-closed", json!({ "id": id, "answered": answered, "outcome": outcome }));
+            app.emit("permission-closed", json!({ "id": id, "answered": answered, "outcome": outcome })).or_log("emit permission-closed");
             let _ = respond(&stream, 200, "");
             Ok(())
         }
