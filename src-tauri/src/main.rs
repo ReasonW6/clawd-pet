@@ -92,15 +92,28 @@ fn window_size(cfg: &Config) -> LogicalSize<f64> {
     LogicalSize::new((s + 40.0).max(2.0 * ROOM_WIDTH - BODY_SHARE * s), 2.0 * bubble_room(cfg) + s + LABEL_SPACE)
 }
 
+/// What the window's layout hangs on, copied out of the config (logical px).
+#[derive(Clone, Copy)]
+struct Layout {
+    size: f64,
+    room: f64,
+}
+
+impl Layout {
+    fn of(cfg: &Config) -> Self {
+        Self { size: cfg.size as f64, room: bubble_room(cfg) }
+    }
+}
+
 /// How far down the window (physical px) the bottom of the pet's drawing is.
-fn feet(cfg: &Config, scale: f64) -> f64 {
-    (bubble_room(cfg) + cfg.size as f64) * scale
+fn feet(l: Layout, scale: f64) -> f64 {
+    (l.room + l.size) * scale
 }
 
 /// A point on the pet's body (physical px) for a window at (x, y) `width` wide: across
 /// the middle, a little above its feet.
-fn on_pet(cfg: &Config, x: i32, y: i32, width: i32, scale: f64) -> (i32, i32) {
-    (x + width / 2, y + (feet(cfg, scale) - 36.0 * scale).round() as i32)
+fn on_pet(l: Layout, x: i32, y: i32, width: i32, scale: f64) -> (i32, i32) {
+    (x + width / 2, y + (feet(l, scale) - 36.0 * scale).round() as i32)
 }
 
 fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -477,7 +490,7 @@ fn ai_chat(id: u64, chat: u64, history: Vec<ai::Turn>, now: String, day: String,
         let hwnd = w.hwnd().ok()?.0 as isize;
         #[cfg(not(windows))]
         let hwnd = 0;
-        let (x, y) = on_pet(&cfg, p.x, p.y, s.width as i32, w.scale_factor().ok()?);
+        let (x, y) = on_pet(Layout::of(&cfg), p.x, p.y, s.width as i32, w.scale_factor().ok()?);
         Some(ai::Eye { hwnd, x, y })
     });
     let memory = memory::for_chat(&day);
@@ -843,7 +856,7 @@ fn resize_anchored(w: &WebviewWindow, old: &Config, new: &Config) {
     let (a, b) = (window_size(old).to_physical::<f64>(scale), window_size(new).to_physical::<f64>(scale));
     if let Ok(pos) = w.outer_position() {
         let x = pos.x as f64 + (a.width - b.width) / 2.0;
-        let y = pos.y as f64 + feet(old, scale) - feet(new, scale);
+        let y = pos.y as f64 + feet(Layout::of(old), scale) - feet(Layout::of(new), scale);
         let _ = w.set_size(window_size(new));
         let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
     }
@@ -858,7 +871,7 @@ fn place_initially(w: &WebviewWindow, cfg: &Config) {
         // 40 px): moved by half the difference, so the pet stays where it was.
         let saved = cfg.width.unwrap_or_else(|| (cfg.size as f64 + 40.0).max(340.0));
         let x = x + ((saved - window_size(cfg).width) * scale / 2.0).round() as i32;
-        let (px, py) = on_pet(cfg, x, y, size.width, scale);
+        let (px, py) = on_pet(Layout::of(cfg), x, y, size.width, scale);
         let on_screen = w.available_monitors().unwrap_or_default().iter().any(|m| {
             let (p, s) = (m.position(), m.size());
             px >= p.x && py >= p.y && px < p.x + s.width as i32 && py < p.y + s.height as i32
@@ -873,7 +886,7 @@ fn place_initially(w: &WebviewWindow, cfg: &Config) {
         let size = window_size(cfg).to_physical::<i32>(m.scale_factor());
         let x = area.position.x + area.size.width as i32 - size.width - 24;
         // The status line just above the bottom of the work area.
-        let y = area.position.y + area.size.height as i32 - (feet(cfg, m.scale_factor()) + LABEL_SPACE * m.scale_factor()).round() as i32;
+        let y = area.position.y + area.size.height as i32 - (feet(Layout::of(cfg), m.scale_factor()) + LABEL_SPACE * m.scale_factor()).round() as i32;
         let _ = w.set_position(PhysicalPosition::new(x, y));
     }
 }
@@ -892,14 +905,18 @@ fn default_folders(app: &AppHandle) -> Vec<String> {
 /// Hides the pet while a full-screen game or video has its monitor, and brings it
 /// back afterwards. A pet the user hid themselves stays hidden.
 fn step_aside(app: &AppHandle, st: &AppState, w: &WebviewWindow) {
-    // A copy: asking for the window's position off the main thread waits for the main
-    // thread, which may be waiting for the config (a move).
-    let cfg = st.config.lock().unwrap().clone();
-    let covered = cfg.hide_in_fullscreen
-        && w.outer_position().ok().zip(w.outer_size().ok()).is_some_and(|(p, s)| {
-            let (x, y) = on_pet(&cfg, p.x, p.y, s.width as i32, w.scale_factor().unwrap_or(1.0));
-            sysmon::fullscreen_at(x, y, &cfg.fullscreen_exclude)
-        });
+    // Copied out: asking for the window's position off the main thread waits for the
+    // main thread, which may be waiting for the config (a move).
+    let (exclude, layout) = {
+        let cfg = st.config.lock().unwrap();
+        (cfg.hide_in_fullscreen.then(|| cfg.fullscreen_exclude.clone()), Layout::of(&cfg))
+    };
+    let covered = exclude.is_some_and(|exclude| {
+        w.outer_position().ok().zip(w.outer_size().ok()).is_some_and(|(p, s)| {
+            let (x, y) = on_pet(layout, p.x, p.y, s.width as i32, w.scale_factor().unwrap_or(1.0));
+            sysmon::fullscreen_at(x, y, &exclude)
+        })
+    });
     // Going by what is actually on screen, so that a pet that something else showed
     // again while its monitor is still taken hides again.
     let show = if covered && w.is_visible().unwrap_or(false) {

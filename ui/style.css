@@ -1,5 +1,6 @@
 :root {
   --size: 200px;
+  /* The status line's room under the pet: LABEL_SPACE in main.rs and pet.js. */
   --label-space: 44px;
   /* The room for bubbles under the status line: as much as above the pet, the rest of
      the window (main.rs). */
@@ -58,6 +59,7 @@ body {
   position: absolute;
   left: 8%;
   top: 38%;
+  /* BODY_SHARE in main.rs. */
   width: 84%;
   height: 58%;
   cursor: grab;
@@ -85,6 +87,7 @@ body {
    tail clear of it, as far down as the screen goes. */
 #bubble-area.below,
 #chat.below {
+  /* The 8px is BELOW_GAP in pet.js. */
   top: calc(100% - var(--below) + 8px);
   bottom: calc(6px + var(--off-bottom, 0px));
 }

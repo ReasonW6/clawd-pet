@@ -1213,8 +1213,13 @@ function render() {
   peekDrawn = peekState();
   const slug = desiredSlug();
   // Bubbles sit just above where this animation's drawing starts.
-  contentTop = manifest[slug]?.top ?? 0;
+  const top = manifest[slug]?.top ?? 0;
+  const topChanged = top !== contentTop;
+  contentTop = top;
   document.documentElement.style.setProperty("--content-top", contentTop);
+  // The room above changed with it: the chat may go back up, or down (the bubble is
+  // looked at again in renderBubble). Above, it slides along and is laid out at the end.
+  if (topChanged && chat && chatEl.classList.contains("below")) layoutChat();
   const restart = Boolean(oneShot?.fresh && slug === oneShot.slug);
   if (restart) oneShot.fresh = false;
   play(slug, restart);
@@ -1984,6 +1989,9 @@ function placeStatus() {
   statusEl.style.left = `${clamp(innerWidth / 2 - w / 2, 8 + edges.left, innerWidth - 8 - edges.right - w)}px`;
 }
 new ResizeObserver(placeStatus).observe(statusEl);
+// A new size changes the window's width (main.rs) but not the label's, and in the
+// middle of the screen no new edges come.
+window.addEventListener("resize", placeStatus);
 
 // ---------------------------------------------------------------- above or below
 

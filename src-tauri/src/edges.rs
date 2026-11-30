@@ -224,10 +224,12 @@ mod imp {
             // Dropped with the window's top above the screen, the system moves the window
             // down for its caption (tao keeps WS_CAPTION on a window without decorations)
             // before the drag ends: it stays where it was dropped, the pet's body on screen.
+            // Only then: a drag called off with Esc, or a move for a new DPI, goes ahead.
             WM_WINDOWPOSCHANGING => {
                 let p = &mut *(lp as *mut WINDOWPOS);
                 if let Some(top) = *DRAGGED.lock().unwrap() {
-                    if p.flags & SWP_NOMOVE == 0 && p.y > top {
+                    let above = || window_rect(h).and_then(|r| work_area(middle(&r))).is_some_and(|area| top < area.top);
+                    if p.flags & SWP_NOMOVE == 0 && p.y > top && above() {
                         p.y = top;
                     }
                 }
@@ -435,8 +437,10 @@ mod imp {
     pub fn current(w: &WebviewWindow) -> Edges {
         let Some(h) = hwnd(w) else { return Edges::default() };
         let Some(win) = window_rect(h) else { return Edges::default() };
-        // The pet's monitor; before the page says where the pet is, its usual spot.
-        let on = body_at(h, &win).map_or(POINT { x: (win.left + win.right) / 2, y: win.bottom - 80 }, |b| inside(h, &win, &b));
+        // The pet's monitor; before the page says where the pet is, the window's middle,
+        // which is on the pet whatever its size (the room for bubbles is as tall above it
+        // as under its status line).
+        let on = body_at(h, &win).map_or(middle(&win), |b| inside(h, &win, &b));
         let Some(area) = work_area(on) else { return Edges::default() };
         let s = scale(h);
         let off = |n: i32| f64::from(n.max(0)) / s;
