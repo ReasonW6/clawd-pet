@@ -748,6 +748,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             memory::flush();
             recap::flush();
             collection::flush(true);
+            log::flush();
             app.exit(0);
         }
         "toggle_visible" => {

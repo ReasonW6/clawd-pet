@@ -2978,7 +2978,7 @@ pub fn start(
         match result {
             Ok(refused) => emit(&app, id, "done", if refused { "refused" } else { "" }),
             Err(e) if !e.is_empty() => {
-                crate::log::error(format_args!("chat: {e}"));
+                crate::log::error(format_args!("chat: {}", crate::log::outside(&e)));
                 emit(&app, id, "error", &e);
             }
             Err(_) => {}

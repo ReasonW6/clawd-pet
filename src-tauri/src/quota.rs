@@ -197,9 +197,8 @@ fn now_ms() -> i64 {
 
 /// Writes `cli` to `path` whole or not at all; gives back whether it went through.
 fn save(path: &Path, cli: &Cli) -> bool {
-    let tmp = path.with_extension("json.tmp");
     let Ok(s) = serde_json::to_string(cli) else { return false };
-    std::fs::write(&tmp, s).and_then(|_| std::fs::rename(&tmp, path)).or_log(&format!("write {}", path.display())).is_some()
+    crate::memory::write(path, &s).is_ok()
 }
 
 /// `rate_limits` from Claude Code's status line input. None when it has none (before the

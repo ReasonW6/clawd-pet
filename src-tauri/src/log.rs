@@ -1,5 +1,6 @@
-//! The error log: `~/.clawd-pet/clawd-pet.log`, errors and panics only, never what the
-//! user said, read or did. When it reaches `MAX` it moves to `clawd-pet.log.old` (the
+//! The error log: `~/.clawd-pet/clawd-pet.log`, errors and panics only: which step
+//! failed and why, never what the user said, read or did on purpose (a path, or what a
+//! service said went wrong, cut short, can still name things). When it reaches `MAX` it moves to `clawd-pet.log.old` (the
 //! one before goes) and a new one starts, so the two together stay under 1 MiB.
 //!
 //! Most of what fails in the pet is best effort (an event to a window that's closing, a
@@ -18,14 +19,32 @@ const MAX: u64 = 512 * 1024;
 /// The same message again within this long is counted instead of written: something
 /// retried every couple of seconds would otherwise push everything else out.
 const QUIET: Duration = Duration::from_secs(60);
+/// How many different messages are kept track of for that: two or three things failing
+/// in turn (the memory and the recap files both unwritable) still each count as one.
+const RECENT: usize = 32;
+/// How much of a panic's message goes in. Rust's own messages quote the value they were
+/// about after a backtick (a string cut off mid-character, an `Err` unwrapped), which can
+/// be what the user wrote; the log keeps only what comes before.
+const PANIC_CHARS: usize = 120;
 
 static PATH: OnceLock<PathBuf> = OnceLock::new();
-static LAST: Mutex<Option<Last>> = Mutex::new(None);
+static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 
-struct Last {
+/// A message written lately, and how often it came again since without being written.
+struct Seen {
     text: String,
+    /// When it was last written.
     at: Instant,
     repeats: u32,
+    /// When it last came again.
+    last: SystemTime,
+}
+
+impl Seen {
+    /// "… (12 more times since it was last written): text", stamped with the last time.
+    fn repeats_line(&self) -> Option<String> {
+        (self.repeats > 0).then(|| format!("{} ({} more times since it was last written): {}\n", stamp(self.last), self.repeats, self.text))
+    }
 }
 
 /// From startup, once the data folder is known. Errors before that only go to stderr.
@@ -41,37 +60,84 @@ pub fn init(dir: &Path) {
             .map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "(no message)".into());
-        // try_lock: the panic may have come from inside `error` itself.
-        if let Ok(mut last) = LAST.try_lock() {
-            write(&mut last, &format!("panic in thread {}{at}: {what}", thread.name().unwrap_or("?")));
+        let line = format!("panic in thread {}{at}: {}", thread.name().unwrap_or("?"), panic_text(&what));
+        // Straight to the file, past the table of recent messages and its lock: the panic
+        // may have come from inside `error`, or from a thread holding the lock.
+        if let Some(path) = PATH.get() {
+            append(path, &format!("{} {}\n", stamp(SystemTime::now()), one_line(&line)), MAX);
         }
         default(info);
     }));
 }
 
-/// Logs `what` as an error.
-pub fn error(what: impl Display) {
-    let text = what.to_string();
-    eprintln!("clawd-pet: {text}");
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(l) = last.as_mut().filter(|l| l.text == text && l.at.elapsed() < QUIET) {
-        l.repeats += 1;
-        return;
+/// A panic's message up to the first quoted value, and at most `PANIC_CHARS` long.
+fn panic_text(what: &str) -> String {
+    let head = what.split('`').next().unwrap_or_default().trim_end();
+    let mut out: String = head.chars().take(PANIC_CHARS).collect();
+    if out.len() < what.len() {
+        out.push('…');
     }
-    write(&mut last, &text);
+    out
 }
 
-fn write(last: &mut Option<Last>, text: &str) {
-    let mut lines = String::new();
-    if let Some(l) = last.take().filter(|l| l.repeats > 0) {
-        lines += &format!("{} (the line before, {} more times)\n", stamp(SystemTime::now()), l.repeats);
+fn one_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
+}
+
+/// Logs `what` as an error.
+pub fn error(what: impl Display) {
+    let text = one_line(&what.to_string());
+    eprintln!("clawd-pet: {text}");
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(lines) = note(&mut seen, &text, Instant::now(), SystemTime::now()) {
+        if let Some(path) = PATH.get() {
+            append(path, &lines, MAX);
+        }
     }
-    // One entry, one line, so that the file reads as a list.
-    lines += &format!("{} {}\n", stamp(SystemTime::now()), text.replace(['\r', '\n'], " "));
-    *last = Some(Last { text: text.to_string(), at: Instant::now(), repeats: 0 });
-    if let Some(path) = PATH.get() {
+}
+
+/// Writes out what came again and wasn't written yet; on the way out.
+pub fn flush() {
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let lines: String = seen.drain(..).filter_map(|s| s.repeats_line()).collect();
+    if let (Some(path), false) = (PATH.get(), lines.is_empty()) {
         append(path, &lines, MAX);
     }
+}
+
+/// Keeps track of `text` arriving at `now` (`wall` on the clock): None when it's only
+/// counted, otherwise the lines to write (its repeats since it was last written, if any,
+/// and it again; or a message pushed out of the table, with its repeats).
+fn note(seen: &mut Vec<Seen>, text: &str, now: Instant, wall: SystemTime) -> Option<String> {
+    let mut lines = String::new();
+    if let Some(i) = seen.iter().position(|s| s.text == text) {
+        let s = &mut seen[i];
+        if now.duration_since(s.at) < QUIET {
+            s.repeats += 1;
+            s.last = wall;
+            return None;
+        }
+        lines += &s.repeats_line().unwrap_or_default();
+        seen.remove(i);
+    } else if seen.len() >= RECENT {
+        // The one written longest ago makes room.
+        let oldest = seen.iter().enumerate().min_by_key(|(_, s)| s.at).map(|(i, _)| i).unwrap_or(0);
+        lines += &seen.remove(oldest).repeats_line().unwrap_or_default();
+    }
+    lines += &format!("{} {text}\n", stamp(wall));
+    seen.push(Seen { text: text.to_owned(), at: now, repeats: 0, last: wall });
+    Some(lines)
+}
+
+/// What a service outside said went wrong, cut short for the log: some echo back part
+/// of what was sent to them.
+pub fn outside(text: &str) -> String {
+    const CHARS: usize = 60;
+    let mut out: String = text.chars().take(CHARS).collect();
+    if out.len() < text.len() {
+        out.push('…');
+    }
+    out
 }
 
 /// Adds `lines` to the log at `path`, first moving it aside once it holds `max` bytes.
@@ -126,9 +192,19 @@ mod tests {
         assert_eq!(stamp(UNIX_EPOCH + Duration::from_secs(1_796_003_950)), "2026-11-30 01:59:10Z");
     }
 
+    /// Removes the test's folder when the test ends, failed or not.
+    struct Cleanup(PathBuf);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn a_full_log_moves_aside_and_the_one_before_goes() {
         let dir = std::env::temp_dir().join(format!("clawd-pet-log-test-{}", std::process::id()));
+        let _cleanup = Cleanup(dir.clone());
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(FILE);
         append(&path, "first\n", 10);
@@ -140,16 +216,50 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path.with_extension("log.old")).unwrap(), "first\nsecond\n");
         append(&path, "fifth\n", 10);
         assert_eq!(std::fs::read_to_string(path.with_extension("log.old")).unwrap(), "third\nfourth\n");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn repeats_are_counted_then_written_once() {
-        let mut last = None;
-        write(&mut last, "a");
-        last.as_mut().unwrap().repeats = 3;
-        write(&mut last, "b");
-        let l = last.unwrap();
-        assert_eq!((l.text.as_str(), l.repeats), ("b", 0));
+    fn messages_taking_turns_are_each_counted() {
+        let mut seen = Vec::new();
+        let t0 = Instant::now();
+        let w0 = UNIX_EPOCH + Duration::from_secs(1_796_003_950);
+        let at = |s: u64| (t0 + Duration::from_secs(s), w0 + Duration::from_secs(s));
+        let (t, w) = at(0);
+        assert_eq!(note(&mut seen, "a", t, w).unwrap(), "2026-11-30 01:59:10Z a\n");
+        assert!(note(&mut seen, "b", t, w).is_some());
+        for s in [2, 4, 6] {
+            let (t, w) = at(s);
+            assert!(note(&mut seen, "a", t, w).is_none());
+            assert!(note(&mut seen, "b", t, w).is_none());
+        }
+        // Past the quiet minute, the count goes in, stamped with the last time it came.
+        let (t, w) = at(70);
+        assert_eq!(
+            note(&mut seen, "a", t, w).unwrap(),
+            "2026-11-30 01:59:16Z (3 more times since it was last written): a\n2026-11-30 02:00:20Z a\n"
+        );
+        let left: Vec<String> = seen.iter().filter_map(Seen::repeats_line).collect();
+        assert_eq!(left, ["2026-11-30 01:59:16Z (3 more times since it was last written): b\n"]);
+    }
+
+    #[test]
+    fn a_full_table_lets_the_oldest_go_with_its_count() {
+        let mut seen = Vec::new();
+        let (t0, w) = (Instant::now(), UNIX_EPOCH);
+        for i in 0..RECENT {
+            note(&mut seen, &format!("m{i}"), t0 + Duration::from_millis(i as u64), w);
+        }
+        assert!(note(&mut seen, "m0", t0 + Duration::from_secs(1), w).is_none());
+        let lines = note(&mut seen, "new", t0 + Duration::from_secs(2), w).unwrap();
+        assert!(lines.starts_with("1970-01-01 00:00:00Z (1 more times since it was last written): m0\n"), "{lines}");
+        assert_eq!(seen.len(), RECENT);
+    }
+
+    #[test]
+    fn panic_messages_stop_before_quoted_values() {
+        let cut = "byte index 4 is not a char boundary; it is inside '密' (bytes 3..6) of `我的密钥`";
+        assert_eq!(panic_text(cut), "byte index 4 is not a char boundary; it is inside '密' (bytes 3..6) of…");
+        assert_eq!(panic_text("plain"), "plain");
+        assert_eq!(outside(&"x".repeat(61)), format!("{}…", "x".repeat(60)));
     }
 }

@@ -586,7 +586,7 @@ fn job() -> &'static tauri::async_runtime::Mutex<()> {
 }
 
 fn fail(app: &AppHandle, e: String) {
-    crate::log::error(format_args!("memory rewrite: {e}"));
+    crate::log::error(format_args!("memory rewrite: {}", crate::log::outside(&e)));
     with(|s| {
         s.state.last_error = e;
         s.dirty = true;
