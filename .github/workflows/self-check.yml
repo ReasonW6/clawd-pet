@@ -5,7 +5,13 @@ name: Self-check
 
 on:
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: self-check-${{ github.ref }}
@@ -13,6 +19,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The clawd-400 commit whose animations the checks import. Pinned, so a change upstream
+  # can't turn an unrelated PR red; move it on when updating the animations.
+  CLAWD_400_REF: a06aef40b8e15a1049c6c94052c51922a5bdefa4
 
 jobs:
   windows:
@@ -20,9 +29,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -49,7 +58,9 @@ jobs:
         # Only the GIFs and manifest of the clawd-400 pack: the pet's own scenes need the
         # clawd-400 engine to render and are left out here.
         run: |
-          git clone --depth 1 https://github.com/khiqwq/clawd-400.git "$env:RUNNER_TEMP/clawd-400-src"
+          git init -q "$env:RUNNER_TEMP/clawd-400-src"
+          git -C "$env:RUNNER_TEMP/clawd-400-src" fetch -q --depth 1 https://github.com/khiqwq/clawd-400.git $env:CLAWD_400_REF
+          git -C "$env:RUNNER_TEMP/clawd-400-src" checkout -q FETCH_HEAD
           $pack = "$env:RUNNER_TEMP/clawd-400"
           New-Item -ItemType Directory -Force $pack | Out-Null
           Copy-Item -Recurse "$env:RUNNER_TEMP/clawd-400-src/gifs" $pack
@@ -65,7 +76,7 @@ jobs:
         shell: pwsh
         run: pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out shots/windows
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: windows-screenshots
@@ -93,9 +104,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
 
@@ -108,7 +119,9 @@ jobs:
 
       - name: Import animations
         run: |
-          git clone --depth 1 https://github.com/khiqwq/clawd-400.git "$RUNNER_TEMP/clawd-400-src"
+          git init -q "$RUNNER_TEMP/clawd-400-src"
+          git -C "$RUNNER_TEMP/clawd-400-src" fetch -q --depth 1 https://github.com/khiqwq/clawd-400.git "$CLAWD_400_REF"
+          git -C "$RUNNER_TEMP/clawd-400-src" checkout -q FETCH_HEAD
           mkdir -p "$RUNNER_TEMP/clawd-400"
           cp -r "$RUNNER_TEMP/clawd-400-src/gifs" "$RUNNER_TEMP/clawd-400-src/manifest.json" "$RUNNER_TEMP/clawd-400/"
           node scripts/import-assets.mjs "$RUNNER_TEMP/clawd-400"
@@ -116,7 +129,7 @@ jobs:
       - name: Screenshot the scenes
         run: xvfb-run -a -s "-screen 0 1600x1200x24" python3 tools/preview/shoot.py shots/web
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: web-screenshots

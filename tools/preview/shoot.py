@@ -10,6 +10,7 @@ is listed at the end and the exit code is 1.
 """
 
 import base64
+import glob
 import json
 import os
 import pathlib
@@ -21,25 +22,34 @@ import time
 import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
-MINIBROWSER = "/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser"
+# Where Debian and Ubuntu put it, for whichever architecture this is.
+MINIBROWSER = next(iter(sorted(glob.glob("/usr/lib/*/webkit2gtk-4.1/MiniBrowser"))), None)
 MAIN = (340, 454)  # tauri.conf.json, main window
 SETTINGS = (680, 760)  # main.rs, show_settings
 
 
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def free_ports(n: int) -> list[int]:
+    """n different free ports: the sockets stay bound until all are picked."""
+    socks = [socket.socket() for _ in range(n)]
+    try:
+        for s in socks:
+            s.bind(("127.0.0.1", 0))
+        return [s.getsockname()[1] for s in socks]
+    finally:
+        for s in socks:
+            s.close()
 
 
-def wait_port(port: int, seconds: float = 120):
+def wait_port(port: int, proc: subprocess.Popen, what: str, seconds: float = 120):
     end = time.time() + seconds
     while time.time() < end:
+        if proc.poll() is not None:
+            raise RuntimeError(f"{what} exited with code {proc.returncode} before listening on {port}")
         with socket.socket() as s:
             if s.connect_ex(("127.0.0.1", port)) == 0:
                 return
         time.sleep(0.2)
-    raise RuntimeError(f"nothing listening on {port}")
+    raise RuntimeError(f"{what}: nothing listening on {port}")
 
 
 class Driver:
@@ -216,8 +226,10 @@ def main():
     names = sys.argv[2:] or list(SCENES)
     if not shutil.which("WebKitWebDriver"):
         sys.exit("WebKitWebDriver not found (apt install webkit2gtk-driver)")
+    if not MINIBROWSER:
+        sys.exit("MiniBrowser not found under /usr/lib/*/webkit2gtk-4.1 (apt install webkit2gtk-driver)")
 
-    web, wd = free_port(), free_port()
+    web, wd = free_ports(2)
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
     procs = [
         subprocess.Popen([sys.executable, str(HERE / "serve.py"), str(web)]),
@@ -225,8 +237,8 @@ def main():
     ]
     failed = []
     try:
-        wait_port(web)
-        wait_port(wd)
+        wait_port(web, procs[0], "serve.py")
+        wait_port(wd, procs[1], "WebKitWebDriver")
         for name in names:
             url, size, play = SCENES[name]
             d = Driver(wd)

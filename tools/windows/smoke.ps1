@@ -3,8 +3,11 @@
 #
 #   pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out shots
 #
-# Fails when the pet doesn't answer on 127.0.0.1:23490 or exits on the way. Quit any
-# pet already running first: the port doubles as the single-instance lock.
+# Fails when the pet doesn't answer on 127.0.0.1:23490, exits on the way, or holds the
+# permission request past the turn's Stop. Refuses to start while another pet answers on
+# the port (it doubles as the single-instance lock, so the events would go to that one).
+# Run on a dev machine, it records a session and a finished task in ~/.clawd-pet like a
+# real one would (recap, collection).
 param(
   [Parameter(Mandatory)] [string] $Exe,
   [Parameter(Mandatory)] [string] $Out
@@ -30,8 +33,8 @@ function Post([string] $path, [hashtable] $body) {
     -Body ([Text.Encoding]::UTF8.GetBytes($json)) | Out-Null
 }
 
-function Hook([string] $event, [hashtable] $extra = @{}) {
-  $h = @{ session_id = '11111111-2222-3333-4444-555555555555'; cwd = 'C:\code\clawd-pet'; hook_event_name = $event }
+function Hook([string] $name, [hashtable] $extra = @{}) {
+  $h = @{ session_id = '11111111-2222-3333-4444-555555555555'; cwd = 'C:\code\clawd-pet'; hook_event_name = $name }
   foreach ($k in $extra.Keys) { $h[$k] = $extra[$k] }
   $h
 }
@@ -39,6 +42,12 @@ function Hook([string] $event, [hashtable] $extra = @{}) {
 function Alive {
   if ($pet.HasExited) { throw "clawd-pet exited with code $($pet.ExitCode)" }
 }
+
+# A pet already running would answer the pings and get the events, and the new one
+# would quietly exit.
+$running = $true
+try { Invoke-RestMethod "$base/ping" -TimeoutSec 2 | Out-Null } catch { $running = $false }
+if ($running) { throw 'a clawd-pet is already running on 127.0.0.1:23490: quit it first' }
 
 $pet = Start-Process -FilePath (Resolve-Path $Exe) -PassThru
 try {
@@ -62,12 +71,14 @@ try {
 
   # A permission request is held open until it is answered; the turn's Stop lets it go.
   $req = Hook 'PermissionRequest' @{ tool_name = 'Bash'; tool_input = @{ command = 'npm run build'; description = 'Build the release' } }
+  # The job says whether the request got its answer, or what went wrong.
   $job = Start-Job -ScriptBlock {
     param($uri, $json)
     try {
       Invoke-RestMethod -Method Post -Uri $uri -ContentType 'application/json; charset=utf-8' `
         -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 60 | Out-Null
-    } catch {}
+      'answered'
+    } catch { "failed: $($_.Exception.Message)" }
   } -ArgumentList "$base/permission", ($req | ConvertTo-Json -Depth 6 -Compress)
   Start-Sleep 4
   Alive
@@ -77,8 +88,13 @@ try {
   Start-Sleep 3
   Alive
   Shot '04-done'
-  Wait-Job $job -Timeout 20 | Out-Null
+  # Stop ends the turn, which lets its held request go; a pet that keeps it holds the
+  # connection for the full minute.
+  if (-not (Wait-Job $job -Timeout 15)) { Remove-Job $job -Force; throw 'the permission request was still held 15 s after Stop' }
+  $answer = Receive-Job $job
   Remove-Job $job -Force
+  if ($answer -ne 'answered') { throw "the permission request didn't get its answer: $answer" }
+  Write-Host 'permission request let go on Stop'
   Alive
   Write-Host 'smoke ok'
 } finally {
