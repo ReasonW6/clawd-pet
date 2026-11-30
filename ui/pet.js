@@ -237,7 +237,10 @@ function play(slug, restart = false) {
   // A unique URL restarts the GIF from frame 0; swap only once it's loaded to avoid flicker.
   // The gaze frames change many times a second while the pet follows the cursor, and each
   // is the same looping breath, looking another way: they keep one URL, so the cached image
-  // (see preloadGaze) comes up at once instead of being fetched and decoded again.
+  // (see preloadGaze) comes up at once instead of being fetched and decoded again. The
+  // catch: a direction comes back at wherever its own image last stopped, not in step with
+  // the breath the one before was at (Chromium shares one image and clock per URL, and an
+  // image not on show doesn't move on), and `play(slug, true)` doesn't restart one.
   const glance = ANIMS.gaze.includes(slug);
   const seq = ++playSeq;
   const url = glance ? `assets/clawd/${slug}.gif` : `assets/clawd/${slug}.gif?${seq}`;

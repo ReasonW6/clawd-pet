@@ -86,3 +86,26 @@ test("asleep it dreams when there is a dream, else sleeps; a busy Claude wakes i
   assert.equal(pickSlug(idle({ asleep: true, dreamSlug: () => null })), "sleep");
   assert.equal(pickSlug(idle({ asleep: true, lead: busy("thinking") })), "think");
 });
+
+test("each step of the order beats the one below it", () => {
+  const perms = [{ ask: null }];
+  const peekSlug = () => "peek";
+  const chatSlug = () => "chat";
+  const tucked = { tucked: true, peekSlug };
+  // Dragging and a permission request beat the edge.
+  assert.equal(pickSlug(idle({ ...tucked, dragging: true })), "drag");
+  assert.equal(pickSlug(idle({ ...tucked, perms })), "perm");
+  // Tucked behind the edge beats a forced one-shot and a busy Claude.
+  assert.equal(pickSlug(idle({ ...tucked, oneShot: { slug: "wave", force: true } })), "peek");
+  assert.equal(pickSlug(idle({ ...tucked, lead: busy("working", { anim: "type" }) })), "peek");
+  // A forced one-shot beats a busy Claude too.
+  assert.equal(pickSlug(idle({ oneShot: { slug: "wave", force: true }, lead: busy("working", { anim: "type" }) })), "wave");
+  // The chat beats a one-shot that isn't forced.
+  assert.equal(pickSlug(idle({ chat: true, chatSlug, oneShot: { slug: "wave" } })), "chat");
+  // A one-shot plays over sleep.
+  assert.equal(pickSlug(idle({ oneShot: { slug: "wave" }, asleep: true })), "wave");
+});
+
+test("a question card without an animation of its own shows the permission one", () => {
+  assert.equal(pickSlug(idle({ perms: [{ ask: {} }] })), "perm");
+});

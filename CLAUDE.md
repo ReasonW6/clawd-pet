@@ -12,7 +12,7 @@ npm run import-assets   # 从 ../clawd-400-src（没有就用 ../clawd-400，或
 npm run dev             # 开发模式
 npm run build           # 正式版：src-tauri/target/release/clawd-pet.exe + NSIS 安装包
 npm run triggers        # 由 ui/anims.js 重新生成 docs/triggers.html
-npm test                # 前端单元测试（node:test，tests/*.test.mjs）
+npm test                # 前端单元测试（node:test，tests/*.test.mjs；要 Node 22 以上，通配符靠 node 自己展开）
 python docs/readme/make_art.py   # 由导入的动画重新生成 README 配图（docs/readme/*.gif，要 Pillow 和系统的微软雅黑、Consolas）
 cd src-tauri && cargo check --release   # 只做类型检查，比 build 快得多
 cd src-tauri && cargo fmt               # 按 src-tauri/rustfmt.toml 格式化；CI 跑 cargo fmt --check
@@ -138,7 +138,7 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 - `tauri.conf.json` 设了 CSP：脚本只能是 `ui/` 里的文件（不能写内联 `<script>` 或 `onclick=` 这类属性），图片只能是本地、`data:` 和 `blob:`，样式可以内联。加新的外部资源前先改 CSP。
 - 聊天气泡的尺寸由弹簧控制，目标是 `.body` 的尺寸加上卡片两侧的边框（`CARD_BORDER`）。少算边框的话卡片比内容小，能被滚动（输入法、光标会把它滚上去），停下后橙色底就够不到卡片底部。
 - `pet.js` 是状态机：
-  - 此刻该演哪个动画由 `ui/slug.js` 的纯函数 `pickSlug` 按优先级决定（拖动 > 权限请求 > 躲边 > 强制的单次动画 > 聊天 > 单次动画 > 会话 > 睡觉 > 看鼠标 / 待机），`pet.js` 的 `desiredSlug` 把当前状态交给它；改优先级时改它和 `tests/pick-slug.test.mjs`。
+  - 此刻该演哪个动画由 `ui/slug.js` 的纯函数 `pickSlug` 按优先级决定（拖动 > 权限请求 > 躲边 > 强制的单次动画 > 聊天 > 会话 > 单次动画 > 睡觉 > 看鼠标 / 待机；不强制的单次动画只在没有会话忙时演），`pet.js` 的 `desiredSlug` 把当前状态交给它；改优先级时改它和 `tests/pick-slug.test.mjs`。
   - 多会话状态，忙碌程度 waiting > compacting > working > thinking。
   - 空闲生活：场景由一串动画步骤组成，场景之间按活跃度休息，九个作息时段调整各类活动的权重。
   - 情绪（`feel(name, minutes)`）、睡眠、互动、气泡。
