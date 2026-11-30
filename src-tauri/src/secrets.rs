@@ -19,6 +19,9 @@ const PREFIX: &str = "clawd-pet/";
 
 /// Why the vault last turned a key down at startup, for the settings page.
 static TROUBLE: Mutex<Option<String>> = Mutex::new(None);
+/// One change to the vault at a time from this process (`migrate`, `set`, `rename`): a key
+/// is written and read back, or moved, with no other change landing in between.
+static VAULT: Mutex<()> = Mutex::new(());
 
 fn target(which: &str) -> String {
     format!("{PREFIX}{which}")
@@ -49,13 +52,15 @@ fn store(which: &str, key: &str) -> Result<(), String> {
     cred::write(&target, key)?;
     match cred::read(&target)? {
         Some(back) if back == key => Ok(()),
-        _ => Err("写进去的和读出来的对不上".into()),
+        Some(_) => Err("写进去的和读出来的对不上".into()),
+        None => Err("写进去了，却读不出来".into()),
     }
 }
 
 /// Moves the keys config.json still holds into the vault, taking each out of `ai` only
 /// once the vault has it. Gives back whether `ai` changed (and wants saving).
 pub fn migrate(ai: &mut AiConfig) -> bool {
+    let _vault = VAULT.locked();
     let mut changed = false;
     let mut trouble = None;
     let plains = ai.profiles.iter_mut().map(|(id, p)| (id.as_str(), &mut p.api_key));
@@ -83,6 +88,7 @@ pub fn migrate(ai: &mut AiConfig) -> bool {
 /// through. A key that doesn't go in leaves config.json as it was; removing one takes it
 /// out of config.json even when the vault fails, as config.json holds one just then.
 pub fn set(ai: &mut AiConfig, which: &str, key: &str) -> (bool, Result<(), String>) {
+    let _vault = VAULT.locked();
     let key = key.trim();
     if !key.is_empty() {
         if let Err(e) = store(which, key) {
@@ -147,6 +153,7 @@ fn strip(cfg: &mut Value, held: impl Fn(&str, &str) -> bool) -> bool {
 /// Moves the key of provider `from` to provider `to` (the settings page turning a
 /// template's settings into a provider of the user's own). Gives back whether `ai` changed.
 pub fn rename(ai: &mut AiConfig, from: &str, to: &str) -> Result<bool, String> {
+    let _vault = VAULT.locked();
     if let Some(key) = cred::read(&target(from))? {
         store(to, &key)?;
         cred::delete(&target(from))?;
@@ -341,6 +348,11 @@ mod tests {
     use super::*;
     use crate::config::AiProfile;
 
+    /// The tests that use the real vault run one after another: it is one store for the
+    /// whole machine, and on the Windows runner a key written while another test wrote,
+    /// read and deleted its own sometimes read back as missing.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
     /// A provider id of the test's own, so that tests running side by side don't meet.
     fn which(name: &str) -> String {
         format!("test-{}-{name}", std::process::id())
@@ -359,6 +371,7 @@ mod tests {
 
     #[test]
     fn round_trip() {
+        let _serial = SERIAL.locked();
         let w = which("round");
         let _cleanup = Cleanup(&[&w]);
         assert_eq!(cred::read(&target(&w)), Ok(None));
@@ -374,6 +387,7 @@ mod tests {
 
     #[test]
     fn migrates_and_strips() {
+        let _serial = SERIAL.locked();
         let w = which("migrate");
         let _cleanup = Cleanup(&[&w]);
         let mut ai = AiConfig::default();
@@ -392,6 +406,7 @@ mod tests {
 
     #[test]
     fn sets_renames_and_removes() {
+        let _serial = SERIAL.locked();
         let (a, b) = (which("from"), which("to"));
         let _cleanup = Cleanup(&[&a, &b]);
         let mut ai = AiConfig::default();
