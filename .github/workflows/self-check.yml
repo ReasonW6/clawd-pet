@@ -68,6 +68,24 @@ jobs:
         shell: pwsh
         run: pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out shots/windows
 
+      # Temporary, for the screen-edges PR: what its bigger window costs at idle, against
+      # the commit it was merged onto. Taken out again once the numbers are in the PR.
+      - name: Idle cost against the stack before screen edges
+        shell: pwsh
+        run: |
+          Copy-Item src-tauri/target/release/clawd-pet.exe "$env:RUNNER_TEMP/after.exe"
+          git fetch -q --depth 1 origin 8ac18d341017bd4c70447fcd5410830bffa76772
+          git worktree add -q "$env:RUNNER_TEMP/before" FETCH_HEAD
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/before/ui/assets" | Out-Null
+          Copy-Item -Recurse ui/assets/clawd "$env:RUNNER_TEMP/before/ui/assets/"
+          $env:CARGO_TARGET_DIR = "$env:GITHUB_WORKSPACE/src-tauri/target"
+          Push-Location "$env:RUNNER_TEMP/before"
+          & "$env:GITHUB_WORKSPACE/node_modules/.bin/tauri.cmd" build --no-bundle
+          if ($LASTEXITCODE) { throw "build failed: $LASTEXITCODE" }
+          Pop-Location
+          Copy-Item src-tauri/target/release/clawd-pet.exe "$env:RUNNER_TEMP/before.exe"
+          & ./tools/windows/idle.ps1 -Exe @{ before = "$env:RUNNER_TEMP/before.exe"; after = "$env:RUNNER_TEMP/after.exe" }
+
       - uses: actions/upload-artifact@v6
         if: always()
         with:
