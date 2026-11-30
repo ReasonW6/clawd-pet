@@ -1,7 +1,6 @@
 // Which animation the pet shows, from what is going on: the order of priority, kept
-// apart from the state it reads so that it can be tested (tests/pick-slug.test.mjs runs
-// this file with node:vm, as gen-triggers does anims.js). A plain script, like the
-// others: index.html loads it before pet.js, which calls it from desiredSlug.
+// apart from the state it reads so that it can be tested (tests/pick-slug.test.mjs).
+// pet.js calls it from desiredSlug.
 
 /**
  * @param s what pet.js knows just now. The parts that take work, or do something, to
@@ -9,7 +8,7 @@
  *   `peekSlug()`, `chatSlug()`, `dreamSlug()` and `patient()` (whether the waiting
  *   leader may still show its own waiting animation, which starts a timer).
  */
-function pickSlug(s) {
+export function pickSlug(s) {
   if (s.dragging) return s.dragAnim;
   if (s.perms.length) return s.perms[0].ask?.anim || s.anims.permission[0];
   if (s.tucked) return s.peekSlug();
