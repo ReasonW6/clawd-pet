@@ -14,15 +14,18 @@ npm run build           # 正式版：src-tauri/target/release/clawd-pet.exe + N
 npm run triggers        # 由 ui/anims.js 重新生成 docs/triggers.html
 python docs/readme/make_art.py   # 由导入的动画重新生成 README 配图（docs/readme/*.gif，要 Pillow 和系统的微软雅黑、Consolas）
 cd src-tauri && cargo check --release   # 只做类型检查，比 build 快得多
+cd src-tauri && cargo fmt               # 按 src-tauri/rustfmt.toml 格式化；CI 跑 cargo fmt --check
+cd src-tauri && cargo clippy --release --all-targets -- -D warnings   # 和 CI 一样，警告也算失败
 cd src-tauri && cargo test --release    # 全部单元测试；cargo test --release thinking 只跑名字里带 thinking 的
 xvfb-run -a python3 tools/preview/shoot.py <目录> [场景...]   # Linux 上用 WebKitGTK 打开 ui/ 的页面（假后端 tools/preview/mock-tauri.js），演几个场景各截一张图
 pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out <目录>   # 启动构建好的 exe，往 23490 端口发几个 hook 事件，每步截一张桌面
 ```
 
-- `.github/workflows/self-check.yml`（PR 和手动触发）把上面两样都跑一遍：Windows 上 `cargo check`、`cargo test`、`tauri build --no-bundle` 后跑 `smoke.ps1`；Ubuntu 上跑 `shoot.py`。截图作为 artifact 上传，Windows 的截图同时以 base64 写进作业日志（给拿不到 artifact 存储的地方用）。两边都只导入 clawd-400 的 GIF 和 manifest，不跑它的渲染引擎，所以桌宠自己的动画（`git_*`、`cc_*`）会缺。
+- `.github/workflows/ci.yml`（推到 main、PR 和手动触发）：Windows 上跑 `node --check`、`cargo fmt --check`、`cargo clippy -D warnings`、`cargo test`；Ubuntu 上跑 clippy 和 test，编的是各个 `cfg` 里非 Windows 的分支，别处都不编它们。
+- `.github/workflows/self-check.yml`（PR 和手动触发）跑上面最后两样：Windows 上 `tauri build --no-bundle` 后跑 `smoke.ps1`（桌宠有 `~/.clawd-pet/hook-token` 时带上 `X-Clawd-Token`）；Ubuntu 上跑 `shoot.py`。截图作为 artifact 上传，Windows 的截图同时以 base64 写进作业日志（给拿不到 artifact 存储的地方用）。两边都只导入 clawd-400 的 GIF 和 manifest，不跑它的渲染引擎，所以桌宠自己的动画（`git_*`、`cc_*`）会缺。
 - `tools/preview/`：`serve.py` 把 ui/ 当网页伺服，在页面脚本前插入 `mock-tauri.js`（命令答默认值，默认配置由 `config-dump` 从 `config.rs` 生成，事件用 `__preview.emit` 发）。服务商、人设、提示词是 `ai.rs` 里的静态数据，离开 Tauri 编不了，假后端只给一份占位的。WebKitGTK 不是 WebView2，字体和细节会有出入；窗口最窄约 447 像素，主窗口截图比真实的 340 宽。
 
-- 没有 lint。单元测试写在各模块自己的 `mod tests` 里（`ai`、`collection`、`gaze`、`hotkeys`、`memory`、`quota`、`recap`、`secrets`），只能在 Windows 上跑。加 `--release` 是为了和 `cargo check --release`、`npm run build` 走同一套配置，不用再编一遍 debug 版的依赖。`secrets` 的测试读写开发机真实的凭据管理器（`clawd-pet/test-<pid>-*`，测试结束时删掉，失败也删）。前端没有测试，改完 JS 至少跑一下 `node --check`。验证方式主要是 `cargo check`、单元测试，加上实际运行。
+- lint 是 rustfmt（`src-tauri/rustfmt.toml`：行宽 140，尽量少折行）和 clippy，警告也算失败。单元测试写在各模块自己的 `mod tests` 里（`ai`、`collection`、`gaze`、`hotkeys`、`memory`、`quota`、`recap`、`secrets`），`secrets` 读写凭据管理器的那组只在 Windows 上编，其余在 Linux 上也能跑。加 `--release` 是为了和 `cargo check --release`、`npm run build` 走同一套配置，不用再编一遍 debug 版的依赖。`secrets` 的测试读写开发机真实的凭据管理器（`clawd-pet/test-<pid>-*`，测试结束时删掉，失败也删）。前端没有测试，改完 JS 至少跑一下 `node --check`。验证方式主要是 fmt、clippy、单元测试，加上实际运行。
 - `docs/readme/*.gif` 提交在仓库里，四张约 2.4 MB，每重新生成一次历史里就永久多一份，改配图时尽量攒在一起改。
 - `ui/assets/clawd/` 被 gitignore，是生成物；新克隆的仓库要先有素材来源并跑 `import-assets`，否则前端和 `npm run triggers` 都会缺 `manifest.json`。
 - 素材来源有两种，manifest 格式不同，`import-assets` 都能读：

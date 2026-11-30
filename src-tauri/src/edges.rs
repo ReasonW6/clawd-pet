@@ -163,8 +163,8 @@ mod imp {
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetWindowRect, SetWindowPos, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOVING, WM_SETTINGCHANGE,
+        GetCursorPos, GetWindowRect, SetWindowPos, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WM_DISPLAYCHANGE,
+        WM_DPICHANGED, WM_MOVING, WM_SETTINGCHANGE,
     };
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -209,9 +209,7 @@ mod imp {
             // A monitor or the taskbar changed; or the window's DPI did, which tao
             // answers with its own SetWindowPos inside DefSubclassProc, so only now is
             // the window where it ends up.
-            WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE
-                if msg != WM_SETTINGCHANGE || wp == SPI_SETWORKAREA as usize =>
-            {
+            WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE if msg != WM_SETTINGCHANGE || wp == SPI_SETWORKAREA as usize => {
                 if let Some(w) = APP.get().and_then(|a| a.get_webview_window("main")) {
                     fit(&w);
                     super::tell(&w);
@@ -382,7 +380,15 @@ mod imp {
                 let t = 1.0 - (1.0 - f64::from(i) / f64::from(SLIDE_STEPS)).powi(3);
                 let at = |a: i32, b: i32| a + (f64::from(b - a) * t).round() as i32;
                 unsafe {
-                    SetWindowPos(h as HWND, std::ptr::null_mut(), at(from.left, to.0), at(from.top, to.1), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    SetWindowPos(
+                        h as HWND,
+                        std::ptr::null_mut(),
+                        at(from.left, to.0),
+                        at(from.top, to.1),
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
                 }
             }
         });
@@ -422,6 +428,11 @@ mod imp {
         let Some(area) = work_area(on) else { return Edges::default() };
         let s = scale(h);
         let off = |n: i32| f64::from(n.max(0)) / s;
-        Edges { left: off(area.left - win.left), top: off(area.top - win.top), right: off(win.right - area.right), bottom: off(win.bottom - area.bottom) }
+        Edges {
+            left: off(area.left - win.left),
+            top: off(area.top - win.top),
+            right: off(win.right - area.right),
+            bottom: off(win.bottom - area.bottom),
+        }
     }
 }

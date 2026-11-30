@@ -29,10 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, Wry,
-};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
 const SIZE_RANGE: (u32, u32) = (120, 360);
 /// Space above the pet reserved for speech / permission bubbles.
@@ -145,7 +142,8 @@ pub fn change_setting(app: &AppHandle, key: &str, value: &serde_json::Value) -> 
         serde_json::Value::Null => String::new(),
         v => v.to_string(),
     };
-    let number = |lo: u32, hi: u32| text.parse::<u32>().ok().filter(|n| (lo..=hi).contains(n)).ok_or(format!("{key} 要是 {lo} 到 {hi} 之间的整数"));
+    let number =
+        |lo: u32, hi: u32| text.parse::<u32>().ok().filter(|n| (lo..=hi).contains(n)).ok_or(format!("{key} 要是 {lo} 到 {hi} 之间的整数"));
     let switch = || match text.as_str() {
         "true" => Ok(true),
         "false" => Ok(false),
@@ -158,10 +156,15 @@ pub fn change_setting(app: &AppHandle, key: &str, value: &serde_json::Value) -> 
                 return Err("称呼最多 12 个字".into());
             }
             config.nickname = text.clone();
-            if text.is_empty() { "不带称呼了".to_owned() } else { format!("称呼改成了「{text}」") }
+            if text.is_empty() {
+                "不带称呼了".to_owned()
+            } else {
+                format!("称呼改成了「{text}」")
+            }
         }
         "birthday" => {
-            config.birthday = if text.is_empty() { String::new() } else { birthday(&text).ok_or("生日要写成 \"03-15\" 这样的月-日")? };
+            config.birthday =
+                if text.is_empty() { String::new() } else { birthday(&text).ok_or("生日要写成 \"03-15\" 这样的月-日")? };
             match config.birthday.split_once('-') {
                 Some((m, d)) => format!("生日记成了 {} 月 {} 日", m.trim_start_matches('0'), d.trim_start_matches('0')),
                 None => "去掉了生日".to_owned(),
@@ -444,7 +447,17 @@ fn ai_prompts() -> &'static [ai::PromptPart] {
 /// looked at the screen before; `opener`, what the pet said to start the chat, when it did.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-fn ai_chat(id: u64, chat: u64, history: Vec<ai::Turn>, now: String, day: String, looked: bool, opener: Option<String>, app: AppHandle, state: State<AppState>) {
+fn ai_chat(
+    id: u64,
+    chat: u64,
+    history: Vec<ai::Turn>,
+    now: String,
+    day: String,
+    looked: bool,
+    opener: Option<String>,
+    app: AppHandle,
+    state: State<AppState>,
+) {
     let cfg = state.config.lock().unwrap().clone();
     // Where the pet is, if the model may look at the screen it is on.
     let eye = main_window(&app).filter(|_| cfg.ai.screen).and_then(|w| {
@@ -587,6 +600,8 @@ fn ai_key_move(from: String, to: String, state: State<AppState>) -> Result<(), S
 #[tauri::command]
 fn open_link(url: String) {
     let Some(url) = safe_link(&url) else { return };
+    #[cfg(not(windows))]
+    let _ = url;
     #[cfg(windows)]
     std::thread::spawn(move || unsafe {
         use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
@@ -907,7 +922,7 @@ fn spawn_background_loop(app: AppHandle) {
         // logical pixels; None while the window is hidden.
         #[cfg(windows)]
         let pointer = {
-            let hwnd = w.hwnd().map_or(std::ptr::null_mut(), |h| h.0 as *mut std::ffi::c_void);
+            let hwnd = w.hwnd().map_or(std::ptr::null_mut(), |h| h.0);
             move || sysmon::cursor_in(hwnd)
         };
         #[cfg(not(windows))]
