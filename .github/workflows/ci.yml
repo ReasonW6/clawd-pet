@@ -10,9 +10,14 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# A newer push to a PR replaces its run; runs on main all finish, so every commit there
+# has a full result.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,15 +28,21 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
 
       - name: node --check
         shell: pwsh
-        run: Get-ChildItem ui/*.js, scripts/*.mjs | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { exit 1 } }
+        run: Get-ChildItem ui/*.js, scripts/*.mjs, tools/preview/*.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { exit 1 } }
+
+      # Pinned, so a new stable's lints can't turn every PR red overnight. Moving it on is a
+      # PR of its own (with the new warnings fixed); CLAUDE.md names the version.
+      - uses: dtolnay/rust-toolchain@1.100
+        with:
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -40,6 +51,10 @@ jobs:
 
       - name: cargo fmt
         working-directory: src-tauri
+        run: cargo fmt --check
+
+      - name: cargo fmt (config-dump)
+        working-directory: tools/preview/config-dump
         run: cargo fmt --check
 
       - name: cargo clippy
@@ -55,7 +70,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install WebKitGTK
         # man-db rebuilds its index after every install, which takes minutes on the runner.
@@ -63,6 +78,12 @@ jobs:
           sudo rm -f /var/lib/man-db/auto-update
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+
+      # Pinned, so a new stable's lints can't turn every PR red overnight. Moving it on is a
+      # PR of its own (with the new warnings fixed); CLAUDE.md names the version.
+      - uses: dtolnay/rust-toolchain@1.100
+        with:
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -76,3 +97,8 @@ jobs:
       - name: cargo test
         working-directory: src-tauri
         run: cargo test --release --no-fail-fast
+
+      # The preview's default config: a crate of its own that compiles config.rs alone.
+      - name: cargo clippy (config-dump)
+        working-directory: tools/preview/config-dump
+        run: cargo clippy --all-targets -- -D warnings
