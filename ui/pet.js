@@ -235,16 +235,18 @@ function play(slug, restart = false) {
   const again = slug === resumeSlug;
   resumeSlug = null;
   // A unique URL restarts the GIF from frame 0; swap only once it's loaded to avoid flicker.
-  const url = `assets/clawd/${slug}.gif?${++playSeq}`;
-  const seq = playSeq;
+  // The gaze frames change many times a second while the pet follows the cursor, and each
+  // is the same looping breath, looking another way: they keep one URL, so the cached image
+  // (see preloadGaze) comes up at once instead of being fetched and decoded again.
+  const glance = ANIMS.gaze.includes(slug);
+  const seq = ++playSeq;
+  const url = glance ? `assets/clawd/${slug}.gif` : `assets/clawd/${slug}.gif?${seq}`;
   const pre = new Image();
   pre.onload = () => {
     if (seq !== playSeq) return;
     sprite.src = url;
     if (preview || again) return;
-    // Following the cursor switches between the gaze frames many times a second: each
-    // direction counts once while the pet keeps looking.
-    const glance = ANIMS.gaze.includes(slug);
+    // Each gaze direction counts once while the pet keeps looking.
     if (!glance) glanced.clear();
     else if (glanced.has(slug)) return;
     else glanced.add(slug);
@@ -252,6 +254,17 @@ function play(slug, restart = false) {
     collect(slug);
   };
   pre.src = url;
+}
+
+/** Held so the gaze frames stay decoded in memory; play() then shows them at once. */
+const gazeImages = [];
+function preloadGaze() {
+  for (const slug of ANIMS.gaze) {
+    if (!manifest[slug]) continue;
+    const img = new Image();
+    img.src = `assets/clawd/${slug}.gif`;
+    gazeImages.push(img);
+  }
 }
 
 /** A milestone of the gallery's collection, until a quiet moment with the user around. */
@@ -1186,24 +1199,26 @@ function stateText(s) {
 // ---------------------------------------------------------------- render
 
 function desiredSlug() {
-  if (dragging) return dragAnim;
-  if (perms.length) return perms[0].ask?.anim || ANIMS.permission[0];
-  if (tucked()) return peekSlug();
   const lead = leader();
-  if (oneShot?.force) return oneShot.slug;
-  // Chatting, it stays at its desk with the user; the label still tells how Claude is doing.
-  if (chat) return chatSlug();
-  if (oneShot && !lead) return oneShot.slug;
-  if (lead) {
-    if (lead.state === "waiting") {
-      return patient(lead) ? lead.waitAnim : ANIMS.waiting[0];
-    }
-    if (lead.state === "compacting") return ANIMS.compacting[0];
-    if (lead.subagents > 0) return ANIMS.subagents[0];
-    return lead.anim || ANIMS.thinking[0];
-  }
-  if (asleep) return dreamSlug() || sleepAnim;
-  return gazing() ? ANIMS.gaze[gaze.dir] : idleBase;
+  return pickSlug({
+    anims: ANIMS,
+    dragging,
+    dragAnim,
+    perms,
+    tucked: tucked(),
+    peekSlug,
+    lead,
+    oneShot,
+    chat: Boolean(chat),
+    chatSlug,
+    patient: () => patient(lead),
+    asleep,
+    dreamSlug,
+    sleepAnim,
+    gazing: gazing(),
+    gazeDir: gaze.dir,
+    idleBase,
+  });
 }
 
 function render() {
@@ -3071,6 +3086,7 @@ async function boot() {
   const list = await fetch("assets/clawd/manifest.json").then((r) => r.json());
   for (const m of list) manifest[m.slug] = m;
   allSlugs = list.map((m) => m.slug);
+  preloadGaze();
   funSlugs = allSlugs.filter((s) => !NOT_FOR_FUN.includes(s));
   // A milestone reached last time and not yet celebrated.
   collectCheer = (await invoke("collection_known", { slugs: allSlugs }).catch(() => null)) || 0;
