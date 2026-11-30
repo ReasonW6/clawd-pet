@@ -1213,7 +1213,8 @@ function render() {
   peekDrawn = peekState();
   const slug = desiredSlug();
   // Bubbles sit just above where this animation's drawing starts.
-  document.documentElement.style.setProperty("--content-top", manifest[slug]?.top ?? 0);
+  contentTop = manifest[slug]?.top ?? 0;
+  document.documentElement.style.setProperty("--content-top", contentTop);
   const restart = Boolean(oneShot?.fresh && slug === oneShot.slug);
   if (restart) oneShot.fresh = false;
   play(slug, restart);
@@ -1954,22 +1955,84 @@ function queueHitRects() {
 // ---------------------------------------------------------------- screen edges
 
 // The window is wider than the pet, and with the pet against a side of the screen part
-// of it is off screen (edges.rs keeps the pet itself on). The bubbles stay in the part
-// that shows: over the pet where there is room, pushed in from the edge where not.
+// of it is off screen (edges.rs keeps the pet itself on). The bubbles and the status
+// line stay in the part that shows, at their full width (the window is wide enough for
+// that): over and under the pet where there is room, against the edge where not, while
+// the pet itself can go on up to the edge.
 let edges = { left: 0, top: 0, right: 0, bottom: 0 };
 
 /** Room under the pet (px) the quota bars and a readable label need side by side. */
 const QUOTA_ROOM = 220;
+const statusEl = $("status");
 
 function onEdges(e) {
   edges = e;
   const root = document.documentElement.style;
   for (const side of ["left", "top", "right", "bottom"]) root.setProperty(`--off-${side}`, `${e[side]}px`);
-  // Hanging off a side, the label narrows; then it gets the room and the bars step aside.
-  document.body.classList.toggle("tight", innerWidth - 16 - 2 * Math.max(e.left, e.right) < QUOTA_ROOM);
+  // Tucked behind an edge, what shows of the window can be too narrow for both: the
+  // label gets the room and the bars step aside.
+  document.body.classList.toggle("tight", innerWidth - 16 - e.left - e.right < QUOTA_ROOM);
+  placeStatus();
   placeBubble();
   fitChat();
   queueHitRects();
+}
+
+/** The status line centred under the pet, or as near that as the screen allows. */
+function placeStatus() {
+  const w = statusEl.offsetWidth;
+  statusEl.style.left = `${clamp(innerWidth / 2 - w / 2, 8 + edges.left, innerWidth - 8 - edges.right - w)}px`;
+}
+new ResizeObserver(placeStatus).observe(statusEl);
+
+// ---------------------------------------------------------------- above or below
+
+// The window has as much room for bubbles under the pet's status line as above the pet
+// (main.rs). Bubbles and the chat go above, as long as the part of the window on screen
+// there holds them; up near the top of the screen, where it doesn't, they go below
+// instead, if there is more room there, their tails pointing up at the pet.
+
+/** The status line's room under the pet, and how far under that the room for bubbles
+ *  starts (as style.css: --label-space, #bubble-area.below). */
+const LABEL_SPACE = 44;
+const BELOW_GAP = 8;
+/** Back up only with this much room to spare, so that what changes in a bubble, or the
+ *  animation under it, doesn't send it to and fro. */
+const FLIP_SLACK = 40;
+/** The pet's size and how far down its drawing the current animation starts, as
+ *  style.css has them (--size, --content-top). */
+let petSize = 200;
+let contentTop = 0;
+
+/** How much of the room for bubbles is on screen: above the drawing, and below. */
+function rooms() {
+  const below = (innerHeight - petSize - LABEL_SPACE) / 2;
+  return {
+    above: innerHeight - below - LABEL_SPACE - petSize * (1 - contentTop) - 16 - 6 - edges.top,
+    below: below - BELOW_GAP - 6 - edges.bottom,
+  };
+}
+
+/** Puts `el` (#bubble-area, #chat) above or below for something `need` px tall: below
+ *  if it doesn't fit above and there is more room below. Without sliding across the pet
+ *  on the way. */
+function pickSide(el, need) {
+  const was = el.classList.contains("below");
+  const room = rooms();
+  const below = need > room.above - (was ? FLIP_SLACK : 0) && room.below > room.above;
+  if (below === was) return;
+  el.style.transition = "none";
+  el.classList.toggle("below", below);
+  void el.offsetWidth;
+  el.style.transition = "";
+}
+
+/** The bubble's height with all it has in it, however little room it has now. */
+function bubbleHeight() {
+  bubble.style.maxHeight = "none";
+  const h = bubble.offsetHeight;
+  bubble.style.maxHeight = "";
+  return h;
 }
 
 /** Keeps the bubble over the pet as far as the room on screen allows, its tail where it
@@ -1977,6 +2040,7 @@ function onEdges(e) {
 function placeBubble() {
   if (bubble.hidden) return;
   const area = bubble.parentElement;
+  pickSide(area, bubbleHeight());
   // Layout sizes, which the pop and shrink animations don't scale. Unshifted, the
   // bubble sits in the middle of its area.
   const w = bubble.offsetWidth;
@@ -2079,7 +2143,6 @@ function peekCut(state) {
  *  the pet, when that changed (from queueHitRects, which sends it after the body). */
 function syncPeek() {
   const state = peekState();
-  document.body.dataset.peek = state === "tucked" || state === "hover" ? peekSide : "";
   if (!peekSide) return null;
   const side = peekSide;
   const cut = Math.round(peekCut(state));
@@ -2307,7 +2370,7 @@ const CHAT_GAP = 10;
  *  than its body on each side. A card any smaller could be scrolled, by the caret say,
  *  and stay that way with its colour no longer reaching its bottom. */
 const CARD_BORDER = 2;
-/** Room above the top bubble for its close button. */
+/** Room past the bubble furthest from the pet for its close button. */
 const CHAT_TOP_ROOM = 12;
 /** Messages sent along as context, counting both sides. */
 const CHAT_HISTORY = 24;
@@ -2884,14 +2947,15 @@ function fitChat() {
 /** Where each bubble should be, from the bottom up, given what is in it now. */
 function layoutChat() {
   if (!chat) return;
-  const width = chatEl.clientWidth;
-  const height = chatEl.clientHeight;
-  chatWidth = width;
   for (const m of chat.stack) {
     m.nw = Math.ceil(m.body.offsetWidth) + 2 * CARD_BORDER;
     m.nh = Math.ceil(m.body.offsetHeight) + 2 * CARD_BORDER;
   }
   const total = chat.stack.reduce((sum, m) => sum + m.nh + CHAT_GAP, -CHAT_GAP);
+  pickSide(chatEl, total + CHAT_TOP_ROOM);
+  const width = chatEl.clientWidth;
+  const height = chatEl.clientHeight;
+  chatWidth = width;
   // One close button, on the top bubble that has one; one tail, on the bubble next to the pet.
   const closer = chat.stack.find((m) => m.kind !== "me");
   for (const m of chat.stack) {
@@ -2959,6 +3023,7 @@ function frame(t) {
   const dt = Math.min(0.05, (t - lastFrame) / 1000);
   lastFrame = t;
   let moving = false;
+  const below = chatEl.classList.contains("below");
   for (const m of msgs) {
     if (!m.sp) continue; // not laid out yet
     const sp = Object.values(m.sp);
@@ -2982,9 +3047,10 @@ function frame(t) {
     m.el.style.width = `${width}px`;
     m.el.style.height = `${height}px`;
     m.el.style.setProperty("--tail-x", `${tail}px`);
-    // Grows out of, and shrinks back into, the tip of its tail.
-    m.el.style.transformOrigin = `${tail}px ${height + 14}px`;
-    m.el.style.transform = `translate(${x}px, ${-y.v}px) scale(${s.v})`;
+    // Grows out of, and shrinks back into, the tip of its tail; stacked up away from the
+    // pet, or, below it, down.
+    m.el.style.transformOrigin = below ? `${tail}px -14px` : `${tail}px ${height + 14}px`;
+    m.el.style.transform = `translate(${x}px, ${below ? y.v : -y.v}px) scale(${s.v})`;
     m.el.style.opacity = clamp(o.v, 0, 1);
   }
   if (t - lastHits > 120 || !moving) {
@@ -3050,6 +3116,7 @@ function applyConfig(c) {
   const livelinessChanged = !config || config.liveliness !== c.liveliness;
   config = c;
   if (chat && !c.ai.enabled) closeChat();
+  petSize = c.size;
   document.documentElement.style.setProperty("--size", `${c.size}px`);
   if (livelinessChanged) rest();
   renderQuota();

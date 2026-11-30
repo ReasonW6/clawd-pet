@@ -1,6 +1,9 @@
 :root {
   --size: 200px;
   --label-space: 44px;
+  /* The room for bubbles under the status line: as much as above the pet, the rest of
+     the window (main.rs). */
+  --below: calc((100vh - var(--size) - var(--label-space)) / 2);
   /* How far down the sprite the current animation's drawing starts (0..1), set by pet.js. */
   --content-top: 0;
   --ink: #2b2b2b;
@@ -25,7 +28,7 @@ body {
 #pet {
   position: absolute;
   left: 50%;
-  bottom: var(--label-space);
+  bottom: calc(var(--below) + var(--label-space));
   width: var(--size);
   height: var(--size);
   transform: translateX(-50%);
@@ -68,7 +71,7 @@ body {
   left: calc(8px + var(--off-left, 0px));
   right: calc(8px + var(--off-right, 0px));
   /* Just above the drawing, with room for the bubble's tail. */
-  bottom: calc(var(--label-space) + var(--size) * (1 - var(--content-top)) + 16px);
+  bottom: calc(var(--below) + var(--label-space) + var(--size) * (1 - var(--content-top)) + 16px);
   display: flex;
   justify-content: center;
   align-items: flex-end;
@@ -76,6 +79,18 @@ body {
   /* Over the pet: its box, and with a low drawing #pet-hit too, reach up behind the
      bottom of a bubble. */
   z-index: 1;
+}
+
+/* Up near the top of the screen (pet.js): under the status line instead, the bubble's
+   tail clear of it, as far down as the screen goes. */
+#bubble-area.below,
+#chat.below {
+  top: calc(100% - var(--below) + 8px);
+  bottom: calc(6px + var(--off-bottom, 0px));
+}
+
+#bubble-area.below {
+  align-items: flex-start;
 }
 
 /* Slides along when the animation under a bubble changes height. */
@@ -105,6 +120,10 @@ body {
   animation: pop 0.18s ease-out;
 }
 
+.below > #bubble {
+  transform-origin: calc(var(--tail-x, calc(100% - 42px)) + 2px) 0;
+}
+
 /* A soft curved tail on the right, its tip bending back towards the pet. It covers
    the bubble's bottom border where they join. --tail-x is its middle, from pet.js. */
 #bubble::after {
@@ -116,6 +135,13 @@ body {
   height: 18px;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 18'%3E%3Cpath d='M5 0V2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2V0Z' fill='%23fffaf3'/%3E%3Cpath d='M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2' fill='none' stroke='%232b2b2b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
     no-repeat;
+}
+
+/* Below the pet: on top, pointing up. */
+.below > #bubble::after {
+  top: -16px;
+  bottom: auto;
+  transform: scaleY(-1);
 }
 
 #bubble[hidden],
@@ -342,12 +368,24 @@ body {
   }
 }
 
+.below > #bubble.leaving {
+  animation-name: shrink-up;
+}
+
+@keyframes shrink-up {
+  to {
+    transform: translateY(-24px) scale(0.1);
+    opacity: 0;
+  }
+}
+
 .perm {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  /* Narrower when the pet is against a side of the screen. */
-  width: min(276px, calc(100vw - 48px - var(--off-left, 0px) - var(--off-right, 0px)));
+  /* The widest bubble's inside (300 px less padding and border), against a side of the
+     screen too. */
+  width: 268px;
 }
 
 .perm .who {
@@ -728,34 +766,20 @@ body {
   transform: none;
 }
 
-/* The status line under the pet, and next to it the dot that stands in for folded words. */
+/* The status line under the pet, and next to it the dot that stands in for folded words.
+   pet.js sets `left`: centred under the pet, or against the side of the screen it is
+   near. Its width doesn't depend on where it is (the window leaves 300 px on screen),
+   except in the little of the window that shows with the pet tucked behind an edge. */
 #status {
   position: absolute;
-  left: 50%;
+  left: 0;
   /* With the pet down at the taskbar, lifted over its feet rather than hidden. */
-  bottom: calc(10px + var(--off-bottom, 0px));
-  transform: translateX(-50%);
-  /* Centred under the pet, and short enough to stay on screen. */
-  max-width: calc(100% - 16px - 2 * max(var(--off-left, 0px), var(--off-right, 0px)));
+  bottom: calc(10px + max(var(--below), var(--off-bottom, 0px)));
+  width: max-content;
+  max-width: min(300px, calc(100% - 16px - var(--off-left, 0px) - var(--off-right, 0px)));
   display: flex;
   align-items: center;
   gap: 5px;
-}
-
-/* Tucked behind a side of the screen (pet.js sets data-peek), under the half that shows. */
-body[data-peek="right"] #status,
-body[data-peek="left"] #status {
-  transform: none;
-  max-width: calc(100% - 16px - var(--off-left, 0px) - var(--off-right, 0px));
-}
-
-body[data-peek="right"] #status {
-  left: auto;
-  right: calc(8px + var(--off-right, 0px));
-}
-
-body[data-peek="left"] #status {
-  left: calc(8px + var(--off-left, 0px));
 }
 
 #label {
@@ -835,7 +859,8 @@ body[data-peek="left"] #status {
   display: none;
 }
 
-/* Hanging off a side of the screen, the narrowed label keeps the room (pet.js sets .tight). */
+/* Tucked behind an edge with little of the window showing, the label keeps the room
+   (pet.js sets .tight). */
 body.tight #quota,
 body.tight #quota-card {
   display: none;
@@ -888,7 +913,7 @@ body.tight #quota-card {
   position: absolute;
   left: calc(8px + var(--off-left, 0px));
   right: calc(8px + var(--off-right, 0px));
-  bottom: calc(38px + var(--off-bottom, 0px));
+  bottom: calc(38px + max(var(--below), var(--off-bottom, 0px)));
   display: flex;
   justify-content: center;
   pointer-events: none;
@@ -983,7 +1008,7 @@ body.tight #quota-card {
   top: calc(6px + var(--off-top, 0px));
   left: calc(50% - min(150px, 50% - 8px));
   width: min(300px, calc(100% - 16px));
-  bottom: calc(var(--label-space) + var(--size) * (1 - var(--content-top)) + 16px);
+  bottom: calc(var(--below) + var(--label-space) + var(--size) * (1 - var(--content-top)) + 16px);
   pointer-events: none;
   /* Over the pet, as #bubble-area is. */
   z-index: 1;
@@ -1007,6 +1032,12 @@ body.tight #quota-card {
   left: 0;
   bottom: 0;
   pointer-events: auto;
+}
+
+/* Below the pet, the bubbles stack downwards from the top (pet.js). */
+#chat.below .msg {
+  top: 0;
+  bottom: auto;
 }
 
 .msg.gone {
@@ -1306,6 +1337,31 @@ body.tight #quota-card {
   transform: scale(-1, 0.2);
 }
 
+/* Below the pet: on top, pointing up (its shadow would fall the wrong way). */
+#chat.below .msg .tail {
+  top: auto;
+  bottom: 100%;
+  margin: 0 0 -2px;
+  transform: scaleY(-1);
+  transform-origin: 50% 50%;
+}
+
+#chat.below .msg .tail.right {
+  transform: scale(-1, -1);
+}
+
+#chat.below .msg.tailless .tail {
+  transform: scaleY(-0.2);
+}
+
+#chat.below .msg.tailless .tail.right {
+  transform: scale(-1, -0.2);
+}
+
+#chat.below .tail .sh {
+  display: none;
+}
+
 .tail .f {
   fill: var(--paper-bottom);
   transition: fill 0.25s;
@@ -1436,7 +1492,13 @@ body.tight #quota-card {
     transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-/* Only the top bubble keeps one. */
+/* Below the pet, on the bottom bubble's lower corner. */
+#chat.below .msg .x {
+  top: auto;
+  bottom: -8px;
+}
+
+/* Only the furthest bubble keeps one. */
 .msg.nox .x {
   opacity: 0;
   transform: scale(0.3);

@@ -35,13 +35,17 @@ use tauri::{
 };
 
 const SIZE_RANGE: (u32, u32) = (120, 360);
-/// Space above the pet reserved for speech / permission bubbles.
+/// Space above the pet reserved for speech / permission bubbles, and as much again under
+/// its status line, where they go when the pet is up against the top of the screen.
 const BUBBLE_SPACE: f64 = 210.0;
 /// More room above the pet while the AI chat is on, for a reply with a message on it.
 const CHAT_SPACE: f64 = 110.0;
 /// Space below the pet for the session status line.
 const LABEL_SPACE: f64 = 44.0;
-const MIN_WIDTH: f64 = 340.0;
+/// The widest bubble or status line (300 px) and its margins.
+const ROOM_WIDTH: f64 = 316.0;
+/// How much of the sprite's width the pet's body (`#pet-hit`) takes.
+const BODY_SHARE: f64 = 0.84;
 
 struct AppState {
     config: Arc<Mutex<Config>>,
@@ -74,10 +78,29 @@ impl AppState {
     }
 }
 
+/// The room for bubbles above the pet, and under its status line.
+fn bubble_room(cfg: &Config) -> f64 {
+    BUBBLE_SPACE + if cfg.ai.enabled { CHAT_SPACE } else { 0.0 }
+}
+
+/// Wide enough that with the pet's body against a side of the screen, the part of the
+/// window still on screen (the body and the half of the rest on its inner side) holds
+/// ROOM_WIDTH: bubbles and the status line keep their width there, against the edge.
+/// From the top: the room for bubbles, the pet, its status line, the room again.
 fn window_size(cfg: &Config) -> LogicalSize<f64> {
     let s = cfg.size as f64;
-    let chat = if cfg.ai.enabled { CHAT_SPACE } else { 0.0 };
-    LogicalSize::new(MIN_WIDTH.max(s + 40.0), BUBBLE_SPACE + chat + s + LABEL_SPACE)
+    LogicalSize::new((s + 40.0).max(2.0 * ROOM_WIDTH - BODY_SHARE * s), 2.0 * bubble_room(cfg) + s + LABEL_SPACE)
+}
+
+/// How far down the window (physical px) the bottom of the pet's drawing is.
+fn feet(cfg: &Config, scale: f64) -> f64 {
+    (bubble_room(cfg) + cfg.size as f64) * scale
+}
+
+/// A point on the pet's body (physical px) for a window at (x, y) `width` wide: across
+/// the middle, a little above its feet.
+fn on_pet(cfg: &Config, x: i32, y: i32, width: i32, scale: f64) -> (i32, i32) {
+    (x + width / 2, y + (feet(cfg, scale) - 36.0 * scale).round() as i32)
 }
 
 fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -105,6 +128,7 @@ fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings:
         // The window position is owned by the pet window, not the settings form.
         config.x = current.x;
         config.y = current.y;
+        config.width = current.width;
         config.peek = current.peek;
         // The page never has the keys (`secrets::hide`).
         secrets::keep(&mut config.ai, &current.ai);
@@ -115,7 +139,7 @@ fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings:
     hotkeys::configure(&config.hotkeys);
     if old.size != config.size || old.ai.enabled != config.ai.enabled {
         if let Some(w) = main_window(app) {
-            resize_anchored(&w, window_size(&old), window_size(&config));
+            resize_anchored(&w, &old, &config);
         }
     }
     // The tray's menu has "和它聊天" only with the chat on.
@@ -453,7 +477,8 @@ fn ai_chat(id: u64, chat: u64, history: Vec<ai::Turn>, now: String, day: String,
         let hwnd = w.hwnd().ok()?.0 as isize;
         #[cfg(not(windows))]
         let hwnd = 0;
-        Some(ai::Eye { hwnd, x: p.x + s.width as i32 / 2, y: p.y + s.height as i32 - 80 })
+        let (x, y) = on_pet(&cfg, p.x, p.y, s.width as i32, w.scale_factor().ok()?);
+        Some(ai::Eye { hwnd, x, y })
     });
     let memory = memory::for_chat(&day);
     ai::start(app, cfg.ai, cfg.nickname, cfg.birthday, now, id, chat, history, eye, looked, memory, opener.unwrap_or_default());
@@ -812,14 +837,14 @@ fn on_tray_event(app: &AppHandle, event: TrayIconEvent) {
     }
 }
 
-/// Resize while keeping the pet's bottom-center where it was.
-fn resize_anchored(w: &WebviewWindow, old: LogicalSize<f64>, new: LogicalSize<f64>) {
+/// Resize for a new config, keeping the pet's bottom-center where it was.
+fn resize_anchored(w: &WebviewWindow, old: &Config, new: &Config) {
     let scale = w.scale_factor().unwrap_or(1.0);
-    let (a, b) = (old.to_physical::<f64>(scale), new.to_physical::<f64>(scale));
+    let (a, b) = (window_size(old).to_physical::<f64>(scale), window_size(new).to_physical::<f64>(scale));
     if let Ok(pos) = w.outer_position() {
         let x = pos.x as f64 + (a.width - b.width) / 2.0;
-        let y = pos.y as f64 + (a.height - b.height);
-        let _ = w.set_size(new);
+        let y = pos.y as f64 + feet(old, scale) - feet(new, scale);
+        let _ = w.set_size(window_size(new));
         let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
     }
 }
@@ -827,9 +852,13 @@ fn resize_anchored(w: &WebviewWindow, old: LogicalSize<f64>, new: LogicalSize<f6
 fn place_initially(w: &WebviewWindow, cfg: &Config) {
     let _ = w.set_size(window_size(cfg));
     if let (Some(x), Some(y)) = (cfg.x, cfg.y) {
-        let size = window_size(cfg).to_physical::<i32>(w.scale_factor().unwrap_or(1.0));
-        // The pet itself sits at the bottom center of the window.
-        let (px, py) = (x + size.width / 2, y + size.height - 80);
+        let scale = w.scale_factor().unwrap_or(1.0);
+        let size = window_size(cfg).to_physical::<i32>(scale);
+        // Saved for a window of another width (older versions' was 340 px, or the pet and
+        // 40 px): moved by half the difference, so the pet stays where it was.
+        let saved = cfg.width.unwrap_or_else(|| (cfg.size as f64 + 40.0).max(340.0));
+        let x = x + ((saved - window_size(cfg).width) * scale / 2.0).round() as i32;
+        let (px, py) = on_pet(cfg, x, y, size.width, scale);
         let on_screen = w.available_monitors().unwrap_or_default().iter().any(|m| {
             let (p, s) = (m.position(), m.size());
             px >= p.x && py >= p.y && px < p.x + s.width as i32 && py < p.y + s.height as i32
@@ -843,7 +872,8 @@ fn place_initially(w: &WebviewWindow, cfg: &Config) {
         let area = m.work_area();
         let size = window_size(cfg).to_physical::<i32>(m.scale_factor());
         let x = area.position.x + area.size.width as i32 - size.width - 24;
-        let y = area.position.y + area.size.height as i32 - size.height;
+        // The status line just above the bottom of the work area.
+        let y = area.position.y + area.size.height as i32 - (feet(cfg, m.scale_factor()) + LABEL_SPACE * m.scale_factor()).round() as i32;
         let _ = w.set_position(PhysicalPosition::new(x, y));
     }
 }
@@ -862,14 +892,13 @@ fn default_folders(app: &AppHandle) -> Vec<String> {
 /// Hides the pet while a full-screen game or video has its monitor, and brings it
 /// back afterwards. A pet the user hid themselves stays hidden.
 fn step_aside(app: &AppHandle, st: &AppState, w: &WebviewWindow) {
-    let (enabled, exclude) = {
-        let cfg = st.config.lock().unwrap();
-        (cfg.hide_in_fullscreen, cfg.fullscreen_exclude.clone())
-    };
-    let covered = enabled
+    // A copy: asking for the window's position off the main thread waits for the main
+    // thread, which may be waiting for the config (a move).
+    let cfg = st.config.lock().unwrap().clone();
+    let covered = cfg.hide_in_fullscreen
         && w.outer_position().ok().zip(w.outer_size().ok()).is_some_and(|(p, s)| {
-            // The pet itself sits at the bottom center of the window.
-            sysmon::fullscreen_at(p.x + s.width as i32 / 2, p.y + s.height as i32 - 80, &exclude)
+            let (x, y) = on_pet(&cfg, p.x, p.y, s.width as i32, w.scale_factor().unwrap_or(1.0));
+            sysmon::fullscreen_at(x, y, &cfg.fullscreen_exclude)
         });
     // Going by what is actually on screen, so that a pet that something else showed
     // again while its monitor is still taken hides again.
@@ -1134,6 +1163,7 @@ fn main() {
                 let mut cfg = st.config.lock().unwrap();
                 cfg.x = Some(p.x);
                 cfg.y = Some(p.y);
+                cfg.width = Some(window_size(&cfg).width);
                 st.dirty.store(true, Ordering::SeqCst);
             }
             if let Some(w) = main_window(window.app_handle()) {
