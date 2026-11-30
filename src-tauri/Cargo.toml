@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "A pixel desktop pet that reacts to Claude Code"
 license = "MIT"
 edition = "2021"
+rust-version = "1.88"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

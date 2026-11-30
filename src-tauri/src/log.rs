@@ -10,7 +10,7 @@
 use std::fmt::Display;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const FILE: &str = "clawd-pet.log";
@@ -23,8 +23,8 @@ const QUIET: Duration = Duration::from_secs(60);
 /// in turn (the memory and the recap files both unwritable) still each count as one.
 const RECENT: usize = 32;
 /// How much of a panic's message goes in. Rust's own messages quote the value they were
-/// about after a backtick (a string cut off mid-character, an `Err` unwrapped), which can
-/// be what the user wrote; the log keeps only what comes before.
+/// about (a string cut off mid-character, the error an `unwrap` met), which can be what
+/// the user wrote; `panic_text` keeps the names of code and leaves out the values.
 const PANIC_CHARS: usize = 120;
 
 static PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -60,22 +60,74 @@ pub fn init(dir: &Path) {
             .map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "(no message)".into());
-        let line = format!("panic in thread {}{at}: {}", thread.name().unwrap_or("?"), panic_text(&what));
-        // Straight to the file, past the table of recent messages and its lock: the panic
-        // may have come from inside `error`, or from a thread holding the lock.
+        let line = one_line(&format!("panic in thread {}{at}: {}", thread.name().unwrap_or("?"), panic_text(&what)));
         if let Some(path) = PATH.get() {
-            append(path, &format!("{} {}\n", stamp(SystemTime::now()), one_line(&line)), MAX);
+            // Counted like any error, so a command that panics on every call doesn't fill
+            // the log; but never waited for: a panic inside `error` (or on another thread
+            // holding the table for a moment) goes straight to the file instead.
+            let lines = match SEEN.try_lock() {
+                Ok(mut seen) => note(&mut seen, &line, Instant::now(), SystemTime::now()),
+                Err(TryLockError::Poisoned(e)) => note(&mut e.into_inner(), &line, Instant::now(), SystemTime::now()),
+                Err(TryLockError::WouldBlock) => Some(format!("{} {line}\n", stamp(SystemTime::now()))),
+            };
+            if let Some(lines) = lines {
+                append(path, &lines, MAX);
+            }
         }
         default(info);
     }));
 }
 
-/// A panic's message up to the first quoted value, and at most `PANIC_CHARS` long.
+/// A panic's message with its values left out, at most `PANIC_CHARS` long. In backticks,
+/// names of code (`Option::unwrap()`, `None`) stay and anything else becomes `…`; a quoted
+/// character ('密') becomes '…'; whatever follows "value:" (the error an `unwrap` met,
+/// printed in full) goes.
 fn panic_text(what: &str) -> String {
-    let head = what.split('`').next().unwrap_or_default().trim_end();
-    let mut out: String = head.chars().take(PANIC_CHARS).collect();
-    if out.len() < what.len() {
-        out.push('…');
+    let mut out = String::new();
+    for (i, part) in what.split('`').enumerate() {
+        if i % 2 == 0 {
+            out += &hide_chars(part);
+        } else if is_code_name(part) {
+            out += &format!("`{part}`");
+        } else {
+            out += "`…`";
+        }
+    }
+    let mut cut = false;
+    if let Some(at) = out.find("value:").map(|i| i + "value:".len()) {
+        cut = !out[at..].trim().is_empty();
+        out.truncate(at);
+    }
+    let out = out.trim_end();
+    let mut short: String = out.chars().take(PANIC_CHARS).collect();
+    if cut || short.len() < out.len() {
+        short.push('…');
+    }
+    short
+}
+
+/// A name in code rather than a value: `Option::unwrap()`, `Err`, `None`.
+fn is_code_name(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 40 && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '(' | ')' | '_'))
+}
+
+/// Replaces a quoted character, as Rust prints one ('密', '\n'), with '…'.
+fn hide_chars(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\'' {
+            // The closing quote within a few characters, around one character or an escape.
+            let close = (i + 2..chars.len().min(i + 12)).find(|&j| chars[j] == '\'');
+            if let Some(j) = close.filter(|&j| j == i + 2 || chars[i + 1] == '\\') {
+                out += "'…'";
+                i = j + 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
     }
     out
 }
@@ -258,7 +310,13 @@ mod tests {
     #[test]
     fn panic_messages_stop_before_quoted_values() {
         let cut = "byte index 4 is not a char boundary; it is inside '密' (bytes 3..6) of `我的密钥`";
-        assert_eq!(panic_text(cut), "byte index 4 is not a char boundary; it is inside '密' (bytes 3..6) of…");
+        assert_eq!(panic_text(cut), "byte index 4 is not a char boundary; it is inside '…' (bytes 3..6) of `…`");
+        assert_eq!(panic_text("called `Option::unwrap()` on a `None` value"), "called `Option::unwrap()` on a `None` value");
+        let err = "called `Result::unwrap()` on an `Err` value: Custom { kind: Other, error: \"我的密钥\" }";
+        assert_eq!(panic_text(err), "called `Result::unwrap()` on an `Err` value:…");
+        assert_eq!(panic_text("it's '\\n' here"), "it's '…' here");
+        assert_eq!(panic_text("plain  "), "plain");
+        assert_eq!(panic_text(&"x".repeat(121)), format!("{}…", "x".repeat(120)));
         assert_eq!(panic_text("plain"), "plain");
         assert_eq!(outside(&"x".repeat(61)), format!("{}…", "x".repeat(60)));
     }
