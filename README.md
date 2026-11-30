@@ -241,7 +241,7 @@ Claude 没活给它的时候，它一段一段地演小场景（戴厨师帽 →
 | `%USERPROFILE%\.clawd-pet\memory\` | 记忆笔记和关系 |
 | `%USERPROFILE%\.clawd-pet\recap.json` | 回顾的统计，保留约半年 |
 | `%USERPROFILE%\.clawd-pet\collection.json` | 动画图鉴 |
-| `%USERPROFILE%\.clawd-pet\clawd-pet.log` | 出错记录（只记哪一步失败、为什么，不记你说的话和做的事；满 512 KB 换成 `.log.old`，两个加起来不超过 1 MB）。桌宠哪里不对劲时，把它附上来就好 |
+| `%USERPROFILE%\.clawd-pet\clawd-pet.log` | 出错记录（只记哪一步失败、为什么，不特意记你说的话和做的事，但可能带着文件路径（里面有 Windows 用户名）和 AI 服务商报错的开头几十个字；满 512 KB 换成 `.log.old`，两个加起来不超过 1 MB）。桌宠哪里不对劲时，把它附上来就好 |
 | Windows 凭据管理器 `clawd-pet/*` | API 密钥 |
 
 `~/.claude/settings.json` 的 hook、状态栏和全局 git 配置，只在你点开关时才改，关掉开关就恢复原样；改 `settings.json` 之前会先备份。
