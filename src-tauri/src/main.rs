@@ -565,14 +565,19 @@ fn ai_keys(state: State<AppState>) -> serde_json::Value {
 #[tauri::command]
 fn ai_key_set(which: String, key: String, state: State<AppState>) -> Result<serde_json::Value, String> {
     let mut cfg = state.config.lock().unwrap();
+    // The key goes only to the address set when it was filled in (the Exa key has no
+    // address to set). Without one there's nothing to tie it to.
+    let address = (which != secrets::EXA).then(|| ai::key_address(&cfg.ai, &which));
+    if !key.trim().is_empty() && address == Some(None) {
+        return Err("先填上 API 地址，再存密钥吧～".into());
+    }
     let (changed, done) = secrets::set(&mut cfg.ai, &which, &key);
     if changed {
         cfg.save(&state.config_path);
     }
     if done.is_ok() {
-        // The key goes only to the address set when it was filled in.
-        match ai::base_for(&cfg.ai, &which) {
-            Some(base) if !key.trim().is_empty() => secrets::bind(&which, &base),
+        match address.flatten() {
+            Some(address) if !key.trim().is_empty() => secrets::bind(&which, &address),
             _ => secrets::unbind(&which),
         }
     }
@@ -1065,7 +1070,7 @@ fn main() {
             if !secrets::any_plain(&cfg.ai) {
                 secrets::strip_file(&old_dir.join("config.json"));
             }
-            secrets::bind_unbound(&cfg.ai, |which| ai::base_for(&cfg.ai, which));
+            secrets::bind_unbound(&cfg.ai, |which| ai::key_address(&cfg.ai, which));
             if cfg.sys.folders.is_none() {
                 cfg.sys.folders = Some(default_folders(&handle));
                 cfg.save(&config_path);

@@ -12,8 +12,13 @@
 //!
 //! Anything on the machine can connect, so a request only gets in with the Host the
 //! hooks send, without an Origin (a web page's request has one), and, but for the
-//! ping, with the token (token.rs); that is looked at before the body is read. At most
-//! `MAX_CONNECTIONS` are served at once.
+//! ping, with the token (token.rs); that is looked at before the body is read.
+//!
+//! Connections are capped twice. Until its head is read and let in, a connection holds
+//! one of `MAX_WAITING` places and has `HEAD_WITHIN` for the whole head, however slowly
+//! it trickles in: so a program that opens many and sends nothing (or a byte now and
+//! then) can't keep the hooks out for longer than that. Once in, it holds one of
+//! `MAX_CONNECTIONS`, which only requests with the token reach.
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -33,9 +38,15 @@ const MAX_BODY: usize = 16 * 1024 * 1024;
 /// The request line and headers together; and each line of a chunked body's framing.
 const MAX_HEAD: usize = 64 * 1024;
 const MAX_CHUNK_LINE: usize = 1024;
-/// Connections served at once. A permission request holds one for as long as it is
-/// asked, so this is many more than Claude Code ever has open.
+/// Requests let in and served at once. A permission request holds one for as long as it
+/// is asked, so this is many more than Claude Code ever has open.
 const MAX_CONNECTIONS: usize = 32;
+/// Connections whose head is still being read.
+const MAX_WAITING: usize = 32;
+/// For the request line and headers, all of them: Claude Code sends them at once.
+const HEAD_WITHIN: Duration = Duration::from_secs(5);
+/// For the body, once let in. 16 MiB from the same machine takes well under a second.
+const BODY_WITHIN: Duration = Duration::from_secs(30);
 /// Hook timeout is 600s; give up a little earlier so Claude Code gets a clean reply.
 const PERMISSION_MAX_WAIT: Duration = Duration::from_secs(590);
 /// How many tool calls not yet claimed by a permission request are remembered.
@@ -420,21 +431,22 @@ pub fn bind() -> io::Result<TcpListener> {
 pub fn serve(listener: TcpListener, app: AppHandle, shared: Arc<Shared>) {
     let _ = SHARED.set(shared.clone());
     std::thread::spawn(move || {
-        static OPEN: AtomicUsize = AtomicUsize::new(0);
         for stream in listener.incoming().flatten() {
-            let Some(slot) = Slot::take(&OPEN, MAX_CONNECTIONS) else {
+            let Some(waiting) = Slot::take(&WAITING, MAX_WAITING) else {
                 let _ = respond(&stream, 503, "");
                 continue;
             };
             let app = app.clone();
             let shared = shared.clone();
             std::thread::spawn(move || {
-                let _slot = slot;
-                let _ = handle(stream, &app, &shared);
+                let _ = handle(stream, waiting, &app, &shared);
             });
         }
     });
 }
+
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+static OPEN: AtomicUsize = AtomicUsize::new(0);
 
 /// One of the connections served at once, given back when dropped.
 struct Slot(&'static AtomicUsize);
@@ -449,6 +461,25 @@ impl Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Reads from the stream until `until`, however the bytes come: a read timeout alone
+/// is per read, and one byte every few seconds would never set it off.
+struct Timed<'a> {
+    stream: &'a TcpStream,
+    until: Instant,
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(ErrorKind::TimedOut, "request took too long"));
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        let mut s = self.stream;
+        s.read(buf)
     }
 }
 
@@ -547,16 +578,20 @@ fn admit(method: &str, headers: &HashMap<String, String>, token_ok: impl Fn(Opti
     Ok(())
 }
 
-/// The request, or the status to turn it away with.
-fn read_request(stream: &TcpStream) -> io::Result<Result<Request, u16>> {
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let mut r = BufReader::new(stream);
-    let (method, path, headers) = read_head(&mut r)?;
+/// The request and the place it now holds among `MAX_CONNECTIONS`, or the status to turn
+/// it away with. `waiting` is given back once the head is read.
+fn read_request(stream: &TcpStream, waiting: Slot, head_within: Duration) -> io::Result<Result<(Request, Slot), u16>> {
+    let mut r = BufReader::new(Timed { stream, until: Instant::now() + head_within });
+    let head = read_head(&mut r);
+    drop(waiting);
+    let (method, path, headers) = head?;
     if let Err(code) = admit(&method, &headers, crate::token::admits) {
         return Ok(Err(code));
     }
+    let Some(open) = Slot::take(&OPEN, MAX_CONNECTIONS) else { return Ok(Err(503)) };
+    r.get_mut().until = Instant::now() + BODY_WITHIN;
     let body = read_body(&mut r, &headers)?;
-    Ok(Ok(Request { method, path, headers, body }))
+    Ok(Ok((Request { method, path, headers, body }, open)))
 }
 
 fn respond(stream: &TcpStream, code: u16, body: &str) -> io::Result<()> {
@@ -577,16 +612,22 @@ fn respond(stream: &TcpStream, code: u16, body: &str) -> io::Result<()> {
     w.flush()
 }
 
-fn handle(stream: TcpStream, app: &AppHandle, shared: &Shared) -> io::Result<()> {
-    let req = match read_request(&stream)? {
-        Ok(req) => req,
+fn handle(stream: TcpStream, waiting: Slot, app: &AppHandle, shared: &Shared) -> io::Result<()> {
+    let (req, _open) = match read_request(&stream, waiting, HEAD_WITHIN)? {
+        Ok(got) => got,
         Err(code) => return respond(&stream, code, ""),
     };
     let entry = req.headers.get("x-clawd-entry").cloned().unwrap_or_default();
     let body = || {
         let mut v = serde_json::from_slice::<Value>(&req.body).ok().filter(Value::is_object)?;
         // The transcript is read and watched: only one where Claude Code keeps them.
-        if v["transcript_path"].as_str().is_some_and(|p| !crate::transcript::allowed(std::path::Path::new(p))) {
+        if let Some(p) = v["transcript_path"].as_str().filter(|p| !crate::transcript::allowed(std::path::Path::new(p))) {
+            // Said once: if Claude Code's CLAUDE_CONFIG_DIR isn't the one the pet sees,
+            // interrupts and reply lines would otherwise quietly stop working.
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                eprintln!("clawd-pet: ignoring a transcript outside {}: {p}", crate::hooks::claude_dir().join("projects").display());
+            }
             v.as_object_mut()?.remove("transcript_path");
         }
         Some(v)
@@ -829,5 +870,31 @@ mod tests {
         drop(a);
         assert!(Slot::take(&OPEN, 2).is_some());
         assert_eq!(OPEN.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_head_that_trickles_in_is_cut_off_and_gives_its_place_back() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut c = TcpStream::connect(addr).unwrap();
+            // A byte every 100 ms: each read is quick, the head never ends.
+            for b in b"GET /clawd-pet/ping HTTP/1.1\r\nX: aaaaaaaaaaaaaaaaaaaaaaaa".iter() {
+                if c.write_all(&[*b]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let before = WAITING.load(Ordering::SeqCst);
+        let waiting = Slot::take(&WAITING, usize::MAX).unwrap();
+        let started = Instant::now();
+        let err = read_request(&stream, waiting, Duration::from_millis(500)).err().expect("should time out");
+        assert!(matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock), "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(WAITING.load(Ordering::SeqCst), before);
+        drop(stream);
+        client.join().unwrap();
     }
 }

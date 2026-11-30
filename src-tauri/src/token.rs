@@ -6,9 +6,11 @@
 //!
 //! Hooks installed before the token existed send none. They are brought up to date at
 //! start (`hooks::upgrade`), but a Claude Code session reads its hooks when it starts,
-//! so the ones already running keep sending none: for a while after such an upgrade
-//! (`allow_missing`), a request without the header still counts, until the first one
-//! with the token shows that sessions have the new hooks.
+//! so the ones already running keep sending none: for `GRACE` after such an upgrade
+//! (`allow_missing`), a request without the header still counts. Not cut short when the
+//! first request with the token arrives: that only shows one new session, and the
+//! Desktop app keeps sessions open for long. Web pages are kept out by the Host and
+//! Origin checks meanwhile; what the grace lets in is only other programs on the machine.
 
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -72,15 +74,9 @@ pub fn admits(header: Option<&str>) -> bool {
 }
 
 fn admits_with(token: &str, header: Option<&str>, missing_ok: &Mutex<Option<Instant>>, now: Instant) -> bool {
-    let mut until = missing_ok.lock().unwrap_or_else(|e| e.into_inner());
     match header {
-        Some(h) if !token.is_empty() && same(h.trim().as_bytes(), token.as_bytes()) => {
-            // Sessions have the new hooks: no more need to let in requests without it.
-            *until = None;
-            true
-        }
-        Some(_) => false,
-        None => until.is_some_and(|t| now < t),
+        Some(h) => !token.is_empty() && same(h.trim().as_bytes(), token.as_bytes()),
+        None => missing_ok.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| now < t),
     }
 }
 
@@ -126,15 +122,14 @@ mod tests {
     }
 
     #[test]
-    fn missing_header_counts_only_in_the_grace_and_until_the_token_is_seen() {
+    fn missing_header_counts_for_the_whole_grace() {
         let now = Instant::now();
         let grace = Mutex::new(Some(now + GRACE));
         assert!(admits_with(T, None, &grace, now));
         assert!(!admits_with(T, None, &grace, now + GRACE));
-        // A wrong token doesn't end it, the right one does.
+        // A session with the new hooks doesn't end it for the old ones still open.
         assert!(!admits_with(T, Some("nope"), &grace, now));
-        assert!(admits_with(T, None, &grace, now));
         assert!(admits_with(T, Some(T), &grace, now));
-        assert!(!admits_with(T, None, &grace, now));
+        assert!(admits_with(T, None, &grace, now + GRACE / 2));
     }
 }

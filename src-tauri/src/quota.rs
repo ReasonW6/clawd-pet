@@ -345,7 +345,7 @@ pub fn install() -> Result<(), String> {
     if let Some(dir) = relay.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&relay, relay_script(command, crate::token::get())).map_err(|e| format!("写入中继脚本失败：{e}"))?;
+    crate::memory::write(&relay, &relay_script(command, crate::token::get())).map_err(|e| format!("写入中继脚本失败：{e}"))?;
     std::fs::write(&saved, serde_json::to_string_pretty(&original).unwrap_or_default())
         .map_err(|e| format!("保存原来的状态栏失败：{e}"))?;
     // Its padding, refresh interval and so on stay.
@@ -372,7 +372,8 @@ pub fn refresh_relay() {
     let saved = relay.with_file_name(ORIGINAL);
     let original = std::fs::read(&saved).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
     let command = original.get("command").and_then(Value::as_str).unwrap_or_default();
-    if let Err(e) = std::fs::write(&relay, relay_script(command, token)) {
+    // Whole or not at all: Claude Code may be running the script just then.
+    if let Err(e) = crate::memory::write(&relay, &relay_script(command, token)) {
         eprintln!("clawd-pet: could not update the status line relay: {e}");
     }
 }

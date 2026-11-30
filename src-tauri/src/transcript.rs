@@ -269,7 +269,6 @@ fn forget_stale(st: &State) {
     }
 }
 
-/// The watcher may report a path with different case or separators than the hook.
 /// Whether a hook's `transcript_path` is one to read and watch: a `.jsonl` under Claude
 /// Code's `projects` folder, links followed. Anything can send the server a path.
 pub fn allowed(path: &Path) -> bool {
@@ -294,6 +293,7 @@ fn under(path: &Path, root: &Path) -> bool {
     real.starts_with(&root) && real != root
 }
 
+/// The watcher may report a path with different case or separators than the hook.
 fn key(path: &Path) -> String {
     path.to_string_lossy().replace('/', "\\").to_lowercase()
 }

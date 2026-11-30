@@ -175,7 +175,8 @@ pub fn bound(which: &str) -> Option<String> {
     bound.as_ref()?.1.get(which)?.as_str().map(str::to_owned)
 }
 
-/// Lets `which`'s key go to `base` (and nowhere else) from now on.
+/// Lets `which`'s key go to `base` (and nowhere else) from now on; "" is the provider's
+/// built-in address.
 pub fn bind(which: &str, base: &str) {
     change_bindings(|m| {
         m.insert(which.to_owned(), json!(same_base_form(base)));
@@ -200,14 +201,16 @@ fn change_bindings(f: impl FnOnce(&mut Map<String, Value>)) {
 }
 
 /// At start: keys saved before keys had an address get the one their provider has
-/// now, before anything can change it.
-pub fn bind_unbound(ai: &AiConfig, base_of: impl Fn(&str) -> Option<String>) {
+/// now (`ai::key_address`), before anything can change it. A key whose provider has no
+/// address, or isn't in the config at all, stays unbound and isn't sent until it's typed
+/// in again.
+pub fn bind_unbound(ai: &AiConfig, address_of: impl Fn(&str) -> Option<String>) {
     let vault = cred::list(PREFIX).unwrap_or_default().into_iter().map(|(which, _)| which);
     let plain = ai.profiles.iter().filter(|(_, p)| !p.api_key.trim().is_empty()).map(|(id, _)| id.clone());
     for which in vault.chain(plain) {
         if which != EXA && bound(&which).is_none() {
-            if let Some(base) = base_of(&which).filter(|b| !b.is_empty()) {
-                bind(&which, &base);
+            if let Some(address) = address_of(&which) {
+                bind(&which, &address);
             }
         }
     }
