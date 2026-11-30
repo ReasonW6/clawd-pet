@@ -162,11 +162,29 @@ pub fn rename(ai: &mut AiConfig, from: &str, to: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Reads where the keys may go, from `dir`.
-pub fn load_bindings(dir: &Path) {
+/// Reads where the keys may go, from `dir`. A build before this one tied a key that
+/// used its provider's built-in address to that address itself; `builtin(which,
+/// address)` tells such an address, and it becomes "" as `bind` now has it.
+pub fn load_bindings(dir: &Path, builtin: impl Fn(&str, &str) -> bool) {
     let path = dir.join("key-urls.json");
-    let map = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Map<String, Value>>(&b).ok()).unwrap_or_default();
+    let mut map = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Map<String, Value>>(&b).ok()).unwrap_or_default();
+    let old = rewrite_builtin(&mut map, builtin);
     *BOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, map));
+    if old {
+        change_bindings(|_| ());
+    }
+}
+
+/// Puts "" for each address `builtin` tells; whether there was any.
+fn rewrite_builtin(map: &mut Map<String, Value>, builtin: impl Fn(&str, &str) -> bool) -> bool {
+    let mut any = false;
+    for (which, address) in map.iter_mut() {
+        if address.as_str().is_some_and(|a| !a.is_empty() && builtin(which, a)) {
+            *address = json!("");
+            any = true;
+        }
+    }
+    any
 }
 
 /// The address `which`'s key was saved for, if it is known.
@@ -506,6 +524,15 @@ mod file_tests {
         assert!(may_go("https://api.openai.com/v1/", "https://api.openai.com/v1"));
         assert!(!may_go("https://api.openai.com/v1", "http://api.openai.com/v1"));
         assert!(!may_go("https://api.openai.com/v1", "https://api.openai.com.evil.example/v1"));
+    }
+
+    #[test]
+    fn old_bindings_to_built_in_addresses_become_empty() {
+        let builtin = |which: &str, address: &str| which == "a" && may_go(address, "https://a.example/v1");
+        let mut map = json!({ "a": "https://a.example/v1", "b": "https://a.example/v1", "c": "" }).as_object().unwrap().clone();
+        assert!(rewrite_builtin(&mut map, builtin));
+        assert_eq!(Value::Object(map.clone()), json!({ "a": "", "b": "https://a.example/v1", "c": "" }));
+        assert!(!rewrite_builtin(&mut map, builtin));
     }
 
     #[test]

@@ -11,20 +11,24 @@
 //! Hand-rolled on std so we can watch the socket for that disconnect.
 //!
 //! Anything on the machine can connect, so a request only gets in with the Host the
-//! hooks send, without an Origin (a web page's request has one), and, but for the
-//! ping, with the token (token.rs); that is looked at before the body is read.
+//! hooks send, without an Origin (a web page's request has one), and, but for
+//! `GET /clawd-pet/ping`, with the token (token.rs); that is looked at before the body
+//! is read. The ping has no body and reads none.
 //!
-//! Connections are capped twice. Until its head is read and let in, a connection holds
-//! one of `MAX_WAITING` places and has `HEAD_WITHIN` for the whole head, however slowly
-//! it trickles in: so a program that opens many and sends nothing (or a byte now and
-//! then) can't keep the hooks out for longer than that. Once in, it holds one of
-//! `MAX_CONNECTIONS`, which only requests with the token reach.
+//! Connections are capped twice. Until its head is read, a connection holds one of
+//! `MAX_WAITING` places and has `HEAD_WITHIN` for the whole head, however slowly it
+//! trickles in; when all are taken, the oldest waiting one is shut to make room. The
+//! hooks send their head at once and are gone again in a moment, so a program that
+//! opens many and sends nothing loses its places to the next connection rather than
+//! keeping the hooks out. Once let in with the token, a request holds one of
+//! `MAX_CONNECTIONS` while its body is read and it is served; nothing without the token
+//! gets one.
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -41,7 +45,7 @@ const MAX_CHUNK_LINE: usize = 1024;
 /// Requests let in and served at once. A permission request holds one for as long as it
 /// is asked, so this is many more than Claude Code ever has open.
 const MAX_CONNECTIONS: usize = 32;
-/// Connections whose head is still being read.
+/// Connections whose head is still being read; past it, the oldest is shut.
 const MAX_WAITING: usize = 32;
 /// For the request line and headers, all of them: Claude Code sends them at once.
 const HEAD_WITHIN: Duration = Duration::from_secs(5);
@@ -432,10 +436,7 @@ pub fn serve(listener: TcpListener, app: AppHandle, shared: Arc<Shared>) {
     let _ = SHARED.set(shared.clone());
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let Some(waiting) = Slot::take(&WAITING, MAX_WAITING) else {
-                let _ = respond(&stream, 503, "");
-                continue;
-            };
+            let Ok(waiting) = WAITING.take(&stream, MAX_WAITING) else { continue };
             let app = app.clone();
             let shared = shared.clone();
             std::thread::spawn(move || {
@@ -445,8 +446,49 @@ pub fn serve(listener: TcpListener, app: AppHandle, shared: Arc<Shared>) {
     });
 }
 
-static WAITING: AtomicUsize = AtomicUsize::new(0);
+static WAITING: Waiting = Waiting { next: AtomicU64::new(0), list: Mutex::new(VecDeque::new()) };
 static OPEN: AtomicUsize = AtomicUsize::new(0);
+
+/// The connections whose head is still being read, oldest first.
+struct Waiting {
+    next: AtomicU64,
+    list: Mutex<VecDeque<(u64, TcpStream)>>,
+}
+
+impl Waiting {
+    /// A place for `stream` while its head is read. When all `max` are taken, the
+    /// oldest is shut and its place goes to this one: its read ends at once, and its
+    /// thread gives up.
+    fn take(&'static self, stream: &TcpStream, max: usize) -> io::Result<Place> {
+        let mine = stream.try_clone()?;
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        while list.len() >= max {
+            let Some((_, oldest)) = list.pop_front() else { break };
+            let _ = oldest.shutdown(Shutdown::Both);
+        }
+        list.push_back((id, mine));
+        Ok(Place { waiting: self, id })
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.list.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+/// A connection's place among those waiting, given back when dropped (unless it was
+/// shut to make room, which gave it back already).
+struct Place {
+    waiting: &'static Waiting,
+    id: u64,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.waiting.list.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != self.id);
+    }
+}
 
 /// One of the connections served at once, given back when dropped.
 struct Slot(&'static AtomicUsize);
@@ -561,8 +603,14 @@ fn read_body(r: &mut impl BufRead, headers: &HashMap<String, String>) -> io::Res
     Ok(body)
 }
 
+/// The ping: tells nothing, changes nothing, and so is the one request let in without
+/// the token.
+fn is_ping(method: &str, path: &str) -> bool {
+    method == "GET" && path == "/clawd-pet/ping"
+}
+
 /// Whether a request with this head may in, or the status to turn it away with.
-fn admit(method: &str, headers: &HashMap<String, String>, token_ok: impl Fn(Option<&str>) -> bool) -> Result<(), u16> {
+fn admit(method: &str, path: &str, headers: &HashMap<String, String>, token_ok: impl Fn(Option<&str>) -> bool) -> Result<(), u16> {
     // A page that got the browser to resolve some name to 127.0.0.1 sends that name.
     if !headers.get("host").is_some_and(|h| h.eq_ignore_ascii_case(HOST)) {
         return Err(403);
@@ -571,32 +619,41 @@ fn admit(method: &str, headers: &HashMap<String, String>, token_ok: impl Fn(Opti
     if headers.contains_key("origin") {
         return Err(403);
     }
-    // The ping tells nothing and changes nothing.
-    if method != "GET" && !token_ok(headers.get(&crate::token::HEADER.to_ascii_lowercase()).map(String::as_str)) {
+    if is_ping(method, path) {
+        // It reads no body, so none may come with it.
+        let has_body = headers.get("content-length").is_some_and(|v| v.trim() != "0") || headers.contains_key("transfer-encoding");
+        return if has_body { Err(400) } else { Ok(()) };
+    }
+    if !token_ok(headers.get(&crate::token::HEADER.to_ascii_lowercase()).map(String::as_str)) {
         return Err(401);
     }
     Ok(())
 }
 
-/// The request and the place it now holds among `MAX_CONNECTIONS`, or the status to turn
-/// it away with. `waiting` is given back once the head is read.
-fn read_request(stream: &TcpStream, waiting: Slot, head_within: Duration) -> io::Result<Result<(Request, Slot), u16>> {
+/// The request and the place it now holds among `MAX_CONNECTIONS` (none for the ping,
+/// answered at once), or the status to turn it away with. `waiting` is given back once
+/// the head is read.
+fn read_request(stream: &TcpStream, waiting: Place, head_within: Duration) -> io::Result<Result<(Request, Option<Slot>), u16>> {
     let mut r = BufReader::new(Timed { stream, until: Instant::now() + head_within });
     let head = read_head(&mut r);
     drop(waiting);
     let (method, path, headers) = head?;
-    if let Err(code) = admit(&method, &headers, crate::token::admits) {
+    if let Err(code) = admit(&method, &path, &headers, crate::token::admits) {
         return Ok(Err(code));
+    }
+    if is_ping(&method, &path) {
+        return Ok(Ok((Request { method, path, headers, body: Vec::new() }, None)));
     }
     let Some(open) = Slot::take(&OPEN, MAX_CONNECTIONS) else { return Ok(Err(503)) };
     r.get_mut().until = Instant::now() + BODY_WITHIN;
     let body = read_body(&mut r, &headers)?;
-    Ok(Ok((Request { method, path, headers, body }, open)))
+    Ok(Ok((Request { method, path, headers, body }, Some(open))))
 }
 
 fn respond(stream: &TcpStream, code: u16, body: &str) -> io::Result<()> {
     let reason = match code {
         200 => "OK",
+        400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
@@ -612,7 +669,7 @@ fn respond(stream: &TcpStream, code: u16, body: &str) -> io::Result<()> {
     w.flush()
 }
 
-fn handle(stream: TcpStream, waiting: Slot, app: &AppHandle, shared: &Shared) -> io::Result<()> {
+fn handle(stream: TcpStream, waiting: Place, app: &AppHandle, shared: &Shared) -> io::Result<()> {
     let (req, _open) = match read_request(&stream, waiting, HEAD_WITHIN)? {
         Ok(got) => got,
         Err(code) => return respond(&stream, code, ""),
@@ -814,22 +871,33 @@ mod tests {
     fn lets_in_only_the_hooks_requests() {
         let yes = |t: Option<&str>| t == Some("good");
         let ok = head("POST /clawd-pet/event HTTP/1.1\r\nHost: 127.0.0.1:23490\r\nX-Clawd-Token: good\r\n\r\n");
-        assert_eq!(admit("POST", &ok, yes), Ok(()));
+        assert_eq!(admit("POST", "/clawd-pet/event", &ok, yes), Ok(()));
         let no_token = head("POST /clawd-pet/event HTTP/1.1\r\nHost: 127.0.0.1:23490\r\n\r\n");
-        assert_eq!(admit("POST", &no_token, yes), Err(401));
+        assert_eq!(admit("POST", "/clawd-pet/event", &no_token, yes), Err(401));
         let wrong = head("POST /clawd-pet/event HTTP/1.1\r\nHost: 127.0.0.1:23490\r\nX-Clawd-Token: bad\r\n\r\n");
-        assert_eq!(admit("POST", &wrong, yes), Err(401));
-        let page = head("POST /clawd-pet/event HTTP/1.1\r\nHost: 127.0.0.1:23490\r\nOrigin: https://example.com\r\nX-Clawd-Token: good\r\n\r\n");
-        assert_eq!(admit("POST", &page, yes), Err(403));
+        assert_eq!(admit("POST", "/clawd-pet/event", &wrong, yes), Err(401));
+        let page =
+            head("POST /clawd-pet/event HTTP/1.1\r\nHost: 127.0.0.1:23490\r\nOrigin: https://example.com\r\nX-Clawd-Token: good\r\n\r\n");
+        assert_eq!(admit("POST", "/clawd-pet/event", &page, yes), Err(403));
         let rebound = head("POST /clawd-pet/event HTTP/1.1\r\nHost: evil.example:23490\r\nX-Clawd-Token: good\r\n\r\n");
-        assert_eq!(admit("POST", &rebound, yes), Err(403));
+        assert_eq!(admit("POST", "/clawd-pet/event", &rebound, yes), Err(403));
         let no_host = head("POST /clawd-pet/event HTTP/1.1\r\nX-Clawd-Token: good\r\n\r\n");
-        assert_eq!(admit("POST", &no_host, yes), Err(403));
+        assert_eq!(admit("POST", "/clawd-pet/event", &no_host, yes), Err(403));
         // The ping needs no token, but the same Host and no Origin.
         let ping = head("GET /clawd-pet/ping HTTP/1.1\r\nHost: 127.0.0.1:23490\r\n\r\n");
-        assert_eq!(admit("GET", &ping, yes), Ok(()));
+        assert_eq!(admit("GET", "/clawd-pet/ping", &ping, yes), Ok(()));
         let page_ping = head("GET /clawd-pet/ping HTTP/1.1\r\nHost: 127.0.0.1:23490\r\nOrigin: null\r\n\r\n");
-        assert_eq!(admit("GET", &page_ping, yes), Err(403));
+        assert_eq!(admit("GET", "/clawd-pet/ping", &page_ping, yes), Err(403));
+        // Any other GET needs the token like the rest.
+        assert_eq!(admit("GET", "/clawd-pet/event", &ping, yes), Err(401));
+        assert_eq!(admit("GET", "/", &ping, yes), Err(401));
+        // The ping reads no body, so one that says it has a body is turned away.
+        let sized = head("GET /clawd-pet/ping HTTP/1.1\r\nHost: 127.0.0.1:23490\r\nContent-Length: 16777216\r\n\r\n");
+        assert_eq!(admit("GET", "/clawd-pet/ping", &sized, yes), Err(400));
+        let chunked = head("GET /clawd-pet/ping HTTP/1.1\r\nHost: 127.0.0.1:23490\r\nTransfer-Encoding: chunked\r\n\r\n");
+        assert_eq!(admit("GET", "/clawd-pet/ping", &chunked, yes), Err(400));
+        let empty = head("GET /clawd-pet/ping HTTP/1.1\r\nHost: 127.0.0.1:23490\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(admit("GET", "/clawd-pet/ping", &empty, yes), Ok(()));
     }
 
     #[test]
@@ -873,6 +941,33 @@ mod tests {
     }
 
     #[test]
+    fn when_all_waiting_places_are_taken_the_oldest_is_shut() {
+        static PLACES: Waiting = Waiting { next: AtomicU64::new(0), list: Mutex::new(VecDeque::new()) };
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let clients: Vec<TcpStream> = (0..3).map(|_| TcpStream::connect(addr).unwrap()).collect();
+        let mut served: Vec<TcpStream> = (0..3).map(|_| listener.accept().unwrap().0).collect();
+        let first = PLACES.take(&served[0], 2).unwrap();
+        let second = PLACES.take(&served[1], 2).unwrap();
+        let third = PLACES.take(&served[2], 2).unwrap();
+        assert_eq!(PLACES.len(), 2);
+        // The oldest one's read ends at once instead of waiting for bytes that never come.
+        served[0].set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let started = Instant::now();
+        let mut buf = [0u8; 8];
+        assert!(matches!(served[0].read(&mut buf), Ok(0) | Err(_)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        // The other two are still open.
+        served[1].set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        assert!(served[1].read(&mut buf).is_err());
+        drop(first);
+        assert_eq!(PLACES.len(), 2);
+        drop((second, third));
+        assert_eq!(PLACES.len(), 0);
+        drop(clients);
+    }
+
+    #[test]
     fn a_head_that_trickles_in_is_cut_off_and_gives_its_place_back() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
@@ -887,13 +982,13 @@ mod tests {
             }
         });
         let (stream, _) = listener.accept().unwrap();
-        let before = WAITING.load(Ordering::SeqCst);
-        let waiting = Slot::take(&WAITING, usize::MAX).unwrap();
+        let before = WAITING.len();
+        let waiting = WAITING.take(&stream, usize::MAX).unwrap();
         let started = Instant::now();
         let err = read_request(&stream, waiting, Duration::from_millis(500)).err().expect("should time out");
         assert!(matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock), "{err:?}");
         assert!(started.elapsed() < Duration::from_secs(2));
-        assert_eq!(WAITING.load(Ordering::SeqCst), before);
+        assert_eq!(WAITING.len(), before);
         drop(stream);
         client.join().unwrap();
     }

@@ -1059,7 +1059,7 @@ fn main() {
                 let _ = std::fs::copy(old_dir.join("config.json"), &config_path);
             }
             let mut cfg = Config::load(&config_path);
-            secrets::load_bindings(&data_dir);
+            secrets::load_bindings(&data_dir, |which, bound| ai::builtin_bound(&cfg.ai, which, bound));
             // Keys still in config.json go to the Credential Manager, and out of the file
             // once there; any the vault turns down stay where they were.
             if secrets::migrate(&mut cfg.ai) {

@@ -912,6 +912,13 @@ pub fn key_address(ai: &AiConfig, provider: &str) -> Option<String> {
     (!own.is_empty() || !p.base_url.is_empty()).then(|| own.to_string())
 }
 
+/// Whether `bound`, where an earlier build tied `provider`'s key, is the provider's
+/// built-in address while the provider still uses that one: what is now tied as "".
+pub fn builtin_bound(ai: &AiConfig, provider: &str, bound: &str) -> bool {
+    key_address(ai, provider).is_some_and(|a| a.is_empty())
+        && provider_of(ai, provider).is_some_and(|p| crate::secrets::may_go(bound, p.base_url))
+}
+
 fn base_for(ai: &AiConfig, provider: &str) -> Option<String> {
     let p = provider_of(ai, provider)?;
     let own = ai.profiles.get(provider).map_or("", |pr| pr.base_url.trim().trim_end_matches('/'));
@@ -3299,7 +3306,7 @@ mod tests {
 
     fn test_bindings() {
         static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| crate::secrets::load_bindings(&bindings_dir()));
+        ONCE.call_once(|| crate::secrets::load_bindings(&bindings_dir(), |_, _| false));
     }
 
     fn drop_bindings() {
@@ -3329,6 +3336,21 @@ mod tests {
         // No such provider: nothing to tie a key to.
         assert_eq!(key_address(&AiConfig::default(), "nobody"), None);
         drop_bindings();
+    }
+
+    #[test]
+    fn an_old_binding_to_the_built_in_address_reads_as_the_built_in_one() {
+        let mut ai = AiConfig::default();
+        let builtin = provider_of(&ai, "moonshot").unwrap().base_url;
+        assert!(!builtin.is_empty());
+        assert!(builtin_bound(&ai, "moonshot", builtin));
+        assert!(builtin_bound(&ai, "moonshot", &format!("{}/", builtin.to_uppercase())));
+        assert!(!builtin_bound(&ai, "moonshot", "https://elsewhere.example/v1"));
+        // Typed in by the user, the same address stays what it was.
+        ai.profiles.insert("moonshot".into(), AiProfile { base_url: builtin.into(), ..Default::default() });
+        assert!(!builtin_bound(&ai, "moonshot", builtin));
+        // No such provider.
+        assert!(!builtin_bound(&ai, "nobody", builtin));
     }
 
     #[test]
