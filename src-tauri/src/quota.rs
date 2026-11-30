@@ -300,7 +300,7 @@ fn sh_quote(s: &str) -> String {
 /// 2 s to be refused; the status line doesn't wait for it. Builtins otherwise: bash's
 /// own `/dev/tcp` rather than curl, and a here-string rather than a pipe, as every
 /// process started costs time in Git Bash.
-fn relay_script(original: &str) -> String {
+fn relay_script(original: &str, token: &str) -> String {
     format!(
         r#"#!/usr/bin/env bash
 # Written by Clawd Pet for its Claude quota display. It passes Claude Code's status line
@@ -310,12 +310,13 @@ IFS= read -r -d '' input
 (
   LC_ALL=C
   exec 3<>/dev/tcp/127.0.0.1/{PORT} || exit
-  printf 'POST /clawd-pet/status HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' "${{#input}}" "$input" >&3
+  printf 'POST /clawd-pet/status HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\n{header}: {token}\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' "${{#input}}" "$input" >&3
 ) >/dev/null 2>&1 &
 cmd={}
 [ -n "$cmd" ] && eval "$cmd" <<<"$input"
 "#,
-        sh_quote(original)
+        sh_quote(original),
+        header = crate::token::HEADER,
     )
 }
 
@@ -344,7 +345,7 @@ pub fn install() -> Result<(), String> {
     if let Some(dir) = relay.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&relay, relay_script(command)).map_err(|e| format!("写入中继脚本失败：{e}"))?;
+    std::fs::write(&relay, relay_script(command, crate::token::get())).map_err(|e| format!("写入中继脚本失败：{e}"))?;
     std::fs::write(&saved, serde_json::to_string_pretty(&original).unwrap_or_default())
         .map_err(|e| format!("保存原来的状态栏失败：{e}"))?;
     // Its padding, refresh interval and so on stay.
@@ -356,6 +357,24 @@ pub fn install() -> Result<(), String> {
     ours["command"] = json!(relay_command(&relay));
     root.insert("statusLine".into(), ours);
     hooks::write_settings(&v)
+}
+
+/// At start: a relay written by an older pet, or with a token made again since, is
+/// written anew with the current token. Only our own script in `~/.clawd-pet`, and only
+/// while it is there (the setting on); settings.json stays as it is.
+pub fn refresh_relay() {
+    let Some(relay) = relay_path() else { return };
+    let Ok(script) = std::fs::read_to_string(&relay) else { return };
+    let token = crate::token::get();
+    if token.is_empty() || script.contains(token) {
+        return;
+    }
+    let saved = relay.with_file_name(ORIGINAL);
+    let original = std::fs::read(&saved).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+    let command = original.get("command").and_then(Value::as_str).unwrap_or_default();
+    if let Err(e) = std::fs::write(&relay, relay_script(command, token)) {
+        eprintln!("clawd-pet: could not update the status line relay: {e}");
+    }
 }
 
 pub fn uninstall() -> Result<(), String> {
@@ -422,5 +441,13 @@ mod tests {
         assert_eq!(relay_command(Path::new(r"C:\Users\A B\.clawd-pet\statusline.sh")), "bash 'C:/Users/A B/.clawd-pet/statusline.sh'");
         assert!(is_ours(&json!({ "command": relay_command(Path::new(r"C:\u\.clawd-pet\statusline.sh")) })));
         assert!(!is_ours(&json!({ "command": "bash ~/.claude/statusline.sh" })));
+    }
+
+    #[test]
+    fn the_relay_shows_the_token_and_the_host_the_server_wants() {
+        let script = relay_script("echo hi", "abc123");
+        assert!(script.contains(&format!(r"Host: 127.0.0.1:{PORT}\r\n")));
+        assert!(script.contains(r"X-Clawd-Token: abc123\r\n"));
+        assert!(script.contains("cmd='echo hi'"));
     }
 }

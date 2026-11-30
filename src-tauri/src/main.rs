@@ -18,6 +18,7 @@ mod screen;
 mod secrets;
 mod server;
 mod sysmon;
+mod token;
 mod transcript;
 
 use config::Config;
@@ -568,6 +569,13 @@ fn ai_key_set(which: String, key: String, state: State<AppState>) -> Result<serd
     if changed {
         cfg.save(&state.config_path);
     }
+    if done.is_ok() {
+        // The key goes only to the address set when it was filled in.
+        match ai::base_for(&cfg.ai, &which) {
+            Some(base) if !key.trim().is_empty() => secrets::bind(&which, &base),
+            _ => secrets::unbind(&which),
+        }
+    }
     done.map(|()| secrets::status(&cfg.ai))
 }
 
@@ -1046,6 +1054,7 @@ fn main() {
                 let _ = std::fs::copy(old_dir.join("config.json"), &config_path);
             }
             let mut cfg = Config::load(&config_path);
+            secrets::load_bindings(&data_dir);
             // Keys still in config.json go to the Credential Manager, and out of the file
             // once there; any the vault turns down stay where they were.
             if secrets::migrate(&mut cfg.ai) {
@@ -1056,13 +1065,20 @@ fn main() {
             if !secrets::any_plain(&cfg.ai) {
                 secrets::strip_file(&old_dir.join("config.json"));
             }
+            secrets::bind_unbound(&cfg.ai, |which| ai::base_for(&cfg.ai, which));
             if cfg.sys.folders.is_none() {
                 cfg.sys.folders = Some(default_folders(&handle));
                 cfg.save(&config_path);
             }
             let config = Arc::new(Mutex::new(cfg.clone()));
+            // Before anything writes hooks or the relay, which carry it.
+            token::init(&data_dir);
+            if hooks::upgrade() {
+                token::allow_missing();
+            }
             memory::load(data_dir.join("memory"), config.clone());
             quota::init(handle.clone(), data_dir.clone());
+            quota::refresh_relay();
             collection::load(data_dir.join("collection.json"));
             recap::load(data_dir.join("recap.json"));
             let shared = Arc::new(Shared::default());

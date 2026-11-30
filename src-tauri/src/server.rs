@@ -9,6 +9,11 @@
 //!   line input, for the plan usage it carries (quota.rs)
 //!
 //! Hand-rolled on std so we can watch the socket for that disconnect.
+//!
+//! Anything on the machine can connect, so a request only gets in with the Host the
+//! hooks send, without an Origin (a web page's request has one), and, but for the
+//! ping, with the token (token.rs); that is looked at before the body is read. At most
+//! `MAX_CONNECTIONS` are served at once.
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -16,13 +21,21 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 pub const PORT: u16 = 23490;
+/// The Host header the hooks and the relay send.
+const HOST: &str = "127.0.0.1:23490";
 const MAX_BODY: usize = 16 * 1024 * 1024;
+/// The request line and headers together; and each line of a chunked body's framing.
+const MAX_HEAD: usize = 64 * 1024;
+const MAX_CHUNK_LINE: usize = 1024;
+/// Connections served at once. A permission request holds one for as long as it is
+/// asked, so this is many more than Claude Code ever has open.
+const MAX_CONNECTIONS: usize = 32;
 /// Hook timeout is 600s; give up a little earlier so Claude Code gets a clean reply.
 const PERMISSION_MAX_WAIT: Duration = Duration::from_secs(590);
 /// How many tool calls not yet claimed by a permission request are remembered.
@@ -407,14 +420,36 @@ pub fn bind() -> io::Result<TcpListener> {
 pub fn serve(listener: TcpListener, app: AppHandle, shared: Arc<Shared>) {
     let _ = SHARED.set(shared.clone());
     std::thread::spawn(move || {
+        static OPEN: AtomicUsize = AtomicUsize::new(0);
         for stream in listener.incoming().flatten() {
+            let Some(slot) = Slot::take(&OPEN, MAX_CONNECTIONS) else {
+                let _ = respond(&stream, 503, "");
+                continue;
+            };
             let app = app.clone();
             let shared = shared.clone();
             std::thread::spawn(move || {
+                let _slot = slot;
                 let _ = handle(stream, &app, &shared);
             });
         }
     });
+}
+
+/// One of the connections served at once, given back when dropped.
+struct Slot(&'static AtomicUsize);
+
+impl Slot {
+    fn take(open: &'static AtomicUsize, max: usize) -> Option<Slot> {
+        open.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < max).then_some(n + 1)).ok()?;
+        Some(Slot(open))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 struct Request {
@@ -428,27 +463,41 @@ fn bad(msg: &str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, msg.to_string())
 }
 
-fn read_request(stream: &TcpStream) -> io::Result<Request> {
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let mut r = BufReader::new(stream);
+/// Reads a line of at most `left` bytes, taking what it read off `left`.
+fn read_line_within(r: &mut impl BufRead, line: &mut String, left: &mut usize) -> io::Result<usize> {
+    line.clear();
+    let n = r.by_ref().take(*left as u64 + 1).read_line(line)?;
+    if n > *left {
+        return Err(bad("line too long"));
+    }
+    *left -= n;
+    Ok(n)
+}
+
+/// The request line and headers, header names in lower case.
+fn read_head(r: &mut impl BufRead) -> io::Result<(String, String, HashMap<String, String>)> {
+    let mut left = MAX_HEAD;
     let mut line = String::new();
-    r.read_line(&mut line)?;
+    read_line_within(r, &mut line, &mut left)?;
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_string();
     let path = parts.next().unwrap_or_default().to_string();
 
     let mut headers = HashMap::new();
     loop {
-        line.clear();
-        if r.read_line(&mut line)? == 0 || line.trim_end().is_empty() {
+        if read_line_within(r, &mut line, &mut left)? == 0 || line.trim_end().is_empty() {
             break;
         }
         if let Some((k, v)) = line.trim_end().split_once(':') {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
+    Ok((method, path, headers))
+}
 
+fn read_body(r: &mut impl BufRead, headers: &HashMap<String, String>) -> io::Result<Vec<u8>> {
     let mut body = Vec::new();
+    let mut line = String::new();
     if let Some(len) = headers.get("content-length").and_then(|v| v.parse::<usize>().ok()) {
         if len > MAX_BODY {
             return Err(bad("body too large"));
@@ -460,35 +509,65 @@ fn read_request(stream: &TcpStream) -> io::Result<Request> {
         .is_some_and(|v| v.eq_ignore_ascii_case("chunked"))
     {
         loop {
-            line.clear();
-            r.read_line(&mut line)?;
+            let mut left = MAX_CHUNK_LINE;
+            read_line_within(r, &mut line, &mut left)?;
             let size_hex = line.trim().split(';').next().unwrap_or("0");
             let size = usize::from_str_radix(size_hex, 16).map_err(|_| bad("bad chunk"))?;
             if size == 0 {
                 // Skip optional trailers.
-                loop {
-                    line.clear();
-                    if r.read_line(&mut line)? == 0 || line.trim_end().is_empty() {
-                        break;
-                    }
-                }
+                let mut left = MAX_HEAD;
+                while read_line_within(r, &mut line, &mut left)? != 0 && !line.trim_end().is_empty() {}
                 break;
             }
-            if body.len() + size > MAX_BODY {
-                return Err(bad("body too large"));
-            }
+            let end = body.len().checked_add(size).filter(|&n| n <= MAX_BODY).ok_or_else(|| bad("body too large"))?;
             let start = body.len();
-            body.resize(start + size, 0);
+            body.resize(end, 0);
             r.read_exact(&mut body[start..])?;
-            line.clear();
-            r.read_line(&mut line)?; // CRLF after chunk
+            let mut left = MAX_CHUNK_LINE;
+            read_line_within(r, &mut line, &mut left)?; // CRLF after chunk
         }
     }
-    Ok(Request { method, path, headers, body })
+    Ok(body)
+}
+
+/// Whether a request with this head may in, or the status to turn it away with.
+fn admit(method: &str, headers: &HashMap<String, String>, token_ok: impl Fn(Option<&str>) -> bool) -> Result<(), u16> {
+    // A page that got the browser to resolve some name to 127.0.0.1 sends that name.
+    if !headers.get("host").is_some_and(|h| h.eq_ignore_ascii_case(HOST)) {
+        return Err(403);
+    }
+    // Claude Code sends none; a browser always does with a POST from a page.
+    if headers.contains_key("origin") {
+        return Err(403);
+    }
+    // The ping tells nothing and changes nothing.
+    if method != "GET" && !token_ok(headers.get(&crate::token::HEADER.to_ascii_lowercase()).map(String::as_str)) {
+        return Err(401);
+    }
+    Ok(())
+}
+
+/// The request, or the status to turn it away with.
+fn read_request(stream: &TcpStream) -> io::Result<Result<Request, u16>> {
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut r = BufReader::new(stream);
+    let (method, path, headers) = read_head(&mut r)?;
+    if let Err(code) = admit(&method, &headers, crate::token::admits) {
+        return Ok(Err(code));
+    }
+    let body = read_body(&mut r, &headers)?;
+    Ok(Ok(Request { method, path, headers, body }))
 }
 
 fn respond(stream: &TcpStream, code: u16, body: &str) -> io::Result<()> {
-    let reason = if code == 200 { "OK" } else { "Not Found" };
+    let reason = match code {
+        200 => "OK",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        503 => "Service Unavailable",
+        _ => "Error",
+    };
     let mut w = stream;
     write!(
         w,
@@ -499,9 +578,19 @@ fn respond(stream: &TcpStream, code: u16, body: &str) -> io::Result<()> {
 }
 
 fn handle(stream: TcpStream, app: &AppHandle, shared: &Shared) -> io::Result<()> {
-    let req = read_request(&stream)?;
+    let req = match read_request(&stream)? {
+        Ok(req) => req,
+        Err(code) => return respond(&stream, code, ""),
+    };
     let entry = req.headers.get("x-clawd-entry").cloned().unwrap_or_default();
-    let body = || serde_json::from_slice::<Value>(&req.body).ok().filter(Value::is_object);
+    let body = || {
+        let mut v = serde_json::from_slice::<Value>(&req.body).ok().filter(Value::is_object)?;
+        // The transcript is read and watched: only one where Claude Code keeps them.
+        if v["transcript_path"].as_str().is_some_and(|p| !crate::transcript::allowed(std::path::Path::new(p))) {
+            v.as_object_mut()?.remove("transcript_path");
+        }
+        Some(v)
+    };
 
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/clawd-pet/ping") => respond(&stream, 200, r#"{"app":"clawd-pet"}"#),
@@ -662,5 +751,83 @@ fn client_alive(stream: &TcpStream) -> bool {
         Ok(0) => false,
         Ok(_) => true,
         Err(e) => e.kind() == ErrorKind::WouldBlock,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn head(text: &str) -> HashMap<String, String> {
+        read_head(&mut Cursor::new(text.as_bytes())).unwrap().2
+    }
+
+    #[test]
+    fn host_header_matches_the_port() {
+        assert_eq!(HOST, format!("127.0.0.1:{PORT}"));
+        assert_eq!(crate::token::HEADER.to_ascii_lowercase(), "x-clawd-token");
+    }
+
+    #[test]
+    fn lets_in_only_the_hooks_requests() {
+        let yes = |t: Option<&str>| t == Some("good");
+        let ok = head("POST /clawd-pet/event HTTP/1.1\r\nHost: 127.0.0.1:23490\r\nX-Clawd-Token: good\r\n\r\n");
+        assert_eq!(admit("POST", &ok, yes), Ok(()));
+        let no_token = head("POST /clawd-pet/event HTTP/1.1\r\nHost: 127.0.0.1:23490\r\n\r\n");
+        assert_eq!(admit("POST", &no_token, yes), Err(401));
+        let wrong = head("POST /clawd-pet/event HTTP/1.1\r\nHost: 127.0.0.1:23490\r\nX-Clawd-Token: bad\r\n\r\n");
+        assert_eq!(admit("POST", &wrong, yes), Err(401));
+        let page = head("POST /clawd-pet/event HTTP/1.1\r\nHost: 127.0.0.1:23490\r\nOrigin: https://example.com\r\nX-Clawd-Token: good\r\n\r\n");
+        assert_eq!(admit("POST", &page, yes), Err(403));
+        let rebound = head("POST /clawd-pet/event HTTP/1.1\r\nHost: evil.example:23490\r\nX-Clawd-Token: good\r\n\r\n");
+        assert_eq!(admit("POST", &rebound, yes), Err(403));
+        let no_host = head("POST /clawd-pet/event HTTP/1.1\r\nX-Clawd-Token: good\r\n\r\n");
+        assert_eq!(admit("POST", &no_host, yes), Err(403));
+        // The ping needs no token, but the same Host and no Origin.
+        let ping = head("GET /clawd-pet/ping HTTP/1.1\r\nHost: 127.0.0.1:23490\r\n\r\n");
+        assert_eq!(admit("GET", &ping, yes), Ok(()));
+        let page_ping = head("GET /clawd-pet/ping HTTP/1.1\r\nHost: 127.0.0.1:23490\r\nOrigin: null\r\n\r\n");
+        assert_eq!(admit("GET", &page_ping, yes), Err(403));
+    }
+
+    #[test]
+    fn reads_chunked_and_sized_bodies() {
+        let h = head("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n");
+        let body = read_body(&mut Cursor::new(&b"3\r\nabc\r\n2;x=1\r\nde\r\n0\r\nTrailer: 1\r\n\r\n"[..]), &h).unwrap();
+        assert_eq!(body, b"abcde");
+        let h = head("POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n");
+        assert_eq!(read_body(&mut Cursor::new(&b"wxyz"[..]), &h).unwrap(), b"wxyz");
+    }
+
+    #[test]
+    fn a_huge_chunk_size_is_turned_down_not_overflowed() {
+        let h = head("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n");
+        let err = read_body(&mut Cursor::new(&b"1\r\nA\r\nffffffffffffffff\r\nB\r\n0\r\n\r\n"[..]), &h).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+        let too_big = format!("{:x}\r\n", MAX_BODY + 1);
+        assert!(read_body(&mut Cursor::new(too_big.as_bytes()), &h).is_err());
+        let h = head(&format!("POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_BODY + 1));
+        assert!(read_body(&mut Cursor::new(&b""[..]), &h).is_err());
+    }
+
+    #[test]
+    fn endless_lines_are_cut_off() {
+        let long = format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(MAX_HEAD));
+        assert!(read_head(&mut Cursor::new(long.as_bytes())).is_err());
+        let h = head("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n");
+        let framing = format!("1;{}\r\nA\r\n0\r\n\r\n", "x".repeat(MAX_CHUNK_LINE));
+        assert!(read_body(&mut Cursor::new(framing.as_bytes()), &h).is_err());
+    }
+
+    #[test]
+    fn connections_beyond_the_limit_are_turned_away() {
+        static OPEN: AtomicUsize = AtomicUsize::new(0);
+        let a = Slot::take(&OPEN, 2).unwrap();
+        let _b = Slot::take(&OPEN, 2).unwrap();
+        assert!(Slot::take(&OPEN, 2).is_none());
+        drop(a);
+        assert!(Slot::take(&OPEN, 2).is_some());
+        assert_eq!(OPEN.load(Ordering::SeqCst), 1);
     }
 }

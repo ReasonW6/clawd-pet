@@ -900,18 +900,36 @@ fn provider_of(ai: &AiConfig, id: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|p| p.id == id)
 }
 
+/// The address requests for `provider` go to: the one set for it, or the provider's
+/// own; empty for none.
+pub fn base_for(ai: &AiConfig, provider: &str) -> Option<String> {
+    let p = provider_of(ai, provider)?;
+    let own = ai.profiles.get(provider).map_or("", |pr| pr.base_url.trim().trim_end_matches('/'));
+    Some(if own.is_empty() { p.base_url } else { own }.to_string())
+}
+
 fn target(ai: &AiConfig, provider: &str, need_model: bool) -> Result<Target, String> {
     let p = provider_of(ai, provider).ok_or("不认识这个服务商")?;
     let empty = AiProfile::default();
     let profile = ai.profiles.get(provider).unwrap_or(&empty);
-    let own = profile.base_url.trim().trim_end_matches('/');
-    let base = if own.is_empty() { p.base_url } else { own };
+    let base = base_for(ai, provider).unwrap_or_default();
+    let base = base.as_str();
     if base.is_empty() {
         return Err("先在设置里填上 API 地址吧～".into());
     }
     let key = crate::secrets::key(&profile.api_key, provider);
     if p.needs_key && key.is_empty() {
         return Err("先在设置里填上 API 密钥吧～".into());
+    }
+    if !key.is_empty() {
+        match crate::secrets::bound(provider) {
+            Some(b) if !crate::secrets::may_go(&b, base) => {
+                return Err("API 地址改过了：密钥只发给填它时的那个地址。新地址没问题的话，在设置里把密钥重新填一次吧～".into())
+            }
+            Some(_) => {}
+            // Saved before keys had an address: the one it is used with now.
+            None => crate::secrets::bind(provider, base),
+        }
     }
     let model = Some(profile.model.trim()).filter(|m| !m.is_empty()).unwrap_or(p.model);
     if need_model && model.is_empty() {

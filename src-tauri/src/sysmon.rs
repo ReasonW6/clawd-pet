@@ -275,7 +275,7 @@ pub fn double_click_time() -> Duration {
     #[cfg(windows)]
     let ms = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
     #[cfg(not(windows))]
-    let ms = 500;
+    let ms: u32 = 500;
     Duration::from_millis(ms.into())
 }
 
