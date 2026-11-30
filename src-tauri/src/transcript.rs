@@ -9,6 +9,8 @@
 //!   app the user may have answered there, denying with a note goes on with no hook;
 //!   the result's text tells a denial from a call that ran.
 
+use crate::lock::Locked;
+use crate::log::OrLog;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -74,7 +76,9 @@ struct State {
 
 static STATE: OnceLock<State> = OnceLock::new();
 /// normalised transcript path -> (session title or None, when it was read)
-static TITLES: OnceLock<Mutex<HashMap<String, (Option<String>, Instant)>>> = OnceLock::new();
+static TITLES: OnceLock<Mutex<HashMap<String, Title>>> = OnceLock::new();
+/// A session's title, or None, and when it was read.
+type Title = (Option<String>, Instant);
 
 /// The session's title: the last "custom-title" record in its transcript. The Desktop
 /// app writes one at the start and re-appends it now and then; /rename adds one too.
@@ -87,18 +91,18 @@ pub fn title(p: &Value) -> Option<String> {
     let titles = TITLES.get_or_init(Default::default);
     let event = p["hook_event_name"].as_str().unwrap_or_default();
     if event == "SessionEnd" {
-        return titles.lock().unwrap().remove(&k).and_then(|(t, _)| t);
+        return titles.locked().remove(&k).and_then(|(t, _)| t);
     }
     let refresh = matches!(event, "SessionStart" | "UserPromptSubmit" | "Stop" | "PermissionRequest");
     if !refresh {
-        if let Some((t, at)) = titles.lock().unwrap().get(&k) {
+        if let Some((t, at)) = titles.locked().get(&k) {
             if t.is_some() || at.elapsed() < UNTITLED_RECHECK {
                 return t.clone();
             }
         }
     }
     let t = read_title(path);
-    titles.lock().unwrap().insert(k, (t.clone(), Instant::now()));
+    titles.locked().insert(k, (t.clone(), Instant::now()));
     t
 }
 
@@ -140,7 +144,7 @@ pub fn init(app: AppHandle) {
             return;
         }
         for path in &e.paths {
-            let mut files = f.lock().unwrap();
+            let mut files = f.locked();
             let Some(t) = files.get_mut(&key(path)) else { continue };
             t.touched = Instant::now();
             let found = scan(path, &t.session, &mut t.offset, &mut t.unsettled, false);
@@ -163,7 +167,7 @@ fn settle_later(t: &mut Followed, app: &AppHandle, files: &Files, k: String) {
     let (app, files) = (app.clone(), files.clone());
     std::thread::spawn(move || {
         std::thread::sleep(SETTLE + Duration::from_millis(100));
-        let mut all = files.lock().unwrap();
+        let mut all = files.locked();
         let Some(t) = all.get_mut(&k) else { return };
         t.settling = false;
         let path = t.path.clone();
@@ -183,16 +187,11 @@ fn report(app: &AppHandle, session: &str, found: Found) {
         crate::server::interrupted(session);
     }
     if let Some((text, ts)) = found.reply {
-        let _ = app.emit(
-            "hook-event",
-            json!({ "hook_event_name": "Reply", "session_id": session, "text": text, "timestamp": ts }),
-        );
+        app.emit("hook-event", json!({ "hook_event_name": "Reply", "session_id": session, "text": text, "timestamp": ts }))
+            .or_log("emit hook-event");
     }
     if let Some(ts) = found.interrupt {
-        let _ = app.emit(
-            "hook-event",
-            json!({ "hook_event_name": "Interrupt", "session_id": session, "timestamp": ts }),
-        );
+        app.emit("hook-event", json!({ "hook_event_name": "Interrupt", "session_id": session, "timestamp": ts })).or_log("emit hook-event");
     }
 }
 
@@ -214,7 +213,7 @@ pub fn on_hook(p: &Value) {
             let restart = main && ev == "UserPromptSubmit";
             let end = || std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             let fresh = {
-                let mut files = st.files.lock().unwrap();
+                let mut files = st.files.locked();
                 match files.get_mut(&k) {
                     Some(t) => {
                         t.touched = Instant::now();
@@ -226,7 +225,14 @@ pub fn on_hook(p: &Value) {
                         false
                     }
                     None if main => {
-                        let t = Followed { path: path.clone(), session, offset: end(), unsettled: Vec::new(), settling: false, touched: Instant::now() };
+                        let t = Followed {
+                            path: path.clone(),
+                            session,
+                            offset: end(),
+                            unsettled: Vec::new(),
+                            settling: false,
+                            touched: Instant::now(),
+                        };
                         files.insert(k.clone(), t);
                         true
                     }
@@ -236,17 +242,17 @@ pub fn on_hook(p: &Value) {
             // Never call into the watcher while holding `files`: its callback takes that lock.
             // A failed watch (e.g. the file doesn't exist yet) must not leave the entry
             // behind, or later events would never retry.
-            if fresh && st.watcher.lock().unwrap().watch(&path, RecursiveMode::NonRecursive).is_err() {
-                st.files.lock().unwrap().remove(&k);
+            if fresh && st.watcher.locked().watch(&path, RecursiveMode::NonRecursive).is_err() {
+                st.files.locked().remove(&k);
             }
         }
         "Stop" | "StopFailure" | "SessionEnd" => {
-            let removed = st.files.lock().unwrap().remove(&k);
+            let removed = st.files.locked().remove(&k);
             if let Some(mut t) = removed {
                 // The reply's last words are written just before Stop, and the watcher
                 // may not have reported them yet. This runs before Stop reaches the pet.
                 report(&st.app, &t.session, scan(&path, &t.session, &mut t.offset, &mut t.unsettled, true));
-                let _ = st.watcher.lock().unwrap().unwatch(&t.path);
+                let _ = st.watcher.locked().unwatch(&t.path);
             }
         }
         _ => {}
@@ -256,17 +262,41 @@ pub fn on_hook(p: &Value) {
 /// Lets go of transcripts whose session went quiet without a Stop.
 fn forget_stale(st: &State) {
     let stale: Vec<PathBuf> = {
-        let mut files = st.files.lock().unwrap();
+        let mut files = st.files.locked();
         let keys: Vec<String> = files.iter().filter(|(_, t)| t.touched.elapsed() > FORGET_AFTER).map(|(k, _)| k.clone()).collect();
         keys.iter().filter_map(|k| files.remove(k)).map(|t| t.path).collect()
     };
     if stale.is_empty() {
         return;
     }
-    let mut watcher = st.watcher.lock().unwrap();
+    let mut watcher = st.watcher.locked();
     for path in stale {
         let _ = watcher.unwatch(&path);
     }
+}
+
+/// Whether a hook's `transcript_path` is one to read and watch: a `.jsonl` under Claude
+/// Code's `projects` folder, links followed. Anything can send the server a path.
+pub fn allowed(path: &Path) -> bool {
+    under(path, &crate::hooks::claude_dir().join("projects"))
+}
+
+fn under(path: &Path, root: &Path) -> bool {
+    use std::path::Component;
+    if !path.is_absolute() || path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("jsonl")) {
+        return false;
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        return false;
+    }
+    // A session's file, or even its folder, may not be there yet at its start: the part
+    // that is there is resolved, and nothing below it can be a link yet.
+    let Some(there) = path.ancestors().find(|a| a.exists()) else { return false };
+    let (Ok(real), Ok(rest), Ok(root)) = (there.canonicalize(), path.strip_prefix(there), root.canonicalize()) else {
+        return false;
+    };
+    let real = real.join(rest);
+    real.starts_with(&root) && real != root
 }
 
 /// The watcher may report a path with different case or separators than the hook.
@@ -297,10 +327,8 @@ fn scan(path: &Path, session: &str, offset: &mut u64, unsettled: &mut Unsettled,
     let text = read_from(path, offset).unwrap_or_default();
     let replies = REPLIES.load(Ordering::SeqCst);
     // A result names its call this way; the call itself has it as "id".
-    let asking: Vec<(String, String)> = crate::server::asking(session)
-        .into_iter()
-        .map(|call| (format!(r#""tool_use_id":"{call}""#), call))
-        .collect();
+    let asking: Vec<(String, String)> =
+        crate::server::asking(session).into_iter().map(|call| (format!(r#""tool_use_id":"{call}""#), call)).collect();
     for l in text.lines() {
         // The id may also turn up quoted in other text (a command, a file); only a
         // user message carrying the result counts. The substring is just the cheap check.
@@ -411,9 +439,38 @@ fn is_interrupt(v: &Value) -> bool {
     }
     match &v["message"]["content"] {
         Value::String(s) => s.starts_with(MARKER),
-        Value::Array(items) => items
-            .iter()
-            .any(|i| i["type"] == "text" && i["text"].as_str().is_some_and(|t| t.starts_with(MARKER))),
+        Value::Array(items) => items.iter().any(|i| i["type"] == "text" && i["text"].as_str().is_some_and(|t| t.starts_with(MARKER))),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_transcripts_under_the_projects_folder() {
+        let base = std::env::temp_dir().join(format!("clawd-pet-transcripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("projects");
+        let project = root.join("C--code-pet");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("a.jsonl"), "").unwrap();
+        std::fs::write(base.join("secret.jsonl"), "").unwrap();
+
+        assert!(under(&project.join("a.jsonl"), &root));
+        // Not written yet, nor its folder.
+        assert!(under(&project.join("b.jsonl"), &root));
+        assert!(under(&root.join("new-project").join("c.jsonl"), &root));
+        assert!(!under(&project.join("a.txt"), &root));
+        assert!(!under(&project.join("..").join("..").join("secret.jsonl"), &root));
+        assert!(!under(&base.join("secret.jsonl"), &root));
+        assert!(!under(Path::new("relative/a.jsonl"), &root));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&base, project.join("out")).unwrap();
+            assert!(!under(&project.join("out").join("secret.jsonl"), &root));
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

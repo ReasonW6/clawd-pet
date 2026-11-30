@@ -11,9 +11,11 @@
 //! key only for the ones that work.
 
 use crate::config::HotkeyConfig;
+use crate::lock::Locked;
 use std::sync::Mutex;
 
 /// The actions, in the order of the ids they are registered under (index + 1).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const ACTIONS: [&str; 3] = ["allow", "deny", "always"];
 
 /// `RegisterHotKey`'s modifier flags (MOD_*).
@@ -77,13 +79,7 @@ struct State {
     thread: u32,
 }
 
-static STATE: Mutex<State> = Mutex::new(State {
-    combos: [None; 3],
-    bubble: [false; 3],
-    paused: false,
-    held: [None; 3],
-    thread: 0,
-});
+static STATE: Mutex<State> = Mutex::new(State { combos: [None; 3], bubble: [false; 3], paused: false, held: [None; 3], thread: 0 });
 
 impl State {
     /// What should be held now.
@@ -106,7 +102,7 @@ fn combos(cfg: &HotkeyConfig) -> [Option<Combo>; 3] {
 
 /// Starts the hotkey thread.
 pub fn start(app: tauri::AppHandle, cfg: &HotkeyConfig) {
-    STATE.lock().unwrap().combos = combos(cfg);
+    STATE.locked().combos = combos(cfg);
     imp::spawn(app);
 }
 
@@ -126,7 +122,7 @@ pub fn pause(paused: bool) {
 }
 
 fn update(change: impl FnOnce(&mut State)) {
-    let mut s = STATE.lock().unwrap();
+    let mut s = STATE.locked();
     let before = s.wanted();
     change(&mut s);
     if s.wanted() != before {
@@ -139,7 +135,7 @@ fn update(change: impl FnOnce(&mut State)) {
 pub fn check(combo: &str) -> Result<(), String> {
     let c = parse(combo).ok_or("要带上 Ctrl、Alt 或 Win，再加一个字母、数字或 F1–F24")?;
     // Held while trying, so the thread doesn't take it in between.
-    let s = STATE.lock().unwrap();
+    let s = STATE.locked();
     if s.held.contains(&Some(c)) || imp::free(c) {
         Ok(())
     } else {
@@ -150,6 +146,8 @@ pub fn check(combo: &str) -> Result<(), String> {
 #[cfg(windows)]
 mod imp {
     use super::{Combo, ACTIONS, STATE};
+    use crate::lock::Locked;
+    use crate::log::OrLog;
     use tauri::{AppHandle, Emitter};
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT};
@@ -165,15 +163,15 @@ mod imp {
             let mut msg: MSG = std::mem::zeroed();
             // Makes the thread's message queue, so that messages posted to it arrive.
             PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
-            STATE.lock().unwrap().thread = GetCurrentThreadId();
+            STATE.locked().thread = GetCurrentThreadId();
             reconcile();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 match msg.message {
                     WM_RECONCILE => reconcile(),
                     WM_HOTKEY => {
                         let i = (msg.wParam as usize).wrapping_sub(1);
-                        if STATE.lock().unwrap().held.get(i).is_some_and(Option::is_some) {
-                            let _ = app.emit_to("main", "perm-hotkey", ACTIONS[i]);
+                        if STATE.locked().held.get(i).is_some_and(Option::is_some) {
+                            app.emit_to("main", "perm-hotkey", ACTIONS[i]).or_log("emit perm-hotkey");
                         }
                     }
                     _ => {}
@@ -191,7 +189,7 @@ mod imp {
     /// Registers and unregisters until the thread holds what is wanted, as far as other
     /// programs let it; one that couldn't be had is tried again on the next change.
     fn reconcile() {
-        let mut s = STATE.lock().unwrap();
+        let mut s = STATE.locked();
         let wanted = s.wanted();
         let changed: Vec<usize> = (0..ACTIONS.len()).filter(|&i| s.held[i] != wanted[i]).collect();
         // All let go first: a combo may move from one action to another.
@@ -274,7 +272,8 @@ mod tests {
 
     #[test]
     fn a_combo_twice_counts_once() {
-        let cfg = HotkeyConfig { enabled: true, allow: "Ctrl+Shift+Y".into(), deny: "shift + ctrl + y".into(), always: "Ctrl+Alt+A".into() };
+        let cfg =
+            HotkeyConfig { enabled: true, allow: "Ctrl+Shift+Y".into(), deny: "shift + ctrl + y".into(), always: "Ctrl+Alt+A".into() };
         assert_eq!(combos(&cfg), [parse("Ctrl+Shift+Y"), None, parse("Ctrl+Alt+A")]);
     }
 }

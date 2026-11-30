@@ -10,6 +10,8 @@
 //! apart from a zero. Days start at 05:00, as memory counts them; the front end works
 //! the day out (`memDay()`) and sends it along with the time of day.
 
+use crate::lock::Locked;
+use crate::log::OrLog;
 use crate::memory::day_number;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -82,7 +84,7 @@ static OPEN: Mutex<Option<String>> = Mutex::new(None);
 pub fn load(path: PathBuf) {
     let mut state: State = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let dirty = drop_scratch(&mut state);
-    *STORE.lock().unwrap() = Some(Store { path, state, dirty });
+    *STORE.locked() = Some(Store { path, state, dirty });
 }
 
 /// Whether a project name is the folder the desktop app gives a session started
@@ -112,12 +114,11 @@ fn drop_scratch(state: &mut State) -> bool {
 /// Writes the file if it changed, whole or not at all. Called every couple of seconds
 /// and on quitting.
 pub fn flush() {
-    let mut store = STORE.lock().unwrap();
+    let mut store = STORE.locked();
     let Some(s) = store.as_mut().filter(|s| s.dirty) else { return };
     let Ok(text) = serde_json::to_string(&s.state) else { return };
-    let tmp = s.path.with_extension("tmp");
     // Kept dirty if it doesn't go through: the next flush tries again.
-    s.dirty = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &s.path)).is_err();
+    s.dirty = crate::memory::write(&s.path, &text).is_err();
 }
 
 /// Minutes after 05:00 for "HH:MM": the order times come in within one day.
@@ -133,7 +134,7 @@ fn day_minute(hm: &str) -> Option<u32> {
 pub fn event(kind: &str, detail: &Value, day: &str, at: &str) {
     let (Some(n), Some(_)) = (day_number(day), day_minute(at)) else { return };
     let hour = at[..at.find(':').unwrap_or(0)].parse::<usize>().unwrap_or(0);
-    let mut store = STORE.lock().unwrap();
+    let mut store = STORE.locked();
     let Some(s) = store.as_mut() else { return };
     if kind == "session" {
         let id = hash(detail["id"].as_str().unwrap_or_default());
@@ -188,8 +189,8 @@ pub fn event(kind: &str, detail: &Value, day: &str, at: &str) {
 /// Everything there is, for the settings page, with the week to open on if the weekly
 /// card was just clicked.
 pub fn snapshot() -> Value {
-    let open = OPEN.lock().unwrap().take();
-    let store = STORE.lock().unwrap();
+    let open = OPEN.locked().take();
+    let store = STORE.locked();
     let Some(s) = store.as_ref() else { return json!({ "days": {}, "cardWeek": "", "open": open }) };
     json!({ "days": s.state.days, "cardWeek": s.state.card_week, "open": open })
 }
@@ -199,7 +200,7 @@ pub fn card_shown(week: &str) {
     if day_number(week).is_none() {
         return;
     }
-    if let Some(s) = STORE.lock().unwrap().as_mut() {
+    if let Some(s) = STORE.locked().as_mut() {
         s.state.card_week = week.to_owned();
         s.dirty = true;
     }
@@ -208,10 +209,10 @@ pub fn card_shown(week: &str) {
 /// Opens the settings on the recap of the week starting on Monday `week`.
 pub fn open(app: &AppHandle, week: String) {
     if app.get_webview_window("settings").is_some() {
-        let _ = app.emit_to("settings", "recap-open", week);
+        app.emit_to("settings", "recap-open", week).or_log("emit recap-open");
     } else {
         // The page asks for it as it starts.
-        *OPEN.lock().unwrap() = Some(week);
+        *OPEN.locked() = Some(week);
     }
     crate::show_settings(app);
 }
@@ -221,11 +222,11 @@ mod tests {
     use super::*;
 
     fn fresh() {
-        *STORE.lock().unwrap() = Some(Store { path: PathBuf::new(), state: State::default(), dirty: false });
+        *STORE.locked() = Some(Store { path: PathBuf::new(), state: State::default(), dirty: false });
     }
 
     fn day(d: &str) -> Day {
-        STORE.lock().unwrap().as_ref().unwrap().state.days.get(d).cloned().unwrap_or_default()
+        STORE.locked().as_ref().unwrap().state.days.get(d).cloned().unwrap_or_default()
     }
 
     #[test]
@@ -289,11 +290,11 @@ mod tests {
         assert_eq!(day("2026-11-21").done[10], 40);
 
         // An idle minute in an hour already seen changes nothing to write.
-        STORE.lock().unwrap().as_mut().unwrap().dirty = false;
+        STORE.locked().as_mut().unwrap().dirty = false;
         event("time", &json!({ "busy": 0 }), "2026-11-21", "10:30");
-        assert!(!STORE.lock().unwrap().as_ref().unwrap().dirty);
+        assert!(!STORE.locked().as_ref().unwrap().dirty);
         event("time", &json!({ "busy": 0 }), "2026-11-21", "11:30");
-        assert!(STORE.lock().unwrap().as_ref().unwrap().dirty);
+        assert!(STORE.locked().as_ref().unwrap().dirty);
 
         // A session counts once a day, also when told again (after a restart).
         event("session", &json!({ "id": "a" }), "2026-11-21", "10:00");

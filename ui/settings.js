@@ -982,6 +982,9 @@ function vault(box, which, placeholder) {
     if (value === sent) return !failed;
     sent = value;
     try {
+      // The key is tied to the address saved when it is: a new address typed just before
+      // goes in first.
+      await saveNow();
       const status = await invoke("ai_key_set", { which: w, key: value });
       failed = "";
       showKeys(status);

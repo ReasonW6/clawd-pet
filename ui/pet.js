@@ -1,3 +1,17 @@
+import { MIN, now, pick, parseHM, minutesOf, inRange } from "./util.js";
+import { pickSlug } from "./slug.js";
+import {
+  QUOTA_STALE_MS,
+  QUOTA_HIDE_MS,
+  QUOTA_LEVELS,
+  QUOTA_NAMES,
+  quotaWindow as mergeQuota,
+  quotaStale as staleAt,
+  untilText,
+  agoText,
+  quotaWarning,
+} from "./quota.js";
+
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const { getCurrentWindow } = window.__TAURI__.window;
@@ -11,7 +25,6 @@ const petHit = $("pet-hit");
 const dot = $("dot");
 const chatEl = $("chat");
 
-const MIN = 60 * 1000;
 const TOAST_MS = 4500;
 const STALE_BUSY_MS = 30 * MIN;
 /** A compaction whose PostCompact never came (e.g. one Claude Code started on its own
@@ -46,22 +59,6 @@ const DONE_SHOW_MS = 15 * 1000;
 const SPAWN_TOOLS = /^mcp__ccd_session__(start_session|hand_off_to_session)$/;
 const SPAWN_GRACE_MS = 8 * 1000;
 const SLEEPY_BEFORE_BED_MS = 30 * MIN;
-
-/** Picks from a list, or from a { key: weight } map by weight. */
-function pick(pool) {
-  if (Array.isArray(pool)) return pool[Math.floor(Math.random() * pool.length)];
-  const entries = Object.entries(pool);
-  let r = Math.random() * entries.reduce((sum, e) => sum + e[1], 0);
-  return (entries.find((e) => (r -= e[1]) < 0) || entries[0])[0];
-}
-const now = () => Date.now();
-const parseHM = (s) => {
-  const [h, m] = s.split(":").map(Number);
-  return h * 60 + m;
-};
-const minutesOf = (d) => d.getHours() * 60 + d.getMinutes();
-/** Is minute-of-day `t` inside [from, to), where the range may wrap past midnight? */
-const inRange = (t, from, to) => (from < to ? t >= from && t < to : from > to && (t >= from || t < to));
 
 let config = null;
 const nick = () => (config.nickname ? `，${config.nickname}` : "");
@@ -235,16 +232,21 @@ function play(slug, restart = false) {
   const again = slug === resumeSlug;
   resumeSlug = null;
   // A unique URL restarts the GIF from frame 0; swap only once it's loaded to avoid flicker.
-  const url = `assets/clawd/${slug}.gif?${++playSeq}`;
-  const seq = playSeq;
+  // The gaze frames change many times a second while the pet follows the cursor, and each
+  // is the same looping breath, looking another way: they keep one URL, so the cached image
+  // (see preloadGaze) comes up at once instead of being fetched and decoded again. The
+  // catch: a direction comes back at wherever its own image last stopped, not in step with
+  // the breath the one before was at (Chromium shares one image and clock per URL, and an
+  // image not on show doesn't move on), and `play(slug, true)` doesn't restart one.
+  const glance = ANIMS.gaze.includes(slug);
+  const seq = ++playSeq;
+  const url = glance ? `assets/clawd/${slug}.gif` : `assets/clawd/${slug}.gif?${seq}`;
   const pre = new Image();
   pre.onload = () => {
     if (seq !== playSeq) return;
     sprite.src = url;
     if (preview || again) return;
-    // Following the cursor switches between the gaze frames many times a second: each
-    // direction counts once while the pet keeps looking.
-    const glance = ANIMS.gaze.includes(slug);
+    // Each gaze direction counts once while the pet keeps looking.
     if (!glance) glanced.clear();
     else if (glanced.has(slug)) return;
     else glanced.add(slug);
@@ -252,6 +254,17 @@ function play(slug, restart = false) {
     collect(slug);
   };
   pre.src = url;
+}
+
+/** Held so the gaze frames stay decoded in memory; play() then shows them at once. */
+const gazeImages = [];
+function preloadGaze() {
+  for (const slug of ANIMS.gaze) {
+    if (!manifest[slug]) continue;
+    const img = new Image();
+    img.src = `assets/clawd/${slug}.gif`;
+    gazeImages.push(img);
+  }
 }
 
 /** A milestone of the gallery's collection, until a quiet moment with the user around. */
@@ -1186,24 +1199,26 @@ function stateText(s) {
 // ---------------------------------------------------------------- render
 
 function desiredSlug() {
-  if (dragging) return dragAnim;
-  if (perms.length) return perms[0].ask?.anim || ANIMS.permission[0];
-  if (tucked()) return peekSlug();
   const lead = leader();
-  if (oneShot?.force) return oneShot.slug;
-  // Chatting, it stays at its desk with the user; the label still tells how Claude is doing.
-  if (chat) return chatSlug();
-  if (oneShot && !lead) return oneShot.slug;
-  if (lead) {
-    if (lead.state === "waiting") {
-      return patient(lead) ? lead.waitAnim : ANIMS.waiting[0];
-    }
-    if (lead.state === "compacting") return ANIMS.compacting[0];
-    if (lead.subagents > 0) return ANIMS.subagents[0];
-    return lead.anim || ANIMS.thinking[0];
-  }
-  if (asleep) return dreamSlug() || sleepAnim;
-  return gazing() ? ANIMS.gaze[gaze.dir] : idleBase;
+  return pickSlug({
+    anims: ANIMS,
+    dragging,
+    dragAnim,
+    perms,
+    tucked: tucked(),
+    peekSlug,
+    lead,
+    oneShot,
+    chat: Boolean(chat),
+    chatSlug,
+    patient: () => patient(lead),
+    asleep,
+    dreamSlug,
+    sleepAnim,
+    gazing: gazing(),
+    gazeDir: gaze.dir,
+    idleBase,
+  });
 }
 
 function render() {
@@ -1256,12 +1271,6 @@ function renderLabel() {
 // reset times; the terminal's (through the status line relay) come with them.
 const quotaEl = $("quota");
 const quotaCard = $("quota-card");
-/** Numbers this old may be off and look it; this much older still, the bars go away. */
-const QUOTA_STALE_MS = 40 * MIN;
-const QUOTA_HIDE_MS = 24 * 60 * MIN;
-/** Percentages it reacts to, once each per window. */
-const QUOTA_LEVELS = [80, 95];
-const QUOTA_NAMES = { five: "5 小时", week: "本周" };
 let quota = { desktop: null, cli: null };
 let quotaTimer = null;
 /** The bars show only while Claude is open: the desktop app running (sysmon.rs), a
@@ -1290,26 +1299,9 @@ function checkClaudeOpen() {
 /** Redraws the bars, after looking again at whether Claude is open. */
 const refreshQuota = () => checkClaudeOpen() || renderQuota();
 
-const pad2 = (n) => String(n).padStart(2, "0");
-const hm = (ms) => `${pad2(new Date(ms).getHours())}:${pad2(new Date(ms).getMinutes())}`;
-/** "21:30" within a day, "周四 18:00" further off. */
-const whenShort = (ms) => (ms - now() < 24 * 60 * MIN ? hm(ms) : `周${"日一二三四五六"[new Date(ms).getDay()]} ${hm(ms)}`);
-
-/** One window from both sources as of now: { pct, at, resets, reset, src }. The fresher
- *  number wins; a reset time only the terminal knows, and only until it comes. */
-function quotaWindow(key) {
-  const t = now();
-  const d = quota.desktop?.[key] != null ? { pct: quota.desktop[key], at: quota.desktop.t, src: "desktop" } : null;
-  const w = quota.cli?.[key];
-  const c = w ? { pct: w.pct, at: quota.cli.t, resets: w.resets ? w.resets * 1000 : null, src: "cli" } : null;
-  const v = [d, c].filter(Boolean).sort((a, b) => b.at - a.at)[0];
-  if (!v) return null;
-  // A reset the terminal told of has come since these numbers: the window started over.
-  if (c?.resets && c.resets <= t && v.at < c.resets) return { pct: 0, at: c.resets, resets: null, reset: true, src: v.src };
-  return { pct: v.pct, at: v.at, resets: c?.resets > t ? c.resets : null, reset: false, src: v.src };
-}
-
-const quotaStale = (w) => now() - w.at > QUOTA_STALE_MS;
+/** One window from both sources as of now (quota.js). */
+const quotaWindow = (key) => mergeQuota(quota, key, now());
+const quotaStale = (w) => staleAt(w, now());
 
 function renderQuota() {
   clearTimeout(quotaTimer);
@@ -1346,21 +1338,6 @@ function renderQuota() {
   queueHitRects();
 }
 
-function untilText(ms) {
-  const m = Math.max(1, Math.round((ms - now()) / MIN));
-  if (m < 60) return `${m} 分钟后重置`;
-  if (m < 24 * 60) return `${Math.floor(m / 60)} 小时 ${m % 60} 分后重置 · ${hm(ms)}`;
-  return `${whenShort(ms)} 重置 · 还有 ${Math.floor(m / (24 * 60))} 天`;
-}
-
-function agoText(ms) {
-  const m = Math.round((now() - ms) / MIN);
-  if (m < 1) return "刚刚";
-  if (m < 60) return `${m} 分钟前`;
-  if (m < 24 * 60) return `${Math.floor(m / 60)} 小时前`;
-  return `${Math.floor(m / (24 * 60))} 天前`;
-}
-
 function renderQuotaCard(wins) {
   const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls, textContent: text ?? "" });
   const card = el("div", "qcard");
@@ -1375,47 +1352,27 @@ function renderQuotaCard(wins) {
     bar.append(fill);
     row.append(el("span", "qname", QUOTA_NAMES[key]), bar, el("span", "qpct", w ? `${Math.round(w.pct)}%` : "–"));
     card.append(row);
-    const sub = !w ? "还没有数据" : w.reset ? "已重置" : w.resets ? untilText(w.resets) : "";
+    const sub = !w ? "还没有数据" : w.reset ? "已重置" : w.resets ? untilText(w.resets, now()) : "";
     if (sub) card.append(el("div", "qsub", sub));
   }
   if (latest) {
     const from = latest.src === "cli" ? "终端" : "桌面版";
     const stale = quotaStale(latest);
-    card.append(el("div", `qfoot${stale ? " stale" : ""}`, `${from} · ${agoText(latest.at)}${stale ? " · 可能不准了" : ""}`));
+    card.append(el("div", `qfoot${stale ? " stale" : ""}`, `${from} · ${agoText(latest.at, now())}${stale ? " · 可能不准了" : ""}`));
   }
   quotaCard.replaceChildren(card);
 }
 
-/** A gentle word when a window gets close to its limit, once per level per window; of
- *  two at once, the more urgent one. */
+/** A gentle word when a window gets close to its limit (quota.js says when). */
 function warnQuota(wins) {
-  let warned = {};
+  let was = {};
   try {
-    warned = JSON.parse(localStorage.getItem("quotaWarned")) || {};
+    was = JSON.parse(localStorage.getItem("quotaWarned")) || {};
   } catch {}
-  let changed = false;
-  let worst = null;
-  for (const [key, w] of Object.entries(wins)) {
-    if (!w || w.reset || quotaStale(w)) continue;
-    const level = QUOTA_LEVELS.filter((l) => w.pct >= l).length;
-    const was = warned[key] || 0;
-    // Well down again: a new window, to be warned about afresh.
-    if (w.pct < 50 && was) {
-      warned[key] = 0;
-      changed = true;
-    } else if (level > was && !quiet()) {
-      // Quiet, it waits: told when the quiet ends (setQuiet).
-      warned[key] = level;
-      changed = true;
-      if (!worst || level > worst.level) worst = { key, w, level };
-    }
-  }
+  // Quiet, it waits: told when the quiet ends (setQuiet).
+  const { warned, changed, worst, text } = quotaWarning(wins, was, quiet(), now());
   if (worst) {
-    const { key, w, level } = worst;
-    const pct = Math.round(w.pct);
-    const when = w.resets ? `${whenShort(w.resets)} 重置` : "";
-    const text = level > 1 ? `${QUOTA_NAMES[key]}额度快见底了（${pct}%${when ? `，${when}` : ""}）` : `${QUOTA_NAMES[key]}额度用掉 ${pct}% 啦，悠着点用～${when ? `（${when}）` : ""}`;
-    if (!asleep) playOnce(pick(level > 1 ? ANIMS.quotaOut : ANIMS.quotaNear), { force: true, minMs: 2500 });
+    if (!asleep) playOnce(pick(worst.level > 1 ? ANIMS.quotaOut : ANIMS.quotaNear), { force: true, minMs: 2500 });
     toast(text, { ms: 8000 });
   }
   if (changed) {
@@ -1442,7 +1399,6 @@ let bubbleKey = null;
 /** What the hotkeys were last asked to be held for: "" none, "plain", or "always" too;
  *  null at first, so a reloaded page tells the backend even when it wants none. */
 let hotkeysFor = null;
-const HOTKEY_ACTIONS = ["allow", "deny", "always"];
 /** A request answers its hotkeys only once it has been on show this long: a second press
  *  meant for the one before, or one already on its way as it was answered elsewhere,
  *  doesn't answer one the user hasn't looked at. */
@@ -1456,6 +1412,17 @@ function toast(text, { sticky = false, ms = TOAST_MS, onClick = null, card = nul
   if (!sticky) toastTimer = setTimeout(clearToast, ms);
   renderBubble();
   queueHitRects();
+}
+
+/** Shown at start when the hooks aren't in settings.json. Events reaching the pet say
+ *  otherwise (hooks set up by hand, or in another settings file), so the first one
+ *  takes it down and keeps it from coming, and the bubble is free for the work. */
+const HOOKS_HINT = "还没连上 Claude Code，点这里去设置里安装联动～";
+let heardFromClaude = false;
+
+function heardClaude() {
+  heardFromClaude = true;
+  if (toastText === HOOKS_HINT) clearToast();
 }
 
 function clearToast() {
@@ -3135,13 +3102,18 @@ async function boot() {
   const list = await fetch("assets/clawd/manifest.json").then((r) => r.json());
   for (const m of list) manifest[m.slug] = m;
   allSlugs = list.map((m) => m.slug);
+  preloadGaze();
   funSlugs = allSlugs.filter((s) => !NOT_FOR_FUN.includes(s));
   // A milestone reached last time and not yet celebrated.
   collectCheer = (await invoke("collection_known", { slugs: allSlugs }).catch(() => null)) || 0;
   applyConfig(await invoke("get_config"));
 
-  await listen("hook-event", (e) => onHook(e.payload));
+  await listen("hook-event", (e) => {
+    heardClaude();
+    onHook(e.payload);
+  });
   await listen("permission-request", (e) => {
+    heardClaude();
     const req = { id: e.payload.id, payload: e.payload.payload };
     if (req.payload.tool_name === "AskUserQuestion") {
       req.ask = askState(req.payload);
@@ -3237,7 +3209,7 @@ async function boot() {
   setShown(await getCurrentWindow().isVisible());
   if (!(await invoke("hooks_installed"))) {
     setTimeout(() => {
-      toast("还没连上 Claude Code，点这里去设置里安装联动～", { ms: 15000, onClick: () => invoke("open_settings") });
+      if (!heardFromClaude) toast(HOOKS_HINT, { ms: 15000, onClick: () => invoke("open_settings") });
     }, 6000);
   }
 }

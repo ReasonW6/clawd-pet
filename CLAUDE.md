@@ -12,12 +12,22 @@ npm run import-assets   # 从 ../clawd-400-src（没有就用 ../clawd-400，或
 npm run dev             # 开发模式
 npm run build           # 正式版：src-tauri/target/release/clawd-pet.exe + NSIS 安装包
 npm run triggers        # 由 ui/anims.js 重新生成 docs/triggers.html
+npm test                # 前端单元测试（node:test，tests/*.test.mjs；要 Node 22 以上，通配符靠 node 自己展开）
 python docs/readme/make_art.py   # 由导入的动画重新生成 README 配图（docs/readme/*.gif，要 Pillow 和系统的微软雅黑、Consolas）
 cd src-tauri && cargo check --release   # 只做类型检查，比 build 快得多
+cd src-tauri && cargo fmt               # 按 src-tauri/rustfmt.toml 格式化；CI 跑 cargo fmt --check
+cd src-tauri && cargo clippy --release --all-targets -- -D warnings   # 和 CI 一样，警告也算失败
 cd src-tauri && cargo test --release    # 全部单元测试；cargo test --release thinking 只跑名字里带 thinking 的
+xvfb-run -a python3 tools/preview/shoot.py <目录> [场景...]   # Linux 上用 WebKitGTK 打开 ui/ 的页面（假后端 tools/preview/mock-tauri.js），演几个场景各截一张图
+pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out <目录>   # 启动构建好的 exe，往 23490 端口发几个 hook 事件，每步截一张桌面，并检查权限请求在 Stop 时被放掉（已有桌宠在跑就拒绝开始；本机跑会像真会话一样往 `~/.clawd-pet` 的回顾、图鉴里记一笔，平常交给 CI 跑）
 ```
 
-- 没有 lint。单元测试写在各模块自己的 `mod tests` 里（`ai`、`collection`、`gaze`、`hotkeys`、`memory`、`quota`、`recap`、`secrets`），只能在 Windows 上跑。加 `--release` 是为了和 `cargo check --release`、`npm run build` 走同一套配置，不用再编一遍 debug 版的依赖。`secrets` 的测试读写开发机真实的凭据管理器（`clawd-pet/test-<pid>-*`，测试结束时删掉，失败也删）。前端没有测试，改完 JS 至少跑一下 `node --check`。验证方式主要是 `cargo check`、单元测试，加上实际运行。
+- `.github/workflows/ci.yml`（推到 main、PR 和手动触发；PR 上新的推送会取消旧的运行，main 上的不取消）：Windows 上跑 `node --check`（`ui/`、`scripts/`、`tests/`、`tools/preview/` 的脚本）、`npm test`、`cargo fmt --check`（连同 config-dump）、`cargo clippy -D warnings`、`cargo test`；Ubuntu 上跑 clippy 和 test，编的是各个 `cfg` 里非 Windows 的分支，别处都不编它们，config-dump 的 clippy 也在这里。
+- CI 的 Rust 固定在 1.100（`dtolnay/rust-toolchain@1.100`，两个工作流都是），免得新的 stable 带来新 lint、所有 PR 一起变红；升级单独开 PR 改版本号、顺带修新警告。`Cargo.toml` 的 `rust-version` 是 1.88（用到了 `as_chunks`），clippy 的 `incompatible_msrv` 据此查用了更新的 API 没有。config-dump 有自己的 `rustfmt.toml`，和 `src-tauri/rustfmt.toml` 一样（它经 `#[path]` 也格式化 config.rs），改一个要同步另一个。
+- `.github/workflows/self-check.yml`（PR 和手动触发，只改 Markdown 和 `docs/` 的 PR 不跑）跑上面最后两样：Windows 上 `tauri build --no-bundle` 后跑 `smoke.ps1`（桌宠有 `~/.clawd-pet/hook-token` 时带上 `X-Clawd-Token`）；Ubuntu 上跑 `shoot.py`。截图作为 artifact 上传，Windows 的截图同时以 base64 写进作业日志（给拿不到 artifact 存储的地方用）。两边都只导入 clawd-400 固定提交（`self-check.yml` 里的 `CLAWD_400_REF`，升级素材时改它）的 GIF 和 manifest，不跑它的渲染引擎，所以桌宠自己的动画（`git_*`、`cc_*`）会缺。
+- `tools/preview/`：`serve.py` 把 ui/ 当网页伺服，在页面脚本前插入 `mock-tauri.js`（命令答默认值，默认配置由 `config-dump` 从 `config.rs` 生成，事件用 `__preview.emit` 发）。服务商、人设、提示词是 `ai.rs` 里的静态数据，离开 Tauri 编不了，假后端只给一份占位的。WebKitGTK 不是 WebView2，字体和细节会有出入；窗口最窄约 447 像素，主窗口截图比真实的 340 宽。
+
+- lint 是 rustfmt（`src-tauri/rustfmt.toml`：行宽 140，尽量少折行）和 clippy，警告也算失败。单元测试写在各模块自己的 `mod tests` 里（`ai`、`collection`、`gaze`、`hotkeys`、`memory`、`quota`、`recap`、`secrets`），`secrets` 读写凭据管理器的那组只在 Windows 上编，其余在 Linux 上也能跑。加 `--release` 是为了和 `cargo check --release`、`npm run build` 走同一套配置，不用再编一遍 debug 版的依赖。`secrets` 的测试读写开发机真实的凭据管理器（`clawd-pet/test-<pid>-*`，测试结束时删掉，失败也删）。前端的测试用 `node:test`，放在 `tests/*.test.mjs`，`npm test` 跑（不用装依赖）；被测的是不碰页面的纯函数，放在 `ui/` 里的 ES module（`util.js`、`slug.js`、`quota.js`），测试直接 `import`。改完 JS 至少跑一下 `node --check` 和 `npm test`。验证方式主要是 fmt、clippy、单元测试，加上实际运行。
 - `docs/readme/*.gif` 提交在仓库里，四张约 2.4 MB，每重新生成一次历史里就永久多一份，改配图时尽量攒在一起改。
 - `ui/assets/clawd/` 被 gitignore，是生成物；新克隆的仓库要先有素材来源并跑 `import-assets`，否则前端和 `npm run triggers` 都会缺 `manifest.json`。
 - 素材来源有两种，manifest 格式不同，`import-assets` 都能读：
@@ -41,12 +51,13 @@ cd src-tauri && cargo test --release    # 全部单元测试；cargo test --rele
 Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
 - 后端发给前端的事件：`hook-event`、`permission-request`、`permission-closed`（来自 `server.rs`），`user-event { kind, detail }`（来自 `sysmon.rs` 和 `git.rs`），`ai { id, kind, text }`（来自 `ai.rs`，AI 聊天的流式回复），以及 `config`、`drag-end`、`play`、`play-random`、`shown`；发给设置窗口的有 `memory`（记忆变了，重新读）、`config`（只在聊天改了设置时）、`collected`（桌面上每演一个都发，带 `slug`、`first`、`count`）和 `recap-open`（点了每周小结卡片时带那周的周一；菜单的「回顾…」带空字符串，就是这周）；只发给主窗口的还有 `dream`（做梦开始、结束）、`edges` / `peek` / `peek-push` / `peek-none`（来自 `edges.rs` 和菜单）、`gaze`（来自 `gaze.rs`）、`quota`（来自 `quota.rs`）、`perm-hotkey`（来自 `hotkeys.rs`），以及菜单发的 `quiet`（安静到什么时候，毫秒时间戳，0 是结束）和 `open-chat`。
-- 前端调用的命令都在 `main.rs` 的 `generate_handler!` 里注册；`window.__TAURI__` 是全局对象（`withGlobalTauri`），前端没有打包器和 import。
+- 前端调用的命令都在 `main.rs` 的 `generate_handler!` 里注册；`window.__TAURI__` 是全局对象（`withGlobalTauri`）。前端没有打包器：`pet.js` 以 `<script type="module">` 载入（模块脚本自带 defer，在页面解析完后才跑），用相对路径 `import` 同目录的模块；`anims.js`、`markdown.js` 仍是普通脚本，先于它载入，定义的全局照常可用。
 
 ### Claude Code 联动
 
 - `hooks.rs` 往 `~/.claude/settings.json` 写 `type: "http"` 的 hook（第一次改之前备份为 `settings.json.clawd-pet.bak`，之后不再覆盖它，所以它一直是桌宠动它之前的样子）。改 settings.json 的地方（这里的 hook、`quota.rs` 的状态栏中继）从读到写都拿着 `hooks::lock_settings()`，免得两个开关接连点时互相盖掉。它只识别、删改 URL 以 `http://127.0.0.1:23490/clawd-pet/` 开头的条目。
 - `server.rs` 是手写在 std 上的 HTTP 服务：
+  - 门禁（`admit`，读请求体之前就判）：Host 必须是 `127.0.0.1:23490`，带 `Origin` 头的一律 403（浏览器里的网页发 POST 必带，Claude Code 用 axios 不带）；除了 `GET /clawd-pet/ping`（只认这一个路径，别的 GET 一样要口令；它不读请求体，说自己带了请求体的，即 `Content-Length` 不是 0 或带 `Transfer-Encoding`，回 400），都要带 `X-Clawd-Token`，对不上 401（`token.rs`：`~/.clawd-pet/hook-token`，64 位十六进制，启动时没有就生成；比较不提前退出）。旧版本装的 hook 没有口令：启动时 `hooks::upgrade` 给已装的、桌宠自己的条目补上（这是唯一不经开关改 settings.json 的地方），并让 `token::allow_missing` 在 12 小时内放行不带这个头的请求（Claude Code 会话启动时读 hook，开着的旧会话还按旧的发）。不因为来了第一个带对口令的请求就提前结束：那只说明开了一个新会话，桌面版的旧会话常常开很久；网页的请求反正被 Host / Origin 挡着，宽限期里多放进来的只有本机别的程序。状态栏中继脚本把口令写在脚本里，启动时 `quota::refresh_relay` 发现脚本里不是当前口令就重写（只改 `~/.clawd-pet` 里自己的脚本）。请求行加头最多 64 KiB，分块长度行最多 1 KiB，分块累加用 `checked_add`；连接分两道限：还在读请求头的最多 32 个（`Waiting`，`MAX_WAITING`），整个请求头要在 5 秒内读完（`Timed`：每次读之前按剩下的时间设读超时，一个字节一个字节地挤也挤不过去），读完就让出位子；满了不拒新来的，而是 `shutdown` 掉等得最久的那个、把位子给新的（真 hook 一次发完请求头，几毫秒就让出位子，光开连接不发东西的程序挡不住它）。放进来的（过了门禁，也就是带对口令的；ping 不占）另算 32 个（`MAX_CONNECTIONS`），请求体 30 秒内读完，满了回 503。不带口令的连接到不了这一道。不合格的 `transcript_path` 第一次被丢掉时记一条错误日志。`transcript_path` 只收 `~/.claude/projects`（或 `CLAUDE_CONFIG_DIR/projects`）下的 `.jsonl`（`transcript::allowed`：路径里不能有 `..`，存在的那段 canonicalize 后比较，不在里面的直接从事件里删掉这个字段）。
   - `/clawd-pet/event` 立即应答。转发给前端的 `hook-event` 只带 `EVENT_FIELDS` 里列出的字段、`tool_input.command` 和后端加的 `_entry` / `_title`；prompt、文件内容、回复正文都不转发（回复只有 `transcript.rs` 读出的第一行，见下）。`pet.js` 要读新字段时，先把它加进 `EVENT_FIELDS`。
   - `/clawd-pet/permission` 一直挂着连接，直到前端调用 `resolve_permission`，或者用户在原界面先作答了，这时发 `permission-closed`。`permission-request` 带的是完整的请求内容，气泡要显示 `tool_input`。`AskUserQuestion` 也走这里，前端画成问题卡（`drawAsk`），回 `allow` 加 `updatedInput`：原样带回 `tool_input`，再加 `answers`（问题原文 → 选项 label；多选用 `", "` 连接；自己写的就是那段文字）。不能改动 `tool_input` 里已有的字段，Claude Code 会拒收。问题卡在终端里被答掉时 `permission-closed` 的 `outcome` 是 null，这时不改会话状态，留给随后的 `PostToolUse` 播「你答完了」。`ExitPlanMode` 仍直接交还原界面。
   - 终端里在原界面作答，Claude Code 会断开连接。桌面版不会：它让钩子和应用内的弹窗同时跑，用户在应用里答完也不取消钩子，连接要挂到超时。所以要从后面发生的事看出请求已经答过了：
@@ -95,7 +106,7 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
 设置页的图鉴是收集册：只有在桌面上真正演过的动画算收集到。
 
-- `pet.js` 的 `play` 在 GIF 加载好、换上 `sprite` 时调 `collection_seen`。隐藏时 `play` 不加载，所以不算；重新显示时接着演的那个（`resumeSlug`，等于隐藏前最后算过的 `countedSlug`）不再算一次；图鉴发来的 `play` 走 `playOnce(..., { preview: true })`，也不算。跟着鼠标看的那几帧（`ANIMS.gaze`）一秒能换好几次，同一次「看」里每个方向只算一次（`glanced`）。每次算都发 `collected`（带 `first`、`count`）给设置页，图鉴开着时次数跟着变。启动时先用 `collection_known` 把 manifest 里的全部 slug 交给后端：不在里面的不记，数里程碑时也不算已经改名、删掉的。
+- `pet.js` 的 `play` 在 GIF 加载好、换上 `sprite` 时调 `collection_seen`。隐藏时 `play` 不加载，所以不算；重新显示时接着演的那个（`resumeSlug`，等于隐藏前最后算过的 `countedSlug`）不再算一次；图鉴发来的 `play` 走 `playOnce(..., { preview: true })`，也不算。跟着鼠标看的那几帧（`ANIMS.gaze`）一秒能换好几次，同一次「看」里每个方向只算一次（`glanced`）；它们不带每次都变的查询串，启动时预载一遍（`preloadGaze`），换方向时直接用缓存里的图，不重新加载。每次算都发 `collected`（带 `first`、`count`）给设置页，图鉴开着时次数跟着变。启动时先用 `collection_known` 把 manifest 里的全部 slug 交给后端：不在里面的不记，数里程碑时也不算已经改名、删掉的。
 - 记录（`since`、`visited`、`cheered`、`pending`、每个 slug 的 `first` 和 `count`）在内存里改，由 `main.rs` 的 2 秒保存循环和退出时 `flush` 写进 `~/.clawd-pet/collection.json`（`memory::write`：先写 `.tmp` 再 rename）。新收集到、里程碑、`visited` 变了马上写；只有次数变了（`counted`）最多每分钟写一次，退出时（`flush(true)`）补上。
 - 启动时文件不存在才从零开始；读不了（被杀毒、同步盘占着）就这次运行不写盘（`writable`），解析不了就先改名成 `collection.json.bad` 再开新的，改名失败也不写盘。
 - 里程碑是每 `STEP`（50）个和全部收集齐。开始收集（`since`）后 24 小时内不庆祝，免得老用户第一天连着庆祝；之后第一次新收集到时，只庆祝已达到的最高那个。达到时只记进 `pending`，前端把它放进 `collectCheer`，在 `idleLife` 里等用户在场（`!leftAlone`）、没有别的气泡时播 `ANIMS.collected` / `collectedAll`，开演时调 `collection_cheered` 才记进 `cheered`。没演就退出的，下次启动时 `collection_known` 把它交回前端。
@@ -111,12 +122,12 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
 ### Claude 额度（`quota.rs`）
 
-5 小时和每周两个窗口用掉的比例，两个来源，都可能没有；后端原样把两边最后的数字（`{ desktop, cli }`）发给主窗口，由 `pet.js` 的 `quotaWindow` 按当前时间合起来：每个窗口取较新的数字，重置时间只有终端给，过了就不再用；终端报过的重置时间已经过了、而手上的数字比它早，就当窗口已重置（0%，「已重置」）。
+5 小时和每周两个窗口用掉的比例，两个来源，都可能没有；后端原样把两边最后的数字（`{ desktop, cli }`）发给主窗口，由 `ui/quota.js` 的 `quotaWindow` 按当前时间合起来（`pet.js` 调它）：每个窗口取较新的数字，重置时间只有终端给，过了就不再用；终端报过的重置时间已经过了、而手上的数字比它早，就当窗口已重置（0%，「已重置」）。
 
 - 桌面版：`<数据目录>\plan-usage-history.json`（数据目录同 `desktop_sessions.rs`），`{"version":2,"samples":[{"t":毫秒,"org":..,"u":{"fh":5 小时 %,"sd":每周 %,..}}]}`，桌面版开着时每次拿到用量就追加一条（至少隔 4.5 分钟，平常 5～15 分钟），只有百分比。用 `notify` 监听数据目录（不递归），文件变了才读最后一条。同时监听新数据目录会出现的地方（`Claude-Data`，它还没有时是 `%LOCALAPPDATA%`；`%APPDATA%`，都不递归），桌宠启动后才装、才第一次运行的桌面版建出数据目录时，`rewatch` 把它加进来（在另开的线程里，不在 notify 的回调线程里加）。只认新建、改名进来的事件：已有的目录里每写一个文件，父目录的监听也会报一次它「改了」。曾试过从用量的起落推算重置时间，每周的重置并不规律，所以不推算。这是桌面版的内部格式，读不到就当没有。
 - 终端：Claude Code 把 `rate_limits.{five_hour,seven_day}.{used_percentage,resets_at（秒）}` 交给 `statusLine` 命令（Pro / Max 才有，会话第一次回复之后才有，窗口过了重置时间就不带了）。桌面版和 IDE 扩展以 `--output-format stream-json` 无界面模式跑 Claude Code，不跑状态栏。设置里的开关（`install` / `uninstall`，状态读 settings.json，不存在配置里）把 `statusLine` 换成 `bash '<~/.clawd-pet/statusline.sh>'`，原来的 `statusLine` 对象存进 `~/.clawd-pet/statusline-original.json`，`padding`、`refreshInterval` 等原样留在新的里；认 `command` 里有 `.clawd-pet/statusline.sh` 的为自己的。中继脚本把原来的命令写成单引号字符串，`eval` 它，输入用 here-string 给；转发用 bash 的 `/dev/tcp` 在后台子 shell 里发 `POST /clawd-pet/status`：Windows 上连一个没人监听的本地端口要约 2 秒才被拒绝，不能让状态栏等它，而 Git Bash 里每起一个进程都要时间，所以除了后台那个子 shell 不起别的进程。`Content-Length` 在 `LC_ALL=C` 下取 `${#input}`，是字节数。中继只能在 Git Bash 里跑，找不到 Git Bash（`CLAUDE_CODE_GIT_BASH_PATH`、PATH 里 git 的同级 `bin\bash.exe`、常见安装位置）就拒绝安装。
 - `/clawd-pet/status` 只取 `rate_limits`，其余（cwd、transcript 路径等）不看；数字变了才写 `~/.clawd-pet/quota.json`；数字没变时，比文件里的时间新出 10 分钟（`RESAVE_MS`）也写一次，重启后才不会把刚确认过的数字当成旧的。
-- 前端：状态标签左边两条 10 格的像素条（`#quota`），悬停显示 `#quota-card`。只在 Claude 开着时显示（`checkClaudeOpen` 算 `claudeOpen`）：桌面版主进程在跑（启动时用 `claude_running` 问一次，等它回来期间来过 `claude-open` / `claude-quit` 就不用它的回答，之后跟着这两个事件；`sysmon::claude_app` 找到还没跟着的进程会顺手跟上，退出时才有 `claude-quit`），或者还有会话（`render` 里每次看一眼；桌面版的也算，可能没跟踪到它的进程），或者终端的状态栏 40 分钟内报过数字（只开状态栏中继、没装 hook 的也看得到；到时由 `renderQuota` 的定时器再看一遍）。关着时也不提醒。40 分钟没更新变灰，24 小时没有就不显示；数字会自己变旧、窗口会自己重置，所以 `renderQuota` 只设一个到下一个变化时刻的 `setTimeout`，不轮询。到 80%、95% 各提醒一次（`ANIMS.quotaNear` / `quotaOut`，记在 `localStorage` 的 `quotaWarned`，回到 50% 以下清零）。
+- 前端：窗口合并、变旧、提醒档位这些不碰页面的算法在 `ui/quota.js`（`tests/quota.test.mjs`），`pet.js` 只管画和提醒。状态标签左边两条 10 格的像素条（`#quota`），悬停显示 `#quota-card`。只在 Claude 开着时显示（`checkClaudeOpen` 算 `claudeOpen`）：桌面版主进程在跑（启动时用 `claude_running` 问一次，等它回来期间来过 `claude-open` / `claude-quit` 就不用它的回答，之后跟着这两个事件；`sysmon::claude_app` 找到还没跟着的进程会顺手跟上，退出时才有 `claude-quit`），或者还有会话（`render` 里每次看一眼；桌面版的也算，可能没跟踪到它的进程），或者终端的状态栏 40 分钟内报过数字（只开状态栏中继、没装 hook 的也看得到；到时由 `renderQuota` 的定时器再看一遍）。关着时也不提醒。40 分钟没更新变灰，24 小时没有就不显示；数字会自己变旧、窗口会自己重置，所以 `renderQuota` 只设一个到下一个变化时刻的 `setTimeout`，不轮询。到 80%、95% 各提醒一次（`ANIMS.quotaNear` / `quotaOut`，记在 `localStorage` 的 `quotaWarned`，回到 50% 以下清零）。
 
 ### 前端（`ui/`）
 
@@ -128,6 +139,7 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 - `tauri.conf.json` 设了 CSP：脚本只能是 `ui/` 里的文件（不能写内联 `<script>` 或 `onclick=` 这类属性），图片只能是本地、`data:` 和 `blob:`，样式可以内联。加新的外部资源前先改 CSP。
 - 聊天气泡的尺寸由弹簧控制，目标是 `.body` 的尺寸加上卡片两侧的边框（`CARD_BORDER`）。少算边框的话卡片比内容小，能被滚动（输入法、光标会把它滚上去），停下后橙色底就够不到卡片底部。
 - `pet.js` 是状态机：
+  - 此刻该演哪个动画由 `ui/slug.js` 的纯函数 `pickSlug` 按优先级决定（拖动 > 权限请求 > 躲边 > 强制的单次动画 > 聊天 > 会话 > 单次动画 > 睡觉 > 看鼠标 / 待机；不强制的单次动画只在没有会话忙时演），`pet.js` 的 `desiredSlug` 把当前状态交给它；改优先级时改它和 `tests/pick-slug.test.mjs`。
   - 多会话状态，忙碌程度 waiting > compacting > working > thinking。
   - 空闲生活：场景由一串动画步骤组成，场景之间按活跃度休息，九个作息时段调整各类活动的权重。
   - 情绪（`feel(name, minutes)`）、睡眠、互动、气泡。
@@ -181,13 +193,22 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 | 键鼠空闲、剪贴板序号、网络、电量 | 1 秒一次的轮询线程，只做读一个数的廉价调用 |
 | Claude 桌面版启动、退出 | 启动时用进程快照找已经开着的主进程（不算启动）；之后前台窗口属于一个没在跟踪的桌面版主进程（路径在 `WindowsApps\Claude_` 或 `AnthropicClaude` 下，不是 Claude Code 的 `claude.exe`）就是 `claude-open`。跟踪靠一个线程 `WaitForSingleObject` 等进程结束，结束发 `claude-quit`，前端顺带清掉 `claude-desktop` 的会话。会话的 `SessionStart` / `SessionEnd` 本身不播动画（桌面版会自己随时启停会话进程） |
 
-`~/.claude/settings.json` 的 hook、`statusLine` 和全局 git 配置，都只在用户在设置里点开关时才改，不要在代码里或测试时自动写入。
+`~/.claude/settings.json` 的 hook、`statusLine` 和全局 git 配置，都只在用户在设置里点开关时才改，不要在代码里或测试时自动写入。例外只有启动时给已装的 hook 补口令（`hooks::upgrade`，见 Claude Code 联动）。
+
+### 错误日志和锁（`log.rs`、`lock.rs`）
+
+- `~/.clawd-pet/clawd-pet.log` 只记错误和 panic，一条一行，时间是 UTC（没有 chrono，`stamp` 自己算日期）。满 512 KB 改名成 `clawd-pet.log.old`（换掉前一个），两个加起来不超过 1 MiB。同一句话 60 秒内再来只计数（最近 32 句各记各的，几样东西轮流出错也一样），它下次再写进去、被挤出这张表或退出时（`log::flush`）补一行「又来了几次」，时间是最后那次，免得每 2 秒重试一次的东西把别的挤掉。panic 也进这张表计数（异步命令里的 panic 会被运行时接住，前端每调一次就再来一次），但只 `try_lock`、不等：表正被占着（panic 出在 `log::error` 里，或出在拿着表的线程上）就直接追加进文件；只留代码名（反引号里只有字母、数字、`:`、`()`、`_` 的，比如 `Option::unwrap()`、`None`），别的反引号段换成 `` `…` ``，带引号的单个字符换成 `'…'`，`value:` 之后的都不要，最多 120 个字（Rust 的 panic 信息会引用出事的值，可能是用户的话）；服务商的报错原文用 `log::outside` 截到 60 个字再记。
+- `log::init` 在单实例检查之后、建好数据目录就调，同时装 panic hook（接在默认 hook 前面）。在那之前的错误只进 stderr。
+- 失败了就算了的调用（发给窗口的事件、监听文件夹、开关 hook / 状态栏 / git / 自启动、凭据管理器、聊天和记忆整理出错）不再 `let _ =`，改用 `.or_log("做什么")`（`log::OrLog`）或 `log::error`。`memory::write` 自己记失败，走它的（记忆、图鉴、回顾、配置）调用方只管要不要重试。只记哪一步、什么错误，不记 prompt、回复、笔记内容和密钥。
+- std 的 `Mutex` 一律用 `.locked()`（`lock::Locked`），不用 `lock().unwrap()`：一个线程拿着锁 panic 了，锁就中毒，`unwrap` 会让之后每个碰它的线程跟着 panic，一个后台线程的 bug 就能拖垮整只桌宠。`#[cfg(windows)] mod imp` 这类子模块要自己 `use crate::lock::Locked;`。
 
 ### 配置（`config.rs`）
 
 - 结构体带 `#[serde(default, rename_all = "camelCase")]`：新增字段会自动取默认值，改名时用 `#[serde(alias = ...)]` 兼容旧配置。
 - 改默认值不会影响已经存在的配置文件。
+- `tools/preview/config-dump` 用 `#[path]` 单独编译 `config.rs`，它往外引用的 `crate::` 模块（现在是 `edges::Side` 和 `memory::write`）要在那边垫上，否则预览和 Self-check 的页面截图都跑不起来。
 - `set_config` 是设置页的唯一写入口；它会按需重设窗口大小、重建文件监听（`rewatch`），并重新判断全屏让开。
-- API 密钥（`secrets.rs`）存在 Windows 凭据管理器里，每个一条普通凭据，名字是 `clawd-pet/<服务商 id>`、`clawd-pet/exa`；用的是 `windows-sys` 的 `CredWriteW` / `CredReadW` / `CredDeleteW` / `CredEnumerateW`，密钥按 UTF-16 存（和 cmdkey 一样）。
+- API 密钥（`secrets.rs`）存在 Windows 凭据管理器里，每个一条普通凭据，名字是 `clawd-pet/<服务商 id>`、`clawd-pet/exa`；用的是 `windows-sys` 的 `CredWriteW` / `CredReadW` / `CredDeleteW` / `CredEnumerateW`，密钥按 UTF-16 存（和 cmdkey 一样）。会改它的 `migrate`、`set`、`rename` 拿着 `VAULT` 锁，写进去再读回来核对之间不会插进别的改动；读写真实凭据管理器的测试也拿一把测试锁一个接一个跑（在 Windows runner 上并行跑时出现过刚写进去就读不到）。
   - 启动时 `secrets::migrate` 把 `config.json` 里还有的 `apiKey` / `exaKey` 写进去、读回来核对，对上了才从配置里删掉再保存（`Config::save` 先写 `.tmp` 再 rename）；存不进去的留在配置里照常用（`secrets::key` 先看配置里的，再看凭据管理器），原因记在 `TROUBLE` 里给设置页看，下次启动再试。这两个字段为空时不写出来。新配置里一个明文都不剩之后，旧位置 `%APPDATA%\dev.clawd.pet\config.json` 里的密钥也删掉（`strip_file`），但只删和凭据管理器里一样的：那边后来填的新密钥别处没有副本，留着。
-  - 前端读不到密钥：`get_config` 和 `config` 事件都过一遍 `secrets::hide`；设置页存回来的配置不带密钥，`apply_config` 用 `secrets::keep` 把配置里原有的放回去。`ai_models` 只用已保存的配置，不收页面传来的（设置页先 `saveNow`）。这挡不住能调命令的页面先 `set_config` 改掉地址、再让后端带着密钥去请求：密钥没和地址绑在一起。设置页只通过 `ai_keys`（每个密钥的最后 4 个字符，短于 12 个字符的不给；以及是不是还在配置里）、`ai_key_set`（空的就是删掉）、`ai_key_move`（旧的「自定义」模板设置变成用户自己的服务商时搬密钥）打交道。
+  - 密钥只发往存它时的地址：`~/.clawd-pet/key-urls.json` 记着服务商 id → 地址（前端写不了这个文件），`ai_key_set` 存密钥时按当时已保存的配置记下（设置页先 `saveNow` 再存密钥），`ai_key_move` 跟着搬；记的是 `ai::key_address`：用户自己填的地址，没填、用内置地址时记空字符串（内置地址在代码里，页面改不了；以后的版本换了某家的默认地址，用户也不用重填密钥）。更早的开发版把内置地址本身记了进去，`load_bindings` 读到这种（服务商仍在用内置地址、记的又正是它，`ai::builtin_bound`）就改写成空字符串。连地址都没有（自定义服务商还没填）时不让存密钥。`ai::target` 发现对不上就报错、不带密钥，报错里写出现在的地址，让用户先看一眼再重填。没记过的（这个功能之前存的）只在启动时 `bind_unbound` 按当时的地址补上，运行中遇到还没记的一律拒发、请用户重填，免得页面先改了配置再触发请求，把密钥绑到它的地址上。Exa 的地址写死在代码里，不管。
+  - 前端读不到密钥：`get_config` 和 `config` 事件都过一遍 `secrets::hide`；设置页存回来的配置不带密钥，`apply_config` 用 `secrets::keep` 把配置里原有的放回去。`ai_models` 只用已保存的配置，不收页面传来的（设置页先 `saveNow`）。能调命令的页面用 `set_config` 改掉地址，后端也不会把密钥发过去（见上一条）。设置页只通过 `ai_keys`（每个密钥的最后 4 个字符，短于 12 个字符的不给；以及是不是还在配置里）、`ai_key_set`（空的就是删掉）、`ai_key_move`（旧的「自定义」模板设置变成用户自己的服务商时搬密钥）打交道。

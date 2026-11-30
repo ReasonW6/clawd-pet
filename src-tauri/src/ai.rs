@@ -18,6 +18,8 @@
 //! one for reading the pages it found (`exa_fetch`).
 
 use crate::config::{AiConfig, AiProfile};
+use crate::lock::Locked;
+use crate::log::OrLog;
 use crate::screen;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -559,11 +561,7 @@ pub(crate) fn persona_prompt(ai: &AiConfig) -> String {
     }
     let preset = PERSONAS.iter().find(|p| p.id == ai.persona).unwrap_or(&PERSONAS[0]);
     // A rewrite left empty means the preset as it is.
-    ai.persona_prompts
-        .get(preset.id)
-        .filter(|s| !s.trim().is_empty())
-        .cloned()
-        .unwrap_or_else(|| preset.prompt.to_owned())
+    ai.persona_prompts.get(preset.id).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| preset.prompt.to_owned())
 }
 
 /// A piece of the chat's prompt (besides the identity and the persona) that the user
@@ -595,7 +593,8 @@ const P_NOW: &str = "- 现在是 {现在}。";
 const P_OPENER: &str = "- 这次是你先开的口，你对用户说的是：「{开场白}」";
 const P_SIGHT: &str = "- 你有一个 look_at_screen 工具，能截一张用户当前屏幕的图，用户已经允许你看。只要回答需要看屏幕（对方说到屏幕上的东西，比如“这个报错啥意思”“帮我看看这个”“这里怎么弄”，或者不看就答不准），就直接调用工具去看，别先问“要我看一下吗”，也别让对方描述屏幕。纯闲聊不用看。之前截的图不会留着，要再看就再截一次。";
 const P_SIGHT_OFF: &str = "- 你看不到用户的屏幕。用户让你看屏幕时，告诉对方可以在设置的「AI 聊天」里打开「允许它看屏幕」。";
-const P_SIGHT_NO_TOOLS: &str = "- 你看不到用户的屏幕：现在用的这个模型不支持工具调用，截不了图。用户让你看屏幕时，告诉对方换个支持工具调用的模型才行。";
+const P_SIGHT_NO_TOOLS: &str =
+    "- 你看不到用户的屏幕：现在用的这个模型不支持工具调用，截不了图。用户让你看屏幕时，告诉对方换个支持工具调用的模型才行。";
 const P_SIGHT_NO_IMAGES: &str = "- 你看不到用户的屏幕：现在用的这个模型不支持看图。用户让你看屏幕时，告诉对方换个能看图的模型才行。";
 // The provider's search isn't in the tool list the model sees, and a model that finds
 // only look_at_screen there told the user it can't go online. DeepSeek with a tool of
@@ -831,7 +830,7 @@ fn exa_client() -> reqwest::Client {
 /// The client in `slot`, built again if the proxy settings have changed.
 fn cached(slot: &Mutex<Option<(Vec<u16>, reqwest::Client)>>, make: fn() -> reqwest::ClientBuilder) -> reqwest::Client {
     let proxy = proxy_settings();
-    let mut cached = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cached = slot.locked();
     match &*cached {
         Some((p, c)) if *p == proxy => c.clone(),
         _ => {
@@ -855,7 +854,15 @@ fn proxy_settings() -> Vec<u16> {
         let mut buf = [0u16; 1024];
         let mut bytes = (buf.len() * 2) as u32;
         let rc = unsafe {
-            RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_ANY, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut bytes)
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_ANY,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut bytes,
+            )
         };
         if rc == 0 {
             all.extend_from_slice(&buf[..(bytes as usize).div_ceil(2)]);
@@ -900,18 +907,60 @@ fn provider_of(ai: &AiConfig, id: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|p| p.id == id)
 }
 
+/// The address requests for `provider` go to: the one set for it, or the provider's
+/// own; empty for none.
+/// What a key for `provider` is tied to: the address the user typed in, or "" while it
+/// uses the built-in one. The built-in one is in the code, out of the settings page's
+/// reach, so a later version may move it without everyone typing their keys in again.
+/// None while there's no address at all: a key would have nowhere to go yet.
+pub fn key_address(ai: &AiConfig, provider: &str) -> Option<String> {
+    let p = provider_of(ai, provider)?;
+    let own = ai.profiles.get(provider).map_or("", |pr| pr.base_url.trim().trim_end_matches('/'));
+    (!own.is_empty() || !p.base_url.is_empty()).then(|| own.to_string())
+}
+
+/// Whether `bound`, where an earlier build tied `provider`'s key, is the provider's
+/// built-in address while the provider still uses that one: what is now tied as "".
+pub fn builtin_bound(ai: &AiConfig, provider: &str, bound: &str) -> bool {
+    key_address(ai, provider).is_some_and(|a| a.is_empty())
+        && provider_of(ai, provider).is_some_and(|p| crate::secrets::may_go(bound, p.base_url))
+}
+
+fn base_for(ai: &AiConfig, provider: &str) -> Option<String> {
+    let p = provider_of(ai, provider)?;
+    let own = ai.profiles.get(provider).map_or("", |pr| pr.base_url.trim().trim_end_matches('/'));
+    Some(if own.is_empty() { p.base_url } else { own }.to_string())
+}
+
 fn target(ai: &AiConfig, provider: &str, need_model: bool) -> Result<Target, String> {
     let p = provider_of(ai, provider).ok_or("不认识这个服务商")?;
     let empty = AiProfile::default();
     let profile = ai.profiles.get(provider).unwrap_or(&empty);
-    let own = profile.base_url.trim().trim_end_matches('/');
-    let base = if own.is_empty() { p.base_url } else { own };
+    let base = base_for(ai, provider).unwrap_or_default();
+    let base = base.as_str();
     if base.is_empty() {
         return Err("先在设置里填上 API 地址吧～".into());
     }
     let key = crate::secrets::key(&profile.api_key, provider);
     if p.needs_key && key.is_empty() {
         return Err("先在设置里填上 API 密钥吧～".into());
+    }
+    if !key.is_empty() {
+        // Shown with the address it would go to now, which the user should look at
+        // before typing the key in again: something else may have changed it.
+        match (crate::secrets::bound(provider), key_address(ai, provider)) {
+            (Some(b), Some(now)) if crate::secrets::may_go(&b, &now) => {}
+            (Some(_), _) => {
+                return Err(format!(
+                    "API 地址改过了，现在是 {base}。密钥只发给填它时的那个地址：确认这个地址没问题，再在设置里把密钥重新填一次吧～"
+                ))
+            }
+            // Not bound at start (`secrets::bind_unbound`): nothing to tell where it may
+            // go, so it goes nowhere until it's typed in again.
+            (None, _) => {
+                return Err(format!("这个密钥还没记下能发去哪个地址。现在的 API 地址是 {base}：确认没问题，再在设置里把密钥重新填一次吧～"))
+            }
+        }
     }
     let model = Some(profile.model.trim()).filter(|m| !m.is_empty()).unwrap_or(p.model);
     if need_model && model.is_empty() {
@@ -1143,7 +1192,7 @@ fn stopped(id: u64) -> bool {
 
 fn emit(app: &AppHandle, id: u64, kind: &str, text: &str) {
     if !stopped(id) {
-        let _ = app.emit_to("main", "ai", json!({ "id": id, "kind": kind, "text": text }));
+        app.emit_to("main", "ai", json!({ "id": id, "kind": kind, "text": text })).or_log("emit ai");
     }
 }
 
@@ -1165,7 +1214,11 @@ async fn post(t: &Target, path: &str, body: &Value, beta: Option<&str>) -> Resul
 /// Hands each server-sent event's data to `on_data` until it returns true or the
 /// stream ends.
 /// `live` tells whether anyone still wants the answer.
-async fn each_event(live: impl Fn() -> bool, mut resp: reqwest::Response, mut on_data: impl FnMut(&str) -> Result<bool, Fail>) -> Result<(), Fail> {
+async fn each_event(
+    live: impl Fn() -> bool,
+    mut resp: reqwest::Response,
+    mut on_data: impl FnMut(&str) -> Result<bool, Fail>,
+) -> Result<(), Fail> {
     let mut buf: Vec<u8> = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(net)? {
         if !live() {
@@ -1230,7 +1283,9 @@ fn tag_start(s: &str, tag: &str) -> usize {
 /// in code before it ("`<think>.*?</think>`"). Thinking itself may name a tag too, but
 /// in plain words, which still counts as thinking.
 fn talks_of_tags(before: &str) -> bool {
-    before.ends_with('`') || before.matches("```").count() % 2 == 1 || THOUGHT_TAGS.iter().any(|(open, _)| before.contains(&format!("`{open}")))
+    before.ends_with('`')
+        || before.matches("```").count() % 2 == 1
+        || THOUGHT_TAGS.iter().any(|(open, _)| before.contains(&format!("`{open}")))
 }
 
 /// Takes the thinking out of one round's text as it streams in. Thinking counts only at
@@ -1570,7 +1625,7 @@ fn fetch_input() -> Value {
 }
 
 /// The pet's own web tools offered this round: (name, description, arguments).
-fn exa_tools<'a>(t: &'a Target, kit: Kit) -> Vec<(&'static str, &'a str, Value)> {
+fn exa_tools(t: &Target, kit: Kit) -> Vec<(&'static str, &str, Value)> {
     let mut list = Vec::new();
     if kit.exa {
         list.push((SEARCH_TOOL, tool_part(&t.edits, "toolSearch"), search_input(kit.deep)));
@@ -1628,7 +1683,8 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
     }
     if search {
         match t.search {
-            Search::Tools(json) => list.extend(serde_json::from_str::<Vec<Value>>(json).unwrap_or_default().into_iter().filter(|x| kit.links || !reads_links(x))),
+            Search::Tools(json) => list
+                .extend(serde_json::from_str::<Vec<Value>>(json).unwrap_or_default().into_iter().filter(|x| kit.links || !reads_links(x))),
             Search::Body(json) => merge(&mut body, json),
             _ => {}
         }
@@ -1678,7 +1734,8 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
         // What a search left behind, whichever way the provider tells it: DeepSeek's
         // steps, the sources Zhipu adds, citations.
         if let Some(steps) = delta["server_tool_calls"].as_array().filter(|a| !a.is_empty()) {
-            let kinds: Vec<&str> = steps.iter().flat_map(|s| s["calls"].as_array().into_iter().flatten()).filter_map(|c| c["kind"].as_str()).collect();
+            let kinds: Vec<&str> =
+                steps.iter().flat_map(|s| s["calls"].as_array().into_iter().flatten()).filter_map(|c| c["kind"].as_str()).collect();
             out.searched(if !kinds.is_empty() && kinds.iter().all(|k| *k == "read_link") { "link" } else { "search" });
             server_calls = Value::Array(steps.clone());
         }
@@ -1777,7 +1834,9 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
         list.push(json!({ "name": name, "description": description, "input_schema": input_schema }));
     }
     if kit.shot {
-        list.push(json!({ "name": TOOL, "description": tool_part(&t.edits, "toolLook"), "input_schema": { "type": "object", "properties": {} } }));
+        list.push(
+            json!({ "name": TOOL, "description": tool_part(&t.edits, "toolLook"), "input_schema": { "type": "object", "properties": {} } }),
+        );
     }
     if kit.memo {
         list.push(json!({ "name": MEMO_TOOL, "description": tool_part(&t.edits, "toolMemo"), "input_schema": memo_input() }));
@@ -2353,17 +2412,23 @@ async fn exa_tool(key: &str, name: &str, args: Value, what: &str) -> Result<Stri
         Ok((_, Some(msg))) => msg,
         Ok((_, None)) => return Err(format!("{what}失败了：Exa 回的内容看不懂。照实告诉用户这次没查到。")),
         Err((429, _)) if key.is_empty() => {
-            return Err("Exa 的免费额度今天用完了（每个 IP 每天几十次）。告诉用户可以在设置的「AI 聊天」里填一个 Exa API key，或者明天再查。".into())
+            return Err(
+                "Exa 的免费额度今天用完了（每个 IP 每天几十次）。告诉用户可以在设置的「AI 聊天」里填一个 Exa API key，或者明天再查。"
+                    .into(),
+            )
         }
         Err((429, _)) => return Err("Exa 说查得太频繁，或者账户额度用完了。告诉用户稍后再试，或者看看 Exa 账户的额度。".into()),
-        Err((401 | 403, _)) if !key.is_empty() => return Err("Exa 不认这个 API key。告诉用户去设置的「AI 聊天」里检查 Exa API key。".into()),
+        Err((401 | 403, _)) if !key.is_empty() => {
+            return Err("Exa 不认这个 API key。告诉用户去设置的「AI 聊天」里检查 Exa API key。".into())
+        }
         Err((0, m)) => return Err(format!("{what}失败了：{m}。照实告诉用户这次没查到。")),
         Err((code, m)) => return Err(format!("{what}失败了（{code}）：{m}。照实告诉用户这次没查到。")),
     };
     if let Some(e) = msg.get("error") {
         return Err(format!("{what}失败了：{}。照实告诉用户这次没查到。", e["message"].as_str().unwrap_or("")));
     }
-    let text = msg["result"]["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+    let text =
+        msg["result"]["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n\n");
     if msg["result"]["isError"] == true {
         return Err(format!("{what}失败了：{}。照实告诉用户这次没查到。", clip(&text, 200)));
     }
@@ -2411,7 +2476,19 @@ enum Web {
 /// `memory`: what memory.rs gives it to remember, empty with memory off. `opener`: what
 /// the pet said to start the chat, if it did.
 #[allow(clippy::too_many_arguments)]
-fn system_prompt(edits: &BTreeMap<String, String>, nickname: &str, birthday: &str, now: &str, identity: &str, persona: &str, memory: &str, opener: &str, setting: bool, sight: Sight, web: Web) -> String {
+fn system_prompt(
+    edits: &BTreeMap<String, String>,
+    nickname: &str,
+    birthday: &str,
+    now: &str,
+    identity: &str,
+    persona: &str,
+    memory: &str,
+    opener: &str,
+    setting: bool,
+    sight: Sight,
+    web: Web,
+) -> String {
     let p = |key| part(edits, key);
     let identity = match identity.trim() {
         "" => IDENTITY,
@@ -2573,7 +2650,21 @@ async fn send(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool, ou
 /// `links`: the provider may open links this turn (see `Kit::links`).
 #[allow(clippy::too_many_arguments)]
 /// `memo`, `setting`: the model gets the memory tool, the settings tool.
-async fn converse(app: &AppHandle, id: u64, chat: u64, t: &Target, system: &str, history: &[Turn], eye: Option<&Eye>, looked: bool, exa: Option<&str>, search: bool, links: bool, memo: bool, setting: bool) -> Result<bool, Fail> {
+async fn converse(
+    app: &AppHandle,
+    id: u64,
+    chat: u64,
+    t: &Target,
+    system: &str,
+    history: &[Turn],
+    eye: Option<&Eye>,
+    looked: bool,
+    exa: Option<&str>,
+    search: bool,
+    links: bool,
+    memo: bool,
+    setting: bool,
+) -> Result<bool, Fail> {
     let mut msgs: Vec<Value> = history
         .iter()
         .filter(|h| !h.text.trim().is_empty())
@@ -2618,13 +2709,26 @@ async fn converse(app: &AppHandle, id: u64, chat: u64, t: &Target, system: &str,
         kit.fetch = kit.fetch || (kit.exa && seen_any(chat, looked || shots > 0));
         let round = match send(t, system, &msgs, kit, last, &mut out).await {
             // Turned down with the search on: that goes first, the screenshot tool after.
-            Err(f) if search && n == 0 && !knows(&SEARCHED, &t.key()) && (rejects_search(&f, &t.model) || (!kit.own() && search_is_tool && refuses_tools(&f, &t.model))) => {
+            Err(f)
+                if search
+                    && n == 0
+                    && !knows(&SEARCHED, &t.key())
+                    && (rejects_search(&f, &t.model) || (!kit.own() && search_is_tool && refuses_tools(&f, &t.model))) =>
+            {
                 return Err(Fail::NoSearch)
             }
             // Tools turned down, with both ours and the provider's search (a tool) in the
             // request: the search may be what it can't take, so once more without it
             // before blaming ours. Through, it was the search; turned down again, ours.
-            Err(f) if search && kit.search && n == 0 && kit.own() && search_is_tool && !knows(&SEARCHED, &t.key()) && refuses_tools(&f, &t.model) => {
+            Err(f)
+                if search
+                    && kit.search
+                    && n == 0
+                    && kit.own()
+                    && search_is_tool
+                    && !knows(&SEARCHED, &t.key())
+                    && refuses_tools(&f, &t.model) =>
+            {
                 let without = Kit { search: false, links: false, ..kit };
                 match send(t, system, &msgs, without, last, &mut out).await {
                     Ok(round) => {
@@ -2787,7 +2891,8 @@ async fn converse(app: &AppHandle, id: u64, chat: u64, t: &Target, system: &str,
                 (MEMO_TOOL, _, _) if !memo => Err("记忆没开".into()),
                 (MEMO_TOOL, _, _) if memos >= MAX_MEMOS => Err("这一轮已经记了好几条了，接着回复吧".into()),
                 (MEMO_TOOL, _, _) => {
-                    let r = crate::memory::memo(app, call.input["action"].as_str().unwrap_or(""), call.input["text"].as_str().unwrap_or(""));
+                    let r =
+                        crate::memory::memo(app, call.input["action"].as_str().unwrap_or(""), call.input["text"].as_str().unwrap_or(""));
                     if r.is_ok() {
                         memos += 1;
                         emit(app, id, "remember", "");
@@ -2821,7 +2926,20 @@ async fn converse(app: &AppHandle, id: u64, chat: u64, t: &Target, system: &str,
 /// `looked`: the chat has looked at the screen in an earlier turn. `birthday` ("MM-DD"
 /// or empty), `memory` and `opener`: see `system_prompt`.
 #[allow(clippy::too_many_arguments)]
-pub fn start(app: AppHandle, ai: AiConfig, nickname: String, birthday: String, now: String, id: u64, chat: u64, history: Vec<Turn>, eye: Option<Eye>, looked: bool, memory: String, opener: String) {
+pub fn start(
+    app: AppHandle,
+    ai: AiConfig,
+    nickname: String,
+    birthday: String,
+    now: String,
+    id: u64,
+    chat: u64,
+    history: Vec<Turn>,
+    eye: Option<Eye>,
+    looked: bool,
+    memory: String,
+    opener: String,
+) {
     CURRENT.store(id, Ordering::SeqCst);
     seen_open(chat);
     seen_add(chat, history.iter().filter(|h| h.role == "user").flat_map(|h| links_in(&h.text)).collect(), true);
@@ -2862,7 +2980,19 @@ pub fn start(app: AppHandle, ai: AiConfig, nickname: String, birthday: String, n
                     let tool_eye = if let Sight::Tool = sight { eye.as_ref() } else { None };
                     let exa = matches!(web, Web::Exa { .. }).then_some(exa_key.as_str());
                     let search = matches!(web, Web::On { .. });
-                    let system = system_prompt(&ai.prompts, &nickname, &birthday, &now, &ai.identity, &persona, &memory, &opener, setting, sight, web);
+                    let system = system_prompt(
+                        &ai.prompts,
+                        &nickname,
+                        &birthday,
+                        &now,
+                        &ai.identity,
+                        &persona,
+                        &memory,
+                        &opener,
+                        setting,
+                        sight,
+                        web,
+                    );
                     match converse(&app, id, chat, &t, &system, &history, tool_eye, looked, exa, search, links, memo, setting).await {
                         // Turned down for the search, or for offering the screenshot tool:
                         // once more without it. Each goes once, so this ends.
@@ -2889,7 +3019,10 @@ pub fn start(app: AppHandle, ai: AiConfig, nickname: String, birthday: String, n
         };
         match result {
             Ok(refused) => emit(&app, id, "done", if refused { "refused" } else { "" }),
-            Err(e) if !e.is_empty() => emit(&app, id, "error", &e),
+            Err(e) if !e.is_empty() => {
+                crate::log::error(format_args!("chat: {}", crate::log::outside(&e)));
+                emit(&app, id, "error", &e);
+            }
             Err(_) => {}
         }
     });
@@ -2981,6 +3114,8 @@ pub fn open_key_page(provider: &str) {
         Some(p) if !p.key_url.is_empty() => p.key_url,
         _ => return,
     };
+    #[cfg(not(windows))]
+    let _ = url;
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -3077,7 +3212,10 @@ mod tests {
         assert_eq!(links_in("看www.d.com"), ["https://www.d.com"]);
         assert_eq!(links_in("网址:www.e.com"), ["https://www.e.com"]);
         // What a link the user sent ends in may be part of it.
-        assert_eq!(links_in("看 https://en.wikipedia.org/wiki/Yahoo! 这个"), ["https://en.wikipedia.org/wiki/Yahoo", "https://en.wikipedia.org/wiki/Yahoo!"]);
+        assert_eq!(
+            links_in("看 https://en.wikipedia.org/wiki/Yahoo! 这个"),
+            ["https://en.wikipedia.org/wiki/Yahoo", "https://en.wikipedia.org/wiki/Yahoo!"]
+        );
         // A "www." inside a link isn't taken again.
         assert_eq!(links_in("https://www.a.com/p"), ["https://www.a.com/p"]);
         assert!(links_in("今天大阪天气怎么样").is_empty());
@@ -3095,7 +3233,10 @@ mod tests {
         assert_eq!(norm("https://zh.wikipedia.org/wiki/%e4%b8%9c%e4%ba%ac%e5%a1%94").unwrap(), tower);
         // In text, with or without the Chinese after it.
         assert_eq!(links_in("看看 https://zh.wikipedia.org/wiki/东京塔。"), [tower.as_str(), "https://zh.wikipedia.org/wiki/"]);
-        assert_eq!(links_in("看看https://a.com/x这个https://b.com/y"), ["https://a.com/x%E8%BF%99%E4%B8%AAhttps://b.com/y", "https://a.com/x", "https://b.com/y"]);
+        assert_eq!(
+            links_in("看看https://a.com/x这个https://b.com/y"),
+            ["https://a.com/x%E8%BF%99%E4%B8%AAhttps://b.com/y", "https://a.com/x", "https://b.com/y"]
+        );
     }
 
     #[test]
@@ -3254,8 +3395,65 @@ mod tests {
         assert!(levels_for(p("mistral"), "codestral-9").is_none());
     }
 
+    /// Bindings in a folder of the test run's own, so that keys can be tied. They are
+    /// kept in memory too, so the folder can go as each test ends (`drop_bindings`).
+    fn bindings_dir() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("clawd-pet-ai-{}", std::process::id()))
+    }
+
+    fn test_bindings() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| crate::secrets::load_bindings(&bindings_dir(), |_, _| false));
+    }
+
+    fn drop_bindings() {
+        let _ = std::fs::remove_dir_all(bindings_dir());
+    }
+
+    #[test]
+    fn a_key_goes_only_to_the_address_it_was_saved_for() {
+        test_bindings();
+        let mut ai = AiConfig { provider: "moonshot".into(), ..Default::default() };
+        ai.profiles.insert("moonshot".into(), AiProfile { api_key: "k".into(), ..Default::default() });
+        let err = |ai: &AiConfig| target(ai, "moonshot", false).err().unwrap_or_default();
+        // Not tied to anything: goes nowhere.
+        crate::secrets::unbind("moonshot");
+        assert!(err(&ai).contains("还没记下"), "{}", err(&ai));
+        // Tied to the built-in address, while that's the one in use.
+        assert_eq!(key_address(&ai, "moonshot").as_deref(), Some(""));
+        crate::secrets::bind("moonshot", "");
+        assert_eq!(err(&ai), "");
+        // An address typed in since: not without the key typed in again, and the
+        // message says where it would go.
+        ai.profiles.get_mut("moonshot").unwrap().base_url = "https://elsewhere.example/v1/".into();
+        assert!(err(&ai).contains("https://elsewhere.example/v1"), "{}", err(&ai));
+        crate::secrets::bind("moonshot", &key_address(&ai, "moonshot").unwrap());
+        assert_eq!(err(&ai), "");
+        crate::secrets::unbind("moonshot");
+        // No such provider: nothing to tie a key to.
+        assert_eq!(key_address(&AiConfig::default(), "nobody"), None);
+        drop_bindings();
+    }
+
+    #[test]
+    fn an_old_binding_to_the_built_in_address_reads_as_the_built_in_one() {
+        let mut ai = AiConfig::default();
+        let builtin = provider_of(&ai, "moonshot").unwrap().base_url;
+        assert!(!builtin.is_empty());
+        assert!(builtin_bound(&ai, "moonshot", builtin));
+        assert!(builtin_bound(&ai, "moonshot", &format!("{}/", builtin.to_uppercase())));
+        assert!(!builtin_bound(&ai, "moonshot", "https://elsewhere.example/v1"));
+        // Typed in by the user, the same address stays what it was.
+        ai.profiles.insert("moonshot".into(), AiProfile { base_url: builtin.into(), ..Default::default() });
+        assert!(!builtin_bound(&ai, "moonshot", builtin));
+        // No such provider.
+        assert!(!builtin_bound(&ai, "nobody", builtin));
+    }
+
     #[test]
     fn a_guessed_level_goes_only_to_the_model_it_was_picked_for() {
+        test_bindings();
+        crate::secrets::bind("mistral", "");
         let mut ai = AiConfig { provider: "mistral".into(), ..Default::default() };
         let mine = AiProfile { api_key: "k".into(), model: "codestral-9".into(), reasoning: "high".into(), ..Default::default() };
         ai.profiles.insert("mistral".into(), mine);
@@ -3267,6 +3465,7 @@ mod tests {
         // Models the provider describes go by their own levels.
         ai.profiles.get_mut("mistral").unwrap().model = "mistral-small-2".into();
         assert_eq!(level(&ai), "high");
+        drop_bindings();
     }
 
     /// What a round shows when its text comes in these pieces, as the front end ends up
@@ -3299,7 +3498,10 @@ mod tests {
         // A closing tag after an opening one the reply wrote is what it says, too.
         assert_eq!(shown(&["用正则 `<think>.*?</think>` 把它删掉就行"]), "用正则 `<think>.*?</think>` 把它删掉就行");
         assert_eq!(shown(&["用 `<th", "ink>` 和 `</think>` 包起来"]), "用 `<think>` 和 `</think>` 包起来");
-        assert_eq!(shown(&["用 `<think>` 和", "很多很多很多很多字", " `</think>` 包起来"]), "用 `<think>` 和很多很多很多很多字 `</think>` 包起来");
+        assert_eq!(
+            shown(&["用 `<think>` 和", "很多很多很多很多字", " `</think>` 包起来"]),
+            "用 `<think>` 和很多很多很多很多字 `</think>` 包起来"
+        );
         // Or one in code by itself, or in a code block.
         assert_eq!(shown(&["多出来的 `</think>` 是模板的问题，删掉就行"]), "多出来的 `</think>` 是模板的问题，删掉就行");
         assert_eq!(shown(&["像这样：\n```\n", "<think>想</think>\n```"]), "像这样：\n```\n<think>想</think>\n```");

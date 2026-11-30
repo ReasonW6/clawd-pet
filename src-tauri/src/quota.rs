@@ -1,5 +1,5 @@
 //! How much of the user's Claude plan is used up: the 5-hour window and the weekly one.
-//! Two sources, either may be missing; the page puts them together (pet.js `quotaWindow`).
+//! Two sources, either may be missing; the page puts them together (`quotaWindow` in ui/quota.js).
 //!
 //! - The desktop app samples the usage every 5 to 15 minutes while it runs, into
 //!   `plan-usage-history.json` in its data folder: percentages only, no reset times. That
@@ -12,6 +12,8 @@
 //!   UI, so they never run a status line.
 
 use crate::hooks;
+use crate::lock::Locked;
+use crate::log::OrLog;
 use crate::server::PORT;
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -143,9 +145,9 @@ fn is_new_folder(p: &Path) -> bool {
 /// Watches what `watch_list` says, and no longer what it doesn't.
 fn rewatch() {
     let Some(st) = STATE.get() else { return };
-    let mut watcher = st.watcher.lock().unwrap();
+    let mut watcher = st.watcher.locked();
     let Some(w) = watcher.as_mut() else { return };
-    let mut watched = st.watched.lock().unwrap();
+    let mut watched = st.watched.locked();
     let want = watch_list();
     for gone in watched.difference(&want) {
         let _ = w.unwatch(gone);
@@ -160,35 +162,33 @@ fn rewatch() {
 }
 
 pub fn get() -> Quota {
-    STATE.get().map(|s| s.quota.lock().unwrap().clone()).unwrap_or_default()
+    STATE.get().map(|s| s.quota.locked().clone()).unwrap_or_default()
 }
 
 fn on_desktop() {
     let Some(st) = STATE.get() else { return };
     let desktop = read_desktop();
-    let mut q = st.quota.lock().unwrap();
+    let mut q = st.quota.locked();
     if desktop.is_none() || q.desktop == desktop {
         return;
     }
     q.desktop = desktop;
-    let _ = st.app.emit_to("main", "quota", &*q);
+    st.app.emit_to("main", "quota", &*q).or_log("emit quota");
 }
 
 /// The status line's input, passed on by the relay. Only `rate_limits` is looked at.
 pub fn reported(input: &Value) {
     let Some(st) = STATE.get() else { return };
     let Some(cli) = from_status(input, now_ms()) else { return };
-    let mut q = st.quota.lock().unwrap();
+    let mut q = st.quota.locked();
     // The same numbers again (the status line runs after every message) are written only
     // now and then, for when they were last confirmed to outlive a restart.
     let same = q.cli.as_ref().is_some_and(|old| old.five == cli.five && old.week == cli.week);
-    if !same || cli.t - q.saved_t >= RESAVE_MS {
-        if save(&st.dir.join(CLI_FILE), &cli) {
-            q.saved_t = cli.t;
-        }
+    if (!same || cli.t - q.saved_t >= RESAVE_MS) && save(&st.dir.join(CLI_FILE), &cli) {
+        q.saved_t = cli.t;
     }
     q.cli = Some(cli);
-    let _ = st.app.emit_to("main", "quota", &*q);
+    st.app.emit_to("main", "quota", &*q).or_log("emit quota");
 }
 
 fn now_ms() -> i64 {
@@ -197,9 +197,8 @@ fn now_ms() -> i64 {
 
 /// Writes `cli` to `path` whole or not at all; gives back whether it went through.
 fn save(path: &Path, cli: &Cli) -> bool {
-    let tmp = path.with_extension("json.tmp");
     let Ok(s) = serde_json::to_string(cli) else { return false };
-    std::fs::write(&tmp, s).is_ok() && std::fs::rename(&tmp, path).is_ok()
+    crate::memory::write(path, &s).is_ok()
 }
 
 /// `rate_limits` from Claude Code's status line input. None when it has none (before the
@@ -258,10 +257,7 @@ fn relay_path() -> Option<PathBuf> {
 }
 
 fn is_ours(status_line: &Value) -> bool {
-    status_line
-        .get("command")
-        .and_then(Value::as_str)
-        .is_some_and(|c| c.contains(&format!(".clawd-pet/{RELAY}")))
+    status_line.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(&format!(".clawd-pet/{RELAY}")))
 }
 
 pub fn is_installed() -> bool {
@@ -283,7 +279,11 @@ fn git_bash() -> Option<PathBuf> {
         .filter_map(std::env::var_os)
         .map(|d| {
             let d = PathBuf::from(d);
-            if d.ends_with("Local") { d.join("Programs").join("Git") } else { d.join("Git") }
+            if d.ends_with("Local") {
+                d.join("Programs").join("Git")
+            } else {
+                d.join("Git")
+            }
         })
         .map(|g| g.join("bin").join("bash.exe"));
     from_path.into_iter().chain(program_files).find(|p| p.is_file())
@@ -300,7 +300,7 @@ fn sh_quote(s: &str) -> String {
 /// 2 s to be refused; the status line doesn't wait for it. Builtins otherwise: bash's
 /// own `/dev/tcp` rather than curl, and a here-string rather than a pipe, as every
 /// process started costs time in Git Bash.
-fn relay_script(original: &str) -> String {
+fn relay_script(original: &str, token: &str) -> String {
     format!(
         r#"#!/usr/bin/env bash
 # Written by Clawd Pet for its Claude quota display. It passes Claude Code's status line
@@ -310,12 +310,13 @@ IFS= read -r -d '' input
 (
   LC_ALL=C
   exec 3<>/dev/tcp/127.0.0.1/{PORT} || exit
-  printf 'POST /clawd-pet/status HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' "${{#input}}" "$input" >&3
+  printf 'POST /clawd-pet/status HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\n{header}: {token}\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' "${{#input}}" "$input" >&3
 ) >/dev/null 2>&1 &
 cmd={}
 [ -n "$cmd" ] && eval "$cmd" <<<"$input"
 "#,
-        sh_quote(original)
+        sh_quote(original),
+        header = crate::token::HEADER,
     )
 }
 
@@ -344,7 +345,7 @@ pub fn install() -> Result<(), String> {
     if let Some(dir) = relay.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&relay, relay_script(command)).map_err(|e| format!("写入中继脚本失败：{e}"))?;
+    crate::memory::write(&relay, &relay_script(command, crate::token::get())).map_err(|e| format!("写入中继脚本失败：{e}"))?;
     std::fs::write(&saved, serde_json::to_string_pretty(&original).unwrap_or_default())
         .map_err(|e| format!("保存原来的状态栏失败：{e}"))?;
     // Its padding, refresh interval and so on stay.
@@ -356,6 +357,24 @@ pub fn install() -> Result<(), String> {
     ours["command"] = json!(relay_command(&relay));
     root.insert("statusLine".into(), ours);
     hooks::write_settings(&v)
+}
+
+/// At start: a relay written by an older pet, or with a token made again since, is
+/// written anew with the current token. Only our own script in `~/.clawd-pet`, and only
+/// while it is there (the setting on); settings.json stays as it is.
+pub fn refresh_relay() {
+    let Some(relay) = relay_path() else { return };
+    let Ok(script) = std::fs::read_to_string(&relay) else { return };
+    let token = crate::token::get();
+    if token.is_empty() || script.contains(token) {
+        return;
+    }
+    let saved = relay.with_file_name(ORIGINAL);
+    let original = std::fs::read(&saved).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+    let command = original.get("command").and_then(Value::as_str).unwrap_or_default();
+    // Whole or not at all: Claude Code may be running the script just then.
+    // A failure is logged there.
+    let _ = crate::memory::write(&relay, &relay_script(command, token));
 }
 
 pub fn uninstall() -> Result<(), String> {
@@ -422,5 +441,13 @@ mod tests {
         assert_eq!(relay_command(Path::new(r"C:\Users\A B\.clawd-pet\statusline.sh")), "bash 'C:/Users/A B/.clawd-pet/statusline.sh'");
         assert!(is_ours(&json!({ "command": relay_command(Path::new(r"C:\u\.clawd-pet\statusline.sh")) })));
         assert!(!is_ours(&json!({ "command": "bash ~/.claude/statusline.sh" })));
+    }
+
+    #[test]
+    fn the_relay_shows_the_token_and_the_host_the_server_wants() {
+        let script = relay_script("echo hi", "abc123");
+        assert!(script.contains(&format!(r"Host: 127.0.0.1:{PORT}\r\n")));
+        assert!(script.contains(r"X-Clawd-Token: abc123\r\n"));
+        assert!(script.contains("cmd='echo hi'"));
     }
 }
