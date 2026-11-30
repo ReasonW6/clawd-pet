@@ -6,6 +6,8 @@
 //! `status` tells the settings page which keys there are, by their last characters.
 
 use crate::config::{AiConfig, Config};
+use crate::lock::Locked;
+use crate::log::OrLog;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::sync::Mutex;
@@ -35,7 +37,7 @@ fn plain_mut<'a>(ai: &'a mut AiConfig, which: &str) -> Option<&'a mut String> {
 /// empty for none.
 pub fn key(plain: &str, which: &str) -> String {
     match plain.trim() {
-        "" => cred::read(&target(which)).ok().flatten().unwrap_or_default().trim().to_owned(),
+        "" => cred::read(&target(which)).or_log(&format!("read the key for {which}")).flatten().unwrap_or_default().trim().to_owned(),
         plain => plain.to_owned(),
     }
 }
@@ -66,10 +68,13 @@ pub fn migrate(ai: &mut AiConfig) -> bool {
                 plain.clear();
                 changed = true;
             }
-            Err(e) => trouble = Some(e),
+            Err(e) => {
+                crate::log::error(format_args!("move the key for {which} into the Credential Manager: {e}"));
+                trouble = Some(e);
+            }
         }
     }
-    *TROUBLE.lock().unwrap() = trouble;
+    *TROUBLE.locked() = trouble;
     changed
 }
 
@@ -81,12 +86,16 @@ pub fn set(ai: &mut AiConfig, which: &str, key: &str) -> (bool, Result<(), Strin
     let key = key.trim();
     if !key.is_empty() {
         if let Err(e) = store(which, key) {
+            crate::log::error(format_args!("store the key for {which}: {e}"));
             return (false, Err(format!("没能存进 Windows 凭据管理器：{e}")));
         }
     }
     let changed = plain_mut(ai, which).is_some_and(|p| !std::mem::take(p).is_empty());
     let done = if key.is_empty() {
-        cred::delete(&target(which)).map_err(|e| format!("没能从 Windows 凭据管理器里删掉：{e}"))
+        cred::delete(&target(which)).map_err(|e| {
+            crate::log::error(format_args!("delete the key for {which}: {e}"));
+            format!("没能从 Windows 凭据管理器里删掉：{e}")
+        })
     } else {
         Ok(())
     };
@@ -110,7 +119,7 @@ pub fn strip_file(path: &Path) {
     }
     if let Ok(text) = serde_json::to_string_pretty(&cfg) {
         if let Err(e) = crate::memory::write(path, &text) {
-            eprintln!("couldn't take the keys out of {}: {e}", path.display());
+            crate::log::error(format_args!("couldn't take the keys out of {}: {e}", path.display()));
         }
     }
 }
@@ -182,7 +191,7 @@ fn tail(key: &str) -> String {
 /// turned it down, and `trouble` says why.
 pub fn status(ai: &AiConfig) -> Value {
     let mut keys = Map::new();
-    let mut trouble = TROUBLE.lock().unwrap().clone();
+    let mut trouble = TROUBLE.locked().clone();
     match cred::list(PREFIX) {
         Ok(list) => {
             for (which, key) in list {

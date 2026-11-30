@@ -11,6 +11,8 @@ mod gaze;
 mod git;
 mod hooks;
 mod hotkeys;
+mod lock;
+mod log;
 mod memory;
 mod quota;
 mod recap;
@@ -20,6 +22,8 @@ mod server;
 mod sysmon;
 mod transcript;
 
+use crate::lock::Locked;
+use crate::log::OrLog;
 use config::Config;
 use notify::RecommendedWatcher;
 use server::Shared;
@@ -62,12 +66,12 @@ struct AppState {
 
 impl AppState {
     fn save(&self) {
-        self.config.lock().unwrap().save(&self.config_path);
+        self.config.locked().save(&self.config_path);
     }
 
     fn rewatch(&self) {
-        let cfg = self.config.lock().unwrap().clone();
-        *self.watcher.lock().unwrap() = sysmon::watch(&self.events, &cfg, self.downloads.clone(), &self.git_trace);
+        let cfg = self.config.locked().clone();
+        *self.watcher.locked() = sysmon::watch(&self.events, &cfg, self.downloads.clone(), &self.git_trace);
     }
 }
 
@@ -85,7 +89,7 @@ fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
 
 #[tauri::command]
 fn get_config(state: State<AppState>) -> Config {
-    secrets::hide(state.config.lock().unwrap().clone())
+    secrets::hide(state.config.locked().clone())
 }
 
 #[tauri::command]
@@ -98,7 +102,7 @@ fn set_config(config: Config, app: AppHandle, state: State<AppState>) {
 fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings: bool) {
     config.size = config.size.clamp(SIZE_RANGE.0, SIZE_RANGE.1);
     let old = {
-        let mut current = state.config.lock().unwrap();
+        let mut current = state.config.locked();
         // The window position is owned by the pet window, not the settings form.
         config.x = current.x;
         config.y = current.y;
@@ -124,7 +128,7 @@ fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings:
     }
     state.save();
     let config = secrets::hide(config);
-    let _ = if settings { app.emit("config", config) } else { app.emit_to("main", "config", config) };
+    if settings { app.emit("config", config) } else { app.emit_to("main", "config", config) }.or_log("emit config");
     if let Some(w) = main_window(app) {
         step_aside(app, state, &w);
     }
@@ -135,7 +139,7 @@ fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings:
 /// Gives back what changed, for the model, or `None` if it was so already.
 pub fn change_setting(app: &AppHandle, key: &str, value: &serde_json::Value) -> Result<Option<String>, String> {
     let state = app.state::<AppState>();
-    let old = state.config.lock().unwrap().clone();
+    let old = state.config.locked().clone();
     let mut config = old.clone();
     let text = match value {
         serde_json::Value::String(s) => s.trim().to_owned(),
@@ -244,7 +248,7 @@ fn toggle_quiet(app: &AppHandle) {
     let now = epoch_ms();
     let until = if QUIET_UNTIL.load(Ordering::SeqCst) > now { 0 } else { now + QUIET_MS };
     QUIET_UNTIL.store(until, Ordering::SeqCst);
-    let _ = app.emit_to("main", "quiet", until);
+    app.emit_to("main", "quiet", until).or_log("emit quiet");
     refresh_tray(app);
     if until > 0 {
         let app = app.clone();
@@ -260,7 +264,7 @@ fn toggle_quiet(app: &AppHandle) {
 /// `body`: where the pet itself is, which is kept on the screen (edges.rs).
 #[tauri::command]
 fn set_hit_rects(rects: Vec<[f64; 4]>, body: [f64; 4], window: WebviewWindow, state: State<AppState>) {
-    *state.hit_rects.lock().unwrap() = rects;
+    *state.hit_rects.locked() = rects;
     edges::set_body(&window, body);
 }
 
@@ -275,7 +279,7 @@ fn drag_started(app: AppHandle, state: State<AppState>) {
     state.dragging.store(true, Ordering::SeqCst);
     // Dragged out of peeking at a side of the screen.
     edges::drag_started();
-    if state.config.lock().unwrap().peek.take().is_some() {
+    if state.config.locked().peek.take().is_some() {
         state.dirty.store(true, Ordering::SeqCst);
         refresh_tray(&app);
     }
@@ -289,7 +293,7 @@ fn set_peek(side: Option<edges::Side>, cut: f64, window: WebviewWindow, app: App
     let ok = edges::peek(&window, side, cut);
     let now = edges::peeking();
     let changed = {
-        let mut cfg = state.config.lock().unwrap();
+        let mut cfg = state.config.locked();
         std::mem::replace(&mut cfg.peek, now) != now
     };
     if changed {
@@ -336,11 +340,7 @@ fn hooks_installed() -> bool {
 
 #[tauri::command]
 fn hooks_set(install: bool) -> Result<bool, String> {
-    if install {
-        hooks::install()?;
-    } else {
-        hooks::uninstall()?;
-    }
+    if install { hooks::install() } else { hooks::uninstall() }.inspect_err(|e| log::error(format_args!("change the hooks: {e}")))?;
     Ok(hooks::is_installed())
 }
 
@@ -365,11 +365,8 @@ fn statusline_get() -> bool {
 
 #[tauri::command(async)]
 fn statusline_set(install: bool) -> Result<bool, String> {
-    if install {
-        quota::install()?;
-    } else {
-        quota::uninstall()?;
-    }
+    if install { quota::install() } else { quota::uninstall() }
+        .inspect_err(|e| log::error(format_args!("change the status line relay: {e}")))?;
     Ok(quota::is_installed())
 }
 
@@ -381,7 +378,7 @@ fn autostart_get() -> (bool, bool) {
 
 #[tauri::command]
 fn autostart_set(enable: bool) -> Result<bool, String> {
-    autostart::set(enable)?;
+    autostart::set(enable).inspect_err(|e| log::error(format_args!("change autostart: {e}")))?;
     Ok(autostart::enabled())
 }
 
@@ -409,11 +406,8 @@ fn git_watch_get(state: State<AppState>) -> bool {
 
 #[tauri::command(async)]
 fn git_watch_set(on: bool, state: State<AppState>) -> Result<bool, String> {
-    if on {
-        git::install(&state.git_trace, &state.old_git_trace)?;
-    } else {
-        git::uninstall(&state.git_trace)?;
-    }
+    if on { git::install(&state.git_trace, &state.old_git_trace) } else { git::uninstall(&state.git_trace) }
+        .inspect_err(|e| log::error(format_args!("change the git settings: {e}")))?;
     Ok(git::is_installed(&state.git_trace))
 }
 
@@ -458,7 +452,7 @@ fn ai_chat(
     app: AppHandle,
     state: State<AppState>,
 ) {
-    let cfg = state.config.lock().unwrap().clone();
+    let cfg = state.config.locked().clone();
     // Where the pet is, if the model may look at the screen it is on.
     let eye = main_window(&app).filter(|_| cfg.ai.screen).and_then(|w| {
         let (p, s) = (w.outer_position().ok()?, w.outer_size().ok()?);
@@ -550,14 +544,14 @@ fn ai_cancel() {
 /// address saved with it, not to one a page passes in.
 #[tauri::command]
 async fn ai_models(provider: String, state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    let ai = state.config.lock().unwrap().ai.clone();
+    let ai = state.config.locked().ai.clone();
     ai::models(ai, provider).await
 }
 
 /// The settings page's "试一下": a hello with the saved provider, key and model.
 #[tauri::command]
 async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
-    let ai = state.config.lock().unwrap().ai.clone();
+    let ai = state.config.locked().ai.clone();
     ai::test(&ai).await
 }
 
@@ -569,14 +563,14 @@ fn ai_key_page(provider: String) {
 /// Which API keys there are, for the settings page (`secrets::status`).
 #[tauri::command]
 fn ai_keys(state: State<AppState>) -> serde_json::Value {
-    secrets::status(&state.config.lock().unwrap().ai)
+    secrets::status(&state.config.locked().ai)
 }
 
 /// Saves the API key for `which` (a provider id, or "exa") in the Credential Manager;
 /// an empty one removes it. Gives back the keys there are then.
 #[tauri::command]
 fn ai_key_set(which: String, key: String, state: State<AppState>) -> Result<serde_json::Value, String> {
-    let mut cfg = state.config.lock().unwrap();
+    let mut cfg = state.config.locked();
     let (changed, done) = secrets::set(&mut cfg.ai, &which, &key);
     if changed {
         cfg.save(&state.config_path);
@@ -587,7 +581,7 @@ fn ai_key_set(which: String, key: String, state: State<AppState>) -> Result<serd
 /// Moves the API key of provider `from` to provider `to` (`secrets::rename`).
 #[tauri::command]
 fn ai_key_move(from: String, to: String, state: State<AppState>) -> Result<(), String> {
-    let mut cfg = state.config.lock().unwrap();
+    let mut cfg = state.config.locked();
     if secrets::rename(&mut cfg.ai, &from, &to)? {
         cfg.save(&state.config_path);
     }
@@ -658,7 +652,7 @@ fn chat_focus(window: WebviewWindow) {
 /// can be in it; the tray's is kept until the next change and goes without them.
 fn build_menu(app: &AppHandle, fresh: bool) -> tauri::Result<Menu<Wry>> {
     let visible = main_window(app).and_then(|w| w.is_visible().ok()).unwrap_or(true);
-    let chat = app.state::<AppState>().config.lock().unwrap().ai.enabled;
+    let chat = app.state::<AppState>().config.locked().ai.enabled;
     let left = QUIET_UNTIL.load(Ordering::SeqCst).saturating_sub(epoch_ms());
     let quiet = match left {
         0 => "安静一小时".to_owned(),
@@ -717,7 +711,7 @@ fn toggle_visible(app: &AppHandle) {
 
 /// The page stops drawing while the pet is hidden; the webview wouldn't by itself.
 fn tell_shown(app: &AppHandle, shown: bool) {
-    let _ = app.emit("shown", shown);
+    app.emit("shown", shown).or_log("emit shown");
 }
 
 fn show_settings(app: &AppHandle) {
@@ -761,7 +755,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             refresh_tray(app);
         }
         "random" => {
-            let _ = app.emit("play-random", ());
+            app.emit("play-random", ()).or_log("emit play-random");
         }
         "chat" => {
             // Opened in the hidden window, the chat would show nothing till the pet came
@@ -770,7 +764,7 @@ fn on_menu(app: &AppHandle, id: &str) {
                 toggle_visible(app);
                 refresh_tray(app);
             }
-            let _ = app.emit_to("main", "open-chat", ());
+            app.emit_to("main", "open-chat", ()).or_log("emit open-chat");
         }
         "quiet" => toggle_quiet(app),
         // This week's.
@@ -779,12 +773,12 @@ fn on_menu(app: &AppHandle, id: &str) {
         "peek" => {
             if let Some(w) = main_window(app) {
                 if edges::peeking().is_some() {
-                    let _ = w.emit_to("main", "peek", None::<edges::Side>);
+                    w.emit_to("main", "peek", None::<edges::Side>).or_log("emit peek");
                 } else if let Some(side) = edges::side_for(&w) {
-                    let _ = w.emit_to("main", "peek", Some(side));
+                    w.emit_to("main", "peek", Some(side)).or_log("emit peek");
                 } else {
                     // No side to hide behind here (other monitors or the taskbar on both).
-                    let _ = w.emit_to("main", "peek-none", ());
+                    w.emit_to("main", "peek-none", ()).or_log("emit peek-none");
                 }
             }
         }
@@ -806,11 +800,11 @@ fn on_tray_event(app: &AppHandle, event: TrayIconEvent) {
     match event {
         TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
             SEQ.fetch_add(1, Ordering::SeqCst);
-            *LAST_DOUBLE.lock().unwrap() = Some(Instant::now());
+            *LAST_DOUBLE.locked() = Some(Instant::now());
             show_settings(app);
         }
         TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
-            if LAST_DOUBLE.lock().unwrap().is_some_and(|t| t.elapsed() < interval) {
+            if LAST_DOUBLE.locked().is_some_and(|t| t.elapsed() < interval) {
                 return;
             }
             let seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
@@ -878,7 +872,7 @@ fn default_folders(app: &AppHandle) -> Vec<String> {
 /// back afterwards. A pet the user hid themselves stays hidden.
 fn step_aside(app: &AppHandle, st: &AppState, w: &WebviewWindow) {
     let (enabled, exclude) = {
-        let cfg = st.config.lock().unwrap();
+        let cfg = st.config.locked();
         (cfg.hide_in_fullscreen, cfg.fullscreen_exclude.clone())
     };
     let covered = enabled
@@ -956,7 +950,7 @@ fn spawn_background_loop(app: AppHandle) {
             let dragging = st.dragging.load(Ordering::SeqCst);
             if dragging && !sysmon::left_button_down() {
                 st.dragging.store(false, Ordering::SeqCst);
-                let _ = app.emit("drag-end", ());
+                app.emit("drag-end", ()).or_log("emit drag-end");
                 // It may have been dropped on a monitor that something full-screen has.
                 step_aside(&app, &st, &w);
             }
@@ -969,10 +963,10 @@ fn spawn_background_loop(app: AppHandle) {
                 let g = gaze::look(x, y, body, gazed.is_some_and(|g| g.near));
                 if gazed != Some(g) {
                     gazed = Some(g);
-                    let _ = w.emit_to("main", "gaze", g);
+                    w.emit_to("main", "gaze", g).or_log("emit gaze");
                 }
             }
-            let inside = st.hit_rects.lock().unwrap().iter().any(|r| x >= r[0] && y >= r[1] && x <= r[0] + r[2] && y <= r[1] + r[3]);
+            let inside = st.hit_rects.locked().iter().any(|r| x >= r[0] && y >= r[1] && x <= r[0] + r[2] && y <= r[1] + r[3]);
             if through != Some(!inside) {
                 let _ = w.set_ignore_cursor_events(!inside);
                 through = Some(!inside);
@@ -1055,10 +1049,11 @@ fn main() {
             // would report to a folder the pet never sees. The user profile itself is shared.
             let data_dir = app.path().home_dir()?.join(".clawd-pet");
             let old_dir = app.path().app_config_dir()?;
+            std::fs::create_dir_all(&data_dir).or_log("create the data folder");
+            log::init(&data_dir);
             let config_path = data_dir.join("config.json");
             if !config_path.exists() && old_dir.join("config.json").exists() {
-                let _ = std::fs::create_dir_all(&data_dir);
-                let _ = std::fs::copy(old_dir.join("config.json"), &config_path);
+                std::fs::copy(old_dir.join("config.json"), &config_path).or_log("copy config.json from the old location");
             }
             let mut cfg = Config::load(&config_path);
             // Keys still in config.json go to the Credential Manager, and out of the file
@@ -1086,7 +1081,7 @@ fn main() {
             let events = sysmon::Events::new(handle.clone());
             let git_trace = data_dir.join("git-trace");
             let old_git_trace = old_dir.join("git-trace");
-            let _ = std::fs::create_dir_all(&git_trace);
+            std::fs::create_dir_all(&git_trace).or_log("create the git-trace folder");
             git::clear(&git_trace);
             app.manage(AppState {
                 config: config.clone(),
@@ -1146,7 +1141,7 @@ fn main() {
             }
             if let tauri::WindowEvent::Moved(p) = event {
                 let st = window.state::<AppState>();
-                let mut cfg = st.config.lock().unwrap();
+                let mut cfg = st.config.locked();
                 cfg.x = Some(p.x);
                 cfg.y = Some(p.y);
                 st.dirty.store(true, Ordering::SeqCst);

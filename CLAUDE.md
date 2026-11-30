@@ -189,6 +189,13 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
 `~/.claude/settings.json` 的 hook、`statusLine` 和全局 git 配置，都只在用户在设置里点开关时才改，不要在代码里或测试时自动写入。
 
+### 错误日志和锁（`log.rs`、`lock.rs`）
+
+- `~/.clawd-pet/clawd-pet.log` 只记错误和 panic，一条一行，时间是 UTC（没有 chrono，`stamp` 自己算日期）。满 512 KB 改名成 `clawd-pet.log.old`（换掉前一个），两个加起来不超过 1 MiB。同一句话 60 秒内再来只计数，下一条不同的写进去之前补一行「又来了几次」，免得每 2 秒重试一次的东西把别的挤掉。
+- `log::init` 在单实例检查之后、建好数据目录就调，同时装 panic hook（接在默认 hook 前面，`try_lock`：panic 可能就出在 `log::error` 里面）。在那之前的错误只进 stderr。
+- 失败了就算了的调用（发给窗口的事件、监听文件夹、开关 hook / 状态栏 / git / 自启动、凭据管理器、聊天和记忆整理出错）不再 `let _ =`，改用 `.or_log("做什么")`（`log::OrLog`）或 `log::error`。`memory::write` 自己记失败，走它的（记忆、图鉴、回顾、配置）调用方只管要不要重试。只记哪一步、什么错误，不记 prompt、回复、笔记内容和密钥。
+- std 的 `Mutex` 一律用 `.locked()`（`lock::Locked`），不用 `lock().unwrap()`：一个线程拿着锁 panic 了，锁就中毒，`unwrap` 会让之后每个碰它的线程跟着 panic，一个后台线程的 bug 就能拖垮整只桌宠。`#[cfg(windows)] mod imp` 这类子模块要自己 `use crate::lock::Locked;`。
+
 ### 配置（`config.rs`）
 
 - 结构体带 `#[serde(default, rename_all = "camelCase")]`：新增字段会自动取默认值，改名时用 `#[serde(alias = ...)]` 兼容旧配置。

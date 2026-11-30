@@ -7,6 +7,8 @@
 //! keystrokes are never read.
 
 use crate::config::Config;
+use crate::lock::Locked;
+use crate::log::OrLog;
 use notify::event::{ModifyKind, RenameMode};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{json, Value};
@@ -37,13 +39,13 @@ impl Events {
     }
 
     fn emit_now(&self, kind: &'static str, detail: Value) {
-        let _ = self.app.emit("user-event", json!({ "kind": kind, "detail": detail }));
+        self.app.emit("user-event", json!({ "kind": kind, "detail": detail })).or_log("emit user-event");
     }
 
     /// Emit unless the same kind fired within the cooldown.
     fn emit(&self, kind: &'static str, detail: Value) {
         {
-            let mut last = self.last.lock().unwrap();
+            let mut last = self.last.locked();
             let now = Instant::now();
             if last.get(kind).is_some_and(|t| now.duration_since(*t) < COOLDOWN) {
                 return;
@@ -79,13 +81,14 @@ pub fn watch(events: &Events, cfg: &Config, downloads: Option<PathBuf>, git_trac
 
     if cfg.sys.files {
         for folder in cfg.sys.folders.iter().flatten() {
-            let _ = watcher.watch(Path::new(folder), RecursiveMode::NonRecursive);
+            // A folder that's gone (an unplugged drive) is the usual reason.
+            watcher.watch(Path::new(folder), RecursiveMode::NonRecursive).or_log(&format!("watch {folder}"));
         }
     }
     for bin in &watched_bins {
-        let _ = watcher.watch(bin, RecursiveMode::NonRecursive);
+        watcher.watch(bin, RecursiveMode::NonRecursive).or_log(&format!("watch {}", bin.display()));
     }
-    let _ = watcher.watch(git_trace, RecursiveMode::NonRecursive);
+    watcher.watch(git_trace, RecursiveMode::NonRecursive).or_log("watch the git-trace folder");
     Some(watcher)
 }
 
@@ -210,7 +213,7 @@ pub fn watch_foreground(events: Events, config: Arc<Mutex<Config>>, on_change: i
                 if pid != CLAUDE_APP.load(Ordering::SeqCst) && win::is_claude_app(&path) && follow_claude_app(&events, pid) {
                     events.emit_now("claude-open", Value::Null);
                 }
-                if config.lock().unwrap().sys.apps {
+                if config.locked().sys.apps {
                     let exe = win::exe_name(&path);
                     if exe != front {
                         front = exe.clone();
@@ -294,7 +297,7 @@ pub fn spawn_poller(events: Events, config: Arc<Mutex<Config>>) {
             std::thread::sleep(Duration::from_secs(1));
             tick += 1;
             let (alone_minutes, on_clipboard, on_network, on_power) = {
-                let cfg = config.lock().unwrap();
+                let cfg = config.locked();
                 (cfg.alone_minutes, cfg.sys.clipboard, cfg.sys.network, cfg.sys.power)
             };
 

@@ -3,6 +3,8 @@
 //! `~/.clawd-pet/collection.json`, written by the background loop's flush, not per play:
 //! right away when something is collected, play counts alone at most once a minute.
 
+use crate::lock::Locked;
+use crate::log::OrLog;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -91,7 +93,7 @@ fn now_ms() -> u64 {
 }
 
 fn with<R>(f: impl FnOnce(&mut Store) -> R) -> Option<R> {
-    STORE.lock().unwrap().as_mut().map(f)
+    STORE.locked().as_mut().map(f)
 }
 
 /// Reads the collection, at startup. Starts afresh only when there is none: one that can't
@@ -103,13 +105,13 @@ pub fn load(path: PathBuf) {
         Ok(bytes) => match serde_json::from_slice::<Record>(&bytes) {
             Ok(record) => (record, true),
             Err(e) => {
-                eprintln!("collection.json doesn't parse, set aside: {e}");
+                crate::log::error(format_args!("collection.json doesn't parse, set aside: {e}"));
                 (Record::default(), std::fs::rename(&path, path.with_extension("json.bad")).is_ok())
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Record::default(), true),
         Err(e) => {
-            eprintln!("collection.json can't be read, left alone until the next start: {e}");
+            crate::log::error(format_args!("collection.json can't be read, left alone until the next start: {e}"));
             (Record::default(), false)
         }
     };
@@ -117,8 +119,7 @@ pub fn load(path: PathBuf) {
     if dirty {
         record.since = now_ms();
     }
-    *STORE.lock().unwrap() =
-        Some(Store { path, record, known: HashSet::new(), dirty, counted: false, last_write: Instant::now(), writable });
+    *STORE.locked() = Some(Store { path, record, known: HashSet::new(), dirty, counted: false, last_write: Instant::now(), writable });
 }
 
 /// Writes the collection if it changed. Called every couple of seconds, play counts alone
@@ -174,7 +175,7 @@ pub fn collection_seen(slug: String, app: AppHandle) -> Option<usize> {
         Some((cheer, s.record.seen[&slug].clone()))
     })??;
     // The gallery, if open, keeps its counts up to date; a fresh one shows up there.
-    let _ = app.emit_to("settings", "collected", Collected { slug: &slug, seen });
+    app.emit_to("settings", "collected", Collected { slug: &slug, seen }).or_log("emit collected");
     cheer
 }
 
