@@ -505,8 +505,18 @@ struct Slot(&'static AtomicUsize);
 
 impl Slot {
     fn take(open: &'static AtomicUsize, max: usize) -> Option<Slot> {
-        open.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < max).then_some(n + 1)).ok()?;
-        Some(Slot(open))
+        // A plain loop: fetch_update is deprecated in newer Rust, and try_update is newer
+        // than the crate's rust-version.
+        let mut n = open.load(Ordering::SeqCst);
+        loop {
+            if n >= max {
+                return None;
+            }
+            match open.compare_exchange_weak(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Some(Slot(open)),
+                Err(now) => n = now,
+            }
+        }
     }
 }
 
