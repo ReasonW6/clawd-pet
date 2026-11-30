@@ -1,6 +1,16 @@
 import { MIN, now, pick, parseHM, minutesOf, inRange } from "./util.js";
 import { pickSlug } from "./slug.js";
-import * as Q from "./quota.js";
+import {
+  QUOTA_STALE_MS,
+  QUOTA_HIDE_MS,
+  QUOTA_LEVELS,
+  QUOTA_NAMES,
+  quotaWindow as mergeQuota,
+  quotaStale as staleAt,
+  untilText,
+  agoText,
+  quotaWarning,
+} from "./quota.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -1255,7 +1265,6 @@ function renderLabel() {
 // reset times; the terminal's (through the status line relay) come with them.
 const quotaEl = $("quota");
 const quotaCard = $("quota-card");
-const { QUOTA_STALE_MS, QUOTA_HIDE_MS, QUOTA_LEVELS, QUOTA_NAMES } = Q;
 let quota = { desktop: null, cli: null };
 let quotaTimer = null;
 /** The bars show only while Claude is open: the desktop app running (sysmon.rs), a
@@ -1285,8 +1294,8 @@ function checkClaudeOpen() {
 const refreshQuota = () => checkClaudeOpen() || renderQuota();
 
 /** One window from both sources as of now (quota.js). */
-const quotaWindow = (key) => Q.quotaWindow(quota, key, now());
-const quotaStale = (w) => Q.quotaStale(w, now());
+const quotaWindow = (key) => mergeQuota(quota, key, now());
+const quotaStale = (w) => staleAt(w, now());
 
 function renderQuota() {
   clearTimeout(quotaTimer);
@@ -1337,13 +1346,13 @@ function renderQuotaCard(wins) {
     bar.append(fill);
     row.append(el("span", "qname", QUOTA_NAMES[key]), bar, el("span", "qpct", w ? `${Math.round(w.pct)}%` : "–"));
     card.append(row);
-    const sub = !w ? "还没有数据" : w.reset ? "已重置" : w.resets ? Q.untilText(w.resets, now()) : "";
+    const sub = !w ? "还没有数据" : w.reset ? "已重置" : w.resets ? untilText(w.resets, now()) : "";
     if (sub) card.append(el("div", "qsub", sub));
   }
   if (latest) {
     const from = latest.src === "cli" ? "终端" : "桌面版";
     const stale = quotaStale(latest);
-    card.append(el("div", `qfoot${stale ? " stale" : ""}`, `${from} · ${Q.agoText(latest.at, now())}${stale ? " · 可能不准了" : ""}`));
+    card.append(el("div", `qfoot${stale ? " stale" : ""}`, `${from} · ${agoText(latest.at, now())}${stale ? " · 可能不准了" : ""}`));
   }
   quotaCard.replaceChildren(card);
 }
@@ -1355,7 +1364,7 @@ function warnQuota(wins) {
     was = JSON.parse(localStorage.getItem("quotaWarned")) || {};
   } catch {}
   // Quiet, it waits: told when the quiet ends (setQuiet).
-  const { warned, changed, worst, text } = Q.quotaWarning(wins, was, quiet(), now());
+  const { warned, changed, worst, text } = quotaWarning(wins, was, quiet(), now());
   if (worst) {
     if (!asleep) playOnce(pick(worst.level > 1 ? ANIMS.quotaOut : ANIMS.quotaNear), { force: true, minMs: 2500 });
     toast(text, { ms: 8000 });

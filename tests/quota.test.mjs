@@ -63,3 +63,16 @@ test("stale or reset numbers warn of nothing", () => {
   const r = quotaWarning({ five: win(99, { at: T - QUOTA_STALE_MS - MIN }), week: win(0, { reset: true }) }, {}, false, T);
   assert.equal(r.worst, null);
 });
+
+test("near out, the text says when the window resets", () => {
+  const r = quotaWarning({ five: null, week: win(96, { resets: T + 3 * 24 * 60 * MIN }) }, {}, false, T);
+  assert.equal(r.text, "本周额度快见底了（96%，周四 10:00 重置）");
+});
+
+test("the warned levels passed in are left as they were", () => {
+  const warned = Object.freeze({ five: 1, week: 0 });
+  const r = quotaWarning({ five: win(97), week: win(20) }, warned, false, T);
+  assert.deepEqual(warned, { five: 1, week: 0 });
+  assert.deepEqual(r.warned, { five: 2, week: 0 });
+  assert.notEqual(r.warned, warned);
+});
