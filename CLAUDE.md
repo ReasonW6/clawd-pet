@@ -12,6 +12,7 @@ npm run import-assets   # 从 ../clawd-400-src（没有就用 ../clawd-400，或
 npm run dev             # 开发模式
 npm run build           # 正式版：src-tauri/target/release/clawd-pet.exe + NSIS 安装包
 npm run triggers        # 由 ui/anims.js 重新生成 docs/triggers.html
+npm test                # 前端单元测试（node:test，tests/*.test.mjs；要 Node 22 以上，通配符靠 node 自己展开）
 python docs/readme/make_art.py   # 由导入的动画重新生成 README 配图（docs/readme/*.gif，要 Pillow 和系统的微软雅黑、Consolas）
 cd src-tauri && cargo check --release   # 只做类型检查，比 build 快得多
 cd src-tauri && cargo fmt               # 按 src-tauri/rustfmt.toml 格式化；CI 跑 cargo fmt --check
@@ -21,12 +22,12 @@ xvfb-run -a python3 tools/preview/shoot.py <目录> [场景...]   # Linux 上用
 pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out <目录>   # 启动构建好的 exe，往 23490 端口发几个 hook 事件，每步截一张桌面，并检查权限请求在 Stop 时被放掉（已有桌宠在跑就拒绝开始；本机跑会像真会话一样往 `~/.clawd-pet` 的回顾、图鉴里记一笔，平常交给 CI 跑）
 ```
 
-- `.github/workflows/ci.yml`（推到 main、PR 和手动触发；PR 上新的推送会取消旧的运行，main 上的不取消）：Windows 上跑 `node --check`（`ui/`、`scripts/`、`tools/preview/` 的脚本）、`cargo fmt --check`（连同 config-dump）、`cargo clippy -D warnings`、`cargo test`；Ubuntu 上跑 clippy 和 test，编的是各个 `cfg` 里非 Windows 的分支，别处都不编它们，config-dump 的 clippy 也在这里。
+- `.github/workflows/ci.yml`（推到 main、PR 和手动触发；PR 上新的推送会取消旧的运行，main 上的不取消）：Windows 上跑 `node --check`（`ui/`、`scripts/`、`tests/`、`tools/preview/` 的脚本）、`npm test`、`cargo fmt --check`（连同 config-dump）、`cargo clippy -D warnings`、`cargo test`；Ubuntu 上跑 clippy 和 test，编的是各个 `cfg` 里非 Windows 的分支，别处都不编它们，config-dump 的 clippy 也在这里。
 - CI 的 Rust 固定在 1.100（`dtolnay/rust-toolchain@1.100`，两个工作流都是），免得新的 stable 带来新 lint、所有 PR 一起变红；升级单独开 PR 改版本号、顺带修新警告。`Cargo.toml` 的 `rust-version` 是 1.88（用到了 `as_chunks`），clippy 的 `incompatible_msrv` 据此查用了更新的 API 没有。config-dump 有自己的 `rustfmt.toml`，和 `src-tauri/rustfmt.toml` 一样（它经 `#[path]` 也格式化 config.rs），改一个要同步另一个。
 - `.github/workflows/self-check.yml`（PR 和手动触发，只改 Markdown 和 `docs/` 的 PR 不跑）跑上面最后两样：Windows 上 `tauri build --no-bundle` 后跑 `smoke.ps1`（桌宠有 `~/.clawd-pet/hook-token` 时带上 `X-Clawd-Token`）；Ubuntu 上跑 `shoot.py`。截图作为 artifact 上传，Windows 的截图同时以 base64 写进作业日志（给拿不到 artifact 存储的地方用）。两边都只导入 clawd-400 固定提交（`self-check.yml` 里的 `CLAWD_400_REF`，升级素材时改它）的 GIF 和 manifest，不跑它的渲染引擎，所以桌宠自己的动画（`git_*`、`cc_*`）会缺。
 - `tools/preview/`：`serve.py` 把 ui/ 当网页伺服，在页面脚本前插入 `mock-tauri.js`（命令答默认值，默认配置由 `config-dump` 从 `config.rs` 生成，事件用 `__preview.emit` 发）。服务商、人设、提示词是 `ai.rs` 里的静态数据，离开 Tauri 编不了，假后端只给一份占位的。WebKitGTK 不是 WebView2，字体和细节会有出入；窗口最窄约 447 像素，主窗口截图比真实的 340 宽。
 
-- lint 是 rustfmt（`src-tauri/rustfmt.toml`：行宽 140，尽量少折行）和 clippy，警告也算失败。单元测试写在各模块自己的 `mod tests` 里（`ai`、`collection`、`gaze`、`hotkeys`、`memory`、`quota`、`recap`、`secrets`），`secrets` 读写凭据管理器的那组只在 Windows 上编，其余在 Linux 上也能跑。加 `--release` 是为了和 `cargo check --release`、`npm run build` 走同一套配置，不用再编一遍 debug 版的依赖。`secrets` 的测试读写开发机真实的凭据管理器（`clawd-pet/test-<pid>-*`，测试结束时删掉，失败也删）。前端没有测试，改完 JS 至少跑一下 `node --check`。验证方式主要是 fmt、clippy、单元测试，加上实际运行。
+- lint 是 rustfmt（`src-tauri/rustfmt.toml`：行宽 140，尽量少折行）和 clippy，警告也算失败。单元测试写在各模块自己的 `mod tests` 里（`ai`、`collection`、`gaze`、`hotkeys`、`memory`、`quota`、`recap`、`secrets`），`secrets` 读写凭据管理器的那组只在 Windows 上编，其余在 Linux 上也能跑。加 `--release` 是为了和 `cargo check --release`、`npm run build` 走同一套配置，不用再编一遍 debug 版的依赖。`secrets` 的测试读写开发机真实的凭据管理器（`clawd-pet/test-<pid>-*`，测试结束时删掉，失败也删）。前端的测试用 `node:test`，放在 `tests/*.test.mjs`，`npm test` 跑（不用装依赖）；被测的是不碰页面的纯函数，写成普通脚本（如 `ui/slug.js`），测试用 `node:vm` 载入。改完 JS 至少跑一下 `node --check` 和 `npm test`。验证方式主要是 fmt、clippy、单元测试，加上实际运行。
 - `docs/readme/*.gif` 提交在仓库里，四张约 2.4 MB，每重新生成一次历史里就永久多一份，改配图时尽量攒在一起改。
 - `ui/assets/clawd/` 被 gitignore，是生成物；新克隆的仓库要先有素材来源并跑 `import-assets`，否则前端和 `npm run triggers` 都会缺 `manifest.json`。
 - 素材来源有两种，manifest 格式不同，`import-assets` 都能读：
@@ -104,7 +105,7 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
 设置页的图鉴是收集册：只有在桌面上真正演过的动画算收集到。
 
-- `pet.js` 的 `play` 在 GIF 加载好、换上 `sprite` 时调 `collection_seen`。隐藏时 `play` 不加载，所以不算；重新显示时接着演的那个（`resumeSlug`，等于隐藏前最后算过的 `countedSlug`）不再算一次；图鉴发来的 `play` 走 `playOnce(..., { preview: true })`，也不算。跟着鼠标看的那几帧（`ANIMS.gaze`）一秒能换好几次，同一次「看」里每个方向只算一次（`glanced`）。每次算都发 `collected`（带 `first`、`count`）给设置页，图鉴开着时次数跟着变。启动时先用 `collection_known` 把 manifest 里的全部 slug 交给后端：不在里面的不记，数里程碑时也不算已经改名、删掉的。
+- `pet.js` 的 `play` 在 GIF 加载好、换上 `sprite` 时调 `collection_seen`。隐藏时 `play` 不加载，所以不算；重新显示时接着演的那个（`resumeSlug`，等于隐藏前最后算过的 `countedSlug`）不再算一次；图鉴发来的 `play` 走 `playOnce(..., { preview: true })`，也不算。跟着鼠标看的那几帧（`ANIMS.gaze`）一秒能换好几次，同一次「看」里每个方向只算一次（`glanced`）；它们不带每次都变的查询串，启动时预载一遍（`preloadGaze`），换方向时直接用缓存里的图，不重新加载。每次算都发 `collected`（带 `first`、`count`）给设置页，图鉴开着时次数跟着变。启动时先用 `collection_known` 把 manifest 里的全部 slug 交给后端：不在里面的不记，数里程碑时也不算已经改名、删掉的。
 - 记录（`since`、`visited`、`cheered`、`pending`、每个 slug 的 `first` 和 `count`）在内存里改，由 `main.rs` 的 2 秒保存循环和退出时 `flush` 写进 `~/.clawd-pet/collection.json`（`memory::write`：先写 `.tmp` 再 rename）。新收集到、里程碑、`visited` 变了马上写；只有次数变了（`counted`）最多每分钟写一次，退出时（`flush(true)`）补上。
 - 启动时文件不存在才从零开始；读不了（被杀毒、同步盘占着）就这次运行不写盘（`writable`），解析不了就先改名成 `collection.json.bad` 再开新的，改名失败也不写盘。
 - 里程碑是每 `STEP`（50）个和全部收集齐。开始收集（`since`）后 24 小时内不庆祝，免得老用户第一天连着庆祝；之后第一次新收集到时，只庆祝已达到的最高那个。达到时只记进 `pending`，前端把它放进 `collectCheer`，在 `idleLife` 里等用户在场（`!leftAlone`）、没有别的气泡时播 `ANIMS.collected` / `collectedAll`，开演时调 `collection_cheered` 才记进 `cheered`。没演就退出的，下次启动时 `collection_known` 把它交回前端。
@@ -137,6 +138,7 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 - `tauri.conf.json` 设了 CSP：脚本只能是 `ui/` 里的文件（不能写内联 `<script>` 或 `onclick=` 这类属性），图片只能是本地、`data:` 和 `blob:`，样式可以内联。加新的外部资源前先改 CSP。
 - 聊天气泡的尺寸由弹簧控制，目标是 `.body` 的尺寸加上卡片两侧的边框（`CARD_BORDER`）。少算边框的话卡片比内容小，能被滚动（输入法、光标会把它滚上去），停下后橙色底就够不到卡片底部。
 - `pet.js` 是状态机：
+  - 此刻该演哪个动画由 `ui/slug.js` 的纯函数 `pickSlug` 按优先级决定（拖动 > 权限请求 > 躲边 > 强制的单次动画 > 聊天 > 会话 > 单次动画 > 睡觉 > 看鼠标 / 待机；不强制的单次动画只在没有会话忙时演），`pet.js` 的 `desiredSlug` 把当前状态交给它；改优先级时改它和 `tests/pick-slug.test.mjs`。
   - 多会话状态，忙碌程度 waiting > compacting > working > thinking。
   - 空闲生活：场景由一串动画步骤组成，场景之间按活跃度休息，九个作息时段调整各类活动的权重。
   - 情绪（`feel(name, minutes)`）、睡眠、互动、气泡。

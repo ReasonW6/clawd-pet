@@ -36,7 +36,11 @@ jobs:
 
       - name: node --check
         shell: pwsh
-        run: Get-ChildItem ui/*.js, scripts/*.mjs, tools/preview/*.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { exit 1 } }
+        run: Get-ChildItem ui/*.js, scripts/*.mjs, tests/*.mjs, tools/preview/*.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { exit 1 } }
+
+      # The frontend's unit tests (node:test, no dependencies, so no npm install).
+      - name: npm test
+        run: npm test
 
       # Pinned, so a new stable's lints can't turn every PR red overnight. Moving it on is a
       # PR of its own (with the new warnings fixed); CLAUDE.md names the version.
