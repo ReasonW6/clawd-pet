@@ -240,6 +240,9 @@ pub struct Config {
     pub size: u32,
     pub x: Option<i32>,
     pub y: Option<i32>,
+    /// The window's width (logical) when `x` was saved, so that a window of another width
+    /// is placed with the pet where it was. None: saved by a version that didn't say.
+    pub width: Option<f64>,
     /// The side of the screen the pet is tucked behind, peeking out; like the position,
     /// owned by the pet window.
     pub peek: Option<crate::edges::Side>,
@@ -282,6 +285,7 @@ impl Default for Config {
             size: 200,
             x: None,
             y: None,
+            width: None,
             peek: None,
             liveliness: 2,
             nickname: String::new(),

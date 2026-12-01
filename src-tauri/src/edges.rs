@@ -1,12 +1,14 @@
 //! Keeps the pet on its screen. Dragged against an edge of the monitor's work area,
-//! the pet's body (`#pet-hit`, which the page reports) stops at it, and so does the
-//! window's top, so the room above the pet for bubbles stays on screen. This happens
-//! in `WM_MOVING`, while the system moves the window, so the pet stops at the edge
-//! rather than jumping back after the drop.
+//! the pet's body (`#pet-hit`, which the page reports) stops at it. This happens in
+//! `WM_MOVING`, while the system moves the window, so the pet stops at the edge rather
+//! than jumping back after the drop. On the drop the system would also move the window
+//! down to have its top on screen (`WM_WINDOWPOSCHANGING`); it stays where it was dropped.
 //!
-//! The window is wider than the pet, so at a side edge part of it is off screen. The
-//! page hears how much of each side is (`edges` event, logical px) and keeps its
-//! bubbles in the part that shows.
+//! The window is wider and taller than the pet, with room for bubbles both above it and
+//! below its status line, so near an edge part of it is off screen. The page hears how
+//! much of each side is (`edges` event, logical px) and keeps its bubbles and status line
+//! in the part that shows: against a side, they stop at it; up near the top of the
+//! screen, the bubbles go below the pet.
 //!
 //! Edge peek: the pet can also tuck itself behind the left or right side of the screen,
 //! where nothing carries on past it (no other monitor, no taskbar). The page says where
@@ -128,6 +130,15 @@ pub fn tell(w: &WebviewWindow) {
     w.emit_to(w.label(), "edges", edges).or_log("emit edges");
 }
 
+/// Where the top of a window now at `top` belongs (physical px): with the pet's body,
+/// `body` (top, bottom) down from the window's top, inside the work area spanning `area`
+/// (top, bottom), the bottom winning if the area is too short for it. The rest of the
+/// window may go past the area: the page keeps what it shows in the part on screen.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn settle(top: i32, body: (i32, i32), area: (i32, i32)) -> i32 {
+    top.max(area.0 - body.0).min(area.1 - body.1)
+}
+
 #[cfg(windows)]
 pub use imp::{can_peek, current, fit, install, side_for, slide};
 
@@ -157,7 +168,7 @@ mod imp {
     use crate::log::OrLog;
     use std::mem::{size_of, zeroed};
     use std::sync::atomic::Ordering;
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
     use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -167,11 +178,13 @@ mod imp {
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetWindowRect, SetWindowPos, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WM_DISPLAYCHANGE,
-        WM_DPICHANGED, WM_MOVING, WM_SETTINGCHANGE,
+        GetCursorPos, GetWindowRect, SetWindowPos, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING, WM_SETTINGCHANGE, WM_WINDOWPOSCHANGING,
     };
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
+    /// While the pet is dragged, the top the window was last moved to (physical px).
+    static DRAGGED: Mutex<Option<i32>> = Mutex::new(None);
     /// Dragged past a side by more than this share of its body, the pet is pushed hard
     /// against it.
     const PUSH_SHARE: f64 = 0.3;
@@ -195,6 +208,7 @@ mod imp {
     unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
         let result = DefSubclassProc(h, msg, wp, lp);
         match msg {
+            WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => *DRAGGED.locked() = None,
             // Where the system is about to move the window to: on the monitor the
             // cursor is on, so that the pet can be dragged over to another one.
             WM_MOVING => {
@@ -208,7 +222,21 @@ mod imp {
                     r.top += dy;
                     r.bottom += dy;
                 }
+                *DRAGGED.locked() = Some(r.top);
                 return 1;
+            }
+            // Dropped with the window's top above the screen, the system moves the window
+            // down for its caption (tao keeps WS_CAPTION on a window without decorations)
+            // before the drag ends: it stays where it was dropped, the pet's body on screen.
+            // Only then: a drag called off with Esc, or a move for a new DPI, goes ahead.
+            WM_WINDOWPOSCHANGING => {
+                let p = &mut *(lp as *mut WINDOWPOS);
+                if let Some(top) = *DRAGGED.locked() {
+                    let above = || window_rect(h).and_then(|r| work_area(middle(&r))).is_some_and(|area| top < area.top);
+                    if p.flags & SWP_NOMOVE == 0 && p.y > top && above() {
+                        p.y = top;
+                    }
+                }
             }
             // A monitor or the taskbar changed; or the window's DPI did, which tao
             // answers with its own SetWindowPos inside DefSubclassProc, so only now is
@@ -253,8 +281,8 @@ mod imp {
         POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }
     }
 
-    /// How far to move a window at `win` to bring the pet's body, and the window's top,
-    /// inside the work area of the monitor at `on`.
+    /// How far to move a window at `win` to bring the pet's body inside the work area of
+    /// the monitor at `on`.
     fn nudge(h: HWND, win: &RECT, on: POINT) -> Option<(i32, i32)> {
         let body = body_at(h, win)?;
         let area = work_area(on)?;
@@ -268,17 +296,9 @@ mod imp {
         Some((dx, rise(win, &body, &area)))
     }
 
-    /// How far to move a window at `win` up or down to bring the pet's body, and the
-    /// window's top, inside `area`.
+    /// How far to move a window at `win` up or down to bring the pet's body inside `area`.
     fn rise(win: &RECT, body: &RECT, area: &RECT) -> i32 {
-        let mut dy = (area.bottom - body.bottom).min(0);
-        // The window's top stays on screen too, for the bubbles' room, as far as that
-        // leaves the body above the bottom: a window taller than the work area keeps
-        // its body in it, and the page pulls the bubbles in from the top instead.
-        if win.top + dy < area.top {
-            dy = (area.top - win.top).min(area.bottom - body.bottom);
-        }
-        dy
+        super::settle(win.top, (body.top - win.top, body.bottom - win.top), (area.top, area.bottom)) - win.top
     }
 
     /// A point of the pet's body that is on screen: tucked in, just inside the cut.
@@ -427,8 +447,10 @@ mod imp {
     pub fn current(w: &WebviewWindow) -> Edges {
         let Some(h) = hwnd(w) else { return Edges::default() };
         let Some(win) = window_rect(h) else { return Edges::default() };
-        // The pet's monitor; before the page says where the pet is, its usual spot.
-        let on = body_at(h, &win).map_or(POINT { x: (win.left + win.right) / 2, y: win.bottom - 80 }, |b| inside(h, &win, &b));
+        // The pet's monitor; before the page says where the pet is, the window's middle,
+        // which is on the pet whatever its size (the room for bubbles is as tall above it
+        // as under its status line).
+        let on = body_at(h, &win).map_or(middle(&win), |b| inside(h, &win, &b));
         let Some(area) = work_area(on) else { return Edges::default() };
         let s = scale(h);
         let off = |n: i32| f64::from(n.max(0)) / s;
@@ -438,5 +460,38 @@ mod imp {
             right: off(win.right - area.right),
             bottom: off(win.bottom - area.bottom),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settle;
+
+    /// The body 396..512 down a window, on a 0..1040 work area.
+    const BODY: (i32, i32) = (396, 512);
+    const AREA: (i32, i32) = (0, 1040);
+
+    #[test]
+    fn goes_up_to_the_top() {
+        // Dragged up until the body touches the top: the window's top is far off screen,
+        // and stays there.
+        assert_eq!(settle(-396, BODY, AREA), -396);
+        // Any further and the body stops at the top.
+        assert_eq!(settle(-450, BODY, AREA), -396);
+    }
+
+    #[test]
+    fn stops_at_the_bottom() {
+        assert_eq!(settle(600, BODY, AREA), 528);
+    }
+
+    #[test]
+    fn left_alone_in_between() {
+        assert_eq!(settle(-100, BODY, AREA), -100);
+    }
+
+    #[test]
+    fn the_bottom_wins_on_a_short_screen() {
+        assert_eq!(settle(-900, BODY, (0, 100)), -412);
     }
 }
