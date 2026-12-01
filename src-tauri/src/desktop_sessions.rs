@@ -6,6 +6,7 @@
 //! the session it came from. That format is the app's own business, so anything
 //! unexpected just means no parent.
 
+use crate::lock::Locked;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Read;
@@ -52,7 +53,7 @@ pub fn parent(id: &str) -> Option<Parent> {
     if !is_uuid(id) {
         return None;
     }
-    let mut st = STATE.get_or_init(Default::default).lock().unwrap();
+    let mut st = STATE.get_or_init(Default::default).locked();
     let scanned_lately = st.scanned.is_some_and(|t| t.elapsed() < RESCAN);
     match st.known.get_mut(id) {
         Some(Known::Child { parent, record, checked }) => {
@@ -83,7 +84,7 @@ pub fn parent(id: &str) -> Option<Parent> {
 /// The session ended.
 pub fn forget(id: &str) {
     if let Some(st) = STATE.get() {
-        st.lock().unwrap().known.remove(id);
+        st.locked().known.remove(id);
     }
 }
 

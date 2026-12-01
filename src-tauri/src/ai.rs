@@ -18,6 +18,8 @@
 //! one for reading the pages it found (`exa_fetch`).
 
 use crate::config::{AiConfig, AiProfile};
+use crate::lock::Locked;
+use crate::log::OrLog;
 use crate::screen;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -828,7 +830,7 @@ fn exa_client() -> reqwest::Client {
 /// The client in `slot`, built again if the proxy settings have changed.
 fn cached(slot: &Mutex<Option<(Vec<u16>, reqwest::Client)>>, make: fn() -> reqwest::ClientBuilder) -> reqwest::Client {
     let proxy = proxy_settings();
-    let mut cached = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cached = slot.locked();
     match &*cached {
         Some((p, c)) if *p == proxy => c.clone(),
         _ => {
@@ -1148,7 +1150,7 @@ fn stopped(id: u64) -> bool {
 
 fn emit(app: &AppHandle, id: u64, kind: &str, text: &str) {
     if !stopped(id) {
-        let _ = app.emit_to("main", "ai", json!({ "id": id, "kind": kind, "text": text }));
+        app.emit_to("main", "ai", json!({ "id": id, "kind": kind, "text": text })).or_log("emit ai");
     }
 }
 
@@ -2975,7 +2977,10 @@ pub fn start(
         };
         match result {
             Ok(refused) => emit(&app, id, "done", if refused { "refused" } else { "" }),
-            Err(e) if !e.is_empty() => emit(&app, id, "error", &e),
+            Err(e) if !e.is_empty() => {
+                crate::log::error(format_args!("chat: {}", crate::log::outside(&e)));
+                emit(&app, id, "error", &e);
+            }
             Err(_) => {}
         }
     });

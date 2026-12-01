@@ -20,6 +20,8 @@
 
 use crate::ai;
 use crate::config::Config;
+use crate::lock::Locked;
+use crate::log::OrLog;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -182,7 +184,7 @@ impl Drop for Manual {
 }
 
 fn cfg() -> Config {
-    CONFIG.get().map(|c| c.lock().unwrap().clone()).unwrap_or_default()
+    CONFIG.get().map(|c| c.locked().clone()).unwrap_or_default()
 }
 
 /// Whether the pet remembers anything.
@@ -191,7 +193,7 @@ pub fn on(cfg: &Config) -> bool {
 }
 
 fn with<R>(f: impl FnOnce(&mut Store) -> R) -> Option<R> {
-    STORE.lock().unwrap().as_mut().map(f)
+    STORE.locked().as_mut().map(f)
 }
 
 /// Reads what was remembered, at startup.
@@ -205,17 +207,24 @@ pub fn load(dir: PathBuf, config: Arc<Mutex<Config>>) {
     for (day, d) in std::mem::take(&mut state.dreaming) {
         state.pending.entry(day).or_default().absorb(d);
     }
-    *STORE.lock().unwrap() = Some(Store { dir, state, note, dirty });
+    *STORE.locked() = Some(Store { dir, state, note, dirty });
 }
 
-/// Writes `text` to `path` whole or not at all.
+/// Writes `text` to `path` whole or not at all. A failure is logged here, so callers
+/// only decide whether to try again.
 pub fn write(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    let result = (|| {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = &result {
+        crate::log::error(format_args!("write {}: {e}", path.display()));
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+    result
 }
 
 impl Store {
@@ -229,6 +238,8 @@ impl Store {
     fn save_note(&mut self, note: String) {
         self.note = note;
         self.state.version += 1;
+        // Logged in `write`; the note in memory is still the new one, and the next
+        // rewrite writes it again.
         let _ = write(&self.dir.join("note.md"), &self.note);
         self.save_state();
     }
@@ -245,7 +256,7 @@ pub fn flush() {
 
 /// Tells the settings page to show the memory again.
 fn changed(app: &AppHandle) {
-    let _ = app.emit_to("settings", "memory", ());
+    app.emit_to("settings", "memory", ()).or_log("emit memory");
 }
 
 // ---------------------------------------------------------------- dates
@@ -575,6 +586,7 @@ fn job() -> &'static tauri::async_runtime::Mutex<()> {
 }
 
 fn fail(app: &AppHandle, e: String) {
+    crate::log::error(format_args!("memory rewrite: {}", crate::log::outside(&e)));
     with(|s| {
         s.state.last_error = e;
         s.dirty = true;
@@ -753,7 +765,7 @@ impl Why {
 /// Tells the main window a dream is (or is no longer) asking the model, for its dream
 /// animations. Sent only when the model is asked.
 fn dreaming(app: &AppHandle, on: bool) {
-    let _ = app.emit_to("main", "dream", on);
+    app.emit_to("main", "dream", on).or_log("emit dream");
 }
 
 /// Goes over the days since the last dream while the pet sleeps: they go into the note,

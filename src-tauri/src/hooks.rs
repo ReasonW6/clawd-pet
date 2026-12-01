@@ -1,6 +1,7 @@
 //! Installs / removes the pet's HTTP hooks in the user's Claude Code settings.
 //! Our entries are recognised by their URL prefix, so other hooks are never touched.
 
+use crate::lock::Locked;
 use crate::server::PORT;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -12,7 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 static SETTINGS: Mutex<()> = Mutex::new(());
 
 pub fn lock_settings() -> MutexGuard<'static, ()> {
-    SETTINGS.lock().unwrap_or_else(|e| e.into_inner())
+    SETTINGS.locked()
 }
 
 /// Events forwarded to `/event`. PermissionRequest goes to `/permission` separately.

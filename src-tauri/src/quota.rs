@@ -12,6 +12,8 @@
 //!   UI, so they never run a status line.
 
 use crate::hooks;
+use crate::lock::Locked;
+use crate::log::OrLog;
 use crate::server::PORT;
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -143,9 +145,9 @@ fn is_new_folder(p: &Path) -> bool {
 /// Watches what `watch_list` says, and no longer what it doesn't.
 fn rewatch() {
     let Some(st) = STATE.get() else { return };
-    let mut watcher = st.watcher.lock().unwrap();
+    let mut watcher = st.watcher.locked();
     let Some(w) = watcher.as_mut() else { return };
-    let mut watched = st.watched.lock().unwrap();
+    let mut watched = st.watched.locked();
     let want = watch_list();
     for gone in watched.difference(&want) {
         let _ = w.unwatch(gone);
@@ -160,25 +162,25 @@ fn rewatch() {
 }
 
 pub fn get() -> Quota {
-    STATE.get().map(|s| s.quota.lock().unwrap().clone()).unwrap_or_default()
+    STATE.get().map(|s| s.quota.locked().clone()).unwrap_or_default()
 }
 
 fn on_desktop() {
     let Some(st) = STATE.get() else { return };
     let desktop = read_desktop();
-    let mut q = st.quota.lock().unwrap();
+    let mut q = st.quota.locked();
     if desktop.is_none() || q.desktop == desktop {
         return;
     }
     q.desktop = desktop;
-    let _ = st.app.emit_to("main", "quota", &*q);
+    st.app.emit_to("main", "quota", &*q).or_log("emit quota");
 }
 
 /// The status line's input, passed on by the relay. Only `rate_limits` is looked at.
 pub fn reported(input: &Value) {
     let Some(st) = STATE.get() else { return };
     let Some(cli) = from_status(input, now_ms()) else { return };
-    let mut q = st.quota.lock().unwrap();
+    let mut q = st.quota.locked();
     // The same numbers again (the status line runs after every message) are written only
     // now and then, for when they were last confirmed to outlive a restart.
     let same = q.cli.as_ref().is_some_and(|old| old.five == cli.five && old.week == cli.week);
@@ -186,7 +188,7 @@ pub fn reported(input: &Value) {
         q.saved_t = cli.t;
     }
     q.cli = Some(cli);
-    let _ = st.app.emit_to("main", "quota", &*q);
+    st.app.emit_to("main", "quota", &*q).or_log("emit quota");
 }
 
 fn now_ms() -> i64 {
@@ -195,9 +197,8 @@ fn now_ms() -> i64 {
 
 /// Writes `cli` to `path` whole or not at all; gives back whether it went through.
 fn save(path: &Path, cli: &Cli) -> bool {
-    let tmp = path.with_extension("json.tmp");
     let Ok(s) = serde_json::to_string(cli) else { return false };
-    std::fs::write(&tmp, s).is_ok() && std::fs::rename(&tmp, path).is_ok()
+    crate::memory::write(path, &s).is_ok()
 }
 
 /// `rate_limits` from Claude Code's status line input. None when it has none (before the

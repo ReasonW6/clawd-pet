@@ -9,6 +9,8 @@
 //!   app the user may have answered there, denying with a note goes on with no hook;
 //!   the result's text tells a denial from a call that ran.
 
+use crate::lock::Locked;
+use crate::log::OrLog;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -89,18 +91,18 @@ pub fn title(p: &Value) -> Option<String> {
     let titles = TITLES.get_or_init(Default::default);
     let event = p["hook_event_name"].as_str().unwrap_or_default();
     if event == "SessionEnd" {
-        return titles.lock().unwrap().remove(&k).and_then(|(t, _)| t);
+        return titles.locked().remove(&k).and_then(|(t, _)| t);
     }
     let refresh = matches!(event, "SessionStart" | "UserPromptSubmit" | "Stop" | "PermissionRequest");
     if !refresh {
-        if let Some((t, at)) = titles.lock().unwrap().get(&k) {
+        if let Some((t, at)) = titles.locked().get(&k) {
             if t.is_some() || at.elapsed() < UNTITLED_RECHECK {
                 return t.clone();
             }
         }
     }
     let t = read_title(path);
-    titles.lock().unwrap().insert(k, (t.clone(), Instant::now()));
+    titles.locked().insert(k, (t.clone(), Instant::now()));
     t
 }
 
@@ -142,7 +144,7 @@ pub fn init(app: AppHandle) {
             return;
         }
         for path in &e.paths {
-            let mut files = f.lock().unwrap();
+            let mut files = f.locked();
             let Some(t) = files.get_mut(&key(path)) else { continue };
             t.touched = Instant::now();
             let found = scan(path, &t.session, &mut t.offset, &mut t.unsettled, false);
@@ -165,7 +167,7 @@ fn settle_later(t: &mut Followed, app: &AppHandle, files: &Files, k: String) {
     let (app, files) = (app.clone(), files.clone());
     std::thread::spawn(move || {
         std::thread::sleep(SETTLE + Duration::from_millis(100));
-        let mut all = files.lock().unwrap();
+        let mut all = files.locked();
         let Some(t) = all.get_mut(&k) else { return };
         t.settling = false;
         let path = t.path.clone();
@@ -185,10 +187,11 @@ fn report(app: &AppHandle, session: &str, found: Found) {
         crate::server::interrupted(session);
     }
     if let Some((text, ts)) = found.reply {
-        let _ = app.emit("hook-event", json!({ "hook_event_name": "Reply", "session_id": session, "text": text, "timestamp": ts }));
+        app.emit("hook-event", json!({ "hook_event_name": "Reply", "session_id": session, "text": text, "timestamp": ts }))
+            .or_log("emit hook-event");
     }
     if let Some(ts) = found.interrupt {
-        let _ = app.emit("hook-event", json!({ "hook_event_name": "Interrupt", "session_id": session, "timestamp": ts }));
+        app.emit("hook-event", json!({ "hook_event_name": "Interrupt", "session_id": session, "timestamp": ts })).or_log("emit hook-event");
     }
 }
 
@@ -210,7 +213,7 @@ pub fn on_hook(p: &Value) {
             let restart = main && ev == "UserPromptSubmit";
             let end = || std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             let fresh = {
-                let mut files = st.files.lock().unwrap();
+                let mut files = st.files.locked();
                 match files.get_mut(&k) {
                     Some(t) => {
                         t.touched = Instant::now();
@@ -239,17 +242,17 @@ pub fn on_hook(p: &Value) {
             // Never call into the watcher while holding `files`: its callback takes that lock.
             // A failed watch (e.g. the file doesn't exist yet) must not leave the entry
             // behind, or later events would never retry.
-            if fresh && st.watcher.lock().unwrap().watch(&path, RecursiveMode::NonRecursive).is_err() {
-                st.files.lock().unwrap().remove(&k);
+            if fresh && st.watcher.locked().watch(&path, RecursiveMode::NonRecursive).is_err() {
+                st.files.locked().remove(&k);
             }
         }
         "Stop" | "StopFailure" | "SessionEnd" => {
-            let removed = st.files.lock().unwrap().remove(&k);
+            let removed = st.files.locked().remove(&k);
             if let Some(mut t) = removed {
                 // The reply's last words are written just before Stop, and the watcher
                 // may not have reported them yet. This runs before Stop reaches the pet.
                 report(&st.app, &t.session, scan(&path, &t.session, &mut t.offset, &mut t.unsettled, true));
-                let _ = st.watcher.lock().unwrap().unwatch(&t.path);
+                let _ = st.watcher.locked().unwatch(&t.path);
             }
         }
         _ => {}
@@ -259,14 +262,14 @@ pub fn on_hook(p: &Value) {
 /// Lets go of transcripts whose session went quiet without a Stop.
 fn forget_stale(st: &State) {
     let stale: Vec<PathBuf> = {
-        let mut files = st.files.lock().unwrap();
+        let mut files = st.files.locked();
         let keys: Vec<String> = files.iter().filter(|(_, t)| t.touched.elapsed() > FORGET_AFTER).map(|(k, _)| k.clone()).collect();
         keys.iter().filter_map(|k| files.remove(k)).map(|t| t.path).collect()
     };
     if stale.is_empty() {
         return;
     }
-    let mut watcher = st.watcher.lock().unwrap();
+    let mut watcher = st.watcher.locked();
     for path in stale {
         let _ = watcher.unwatch(&path);
     }
