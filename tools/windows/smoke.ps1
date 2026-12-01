@@ -27,10 +27,14 @@ function Shot([string] $name) {
   Write-Host "shot $name"
 }
 
+# Sent with every POST once the pet keeps a hook token (it writes the file at start);
+# older builds have none and take requests without it.
+$headers = @{}
+
 function Post([string] $path, [hashtable] $body) {
   $json = $body | ConvertTo-Json -Depth 6 -Compress
   Invoke-RestMethod -Method Post -Uri "$base/$path" -ContentType 'application/json; charset=utf-8' `
-    -Body ([Text.Encoding]::UTF8.GetBytes($json)) | Out-Null
+    -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($json)) | Out-Null
 }
 
 function Hook([string] $name, [hashtable] $extra = @{}) {
@@ -58,6 +62,8 @@ try {
   }
   if (-not $up) { throw 'clawd-pet never answered on 127.0.0.1:23490' }
   Write-Host 'pet is up'
+  $tokenFile = Join-Path $env:USERPROFILE '.clawd-pet\hook-token'
+  if (Test-Path $tokenFile) { $headers['X-Clawd-Token'] = (Get-Content -Raw $tokenFile).Trim() }
 
   Start-Sleep 8
   Shot '01-idle'
@@ -73,13 +79,13 @@ try {
   $req = Hook 'PermissionRequest' @{ tool_name = 'Bash'; tool_input = @{ command = 'npm run build'; description = 'Build the release' } }
   # The job says whether the request got its answer, or what went wrong.
   $job = Start-Job -ScriptBlock {
-    param($uri, $json)
+    param($uri, $json, $headers)
     try {
       Invoke-RestMethod -Method Post -Uri $uri -ContentType 'application/json; charset=utf-8' `
-        -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 60 | Out-Null
+        -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 60 | Out-Null
       'answered'
     } catch { "failed: $($_.Exception.Message)" }
-  } -ArgumentList "$base/permission", ($req | ConvertTo-Json -Depth 6 -Compress)
+  } -ArgumentList "$base/permission", ($req | ConvertTo-Json -Depth 6 -Compress), $headers
   Start-Sleep 4
   Alive
   Shot '03-permission'

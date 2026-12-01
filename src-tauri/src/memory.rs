@@ -197,7 +197,8 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> Option<R> {
 /// Reads what was remembered, at startup.
 pub fn load(dir: PathBuf, config: Arc<Mutex<Config>>) {
     let _ = CONFIG.set(config);
-    let mut state: State = std::fs::read_to_string(dir.join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let mut state: State =
+        std::fs::read_to_string(dir.join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let note = std::fs::read_to_string(dir.join("note.md")).unwrap_or_default();
     // A dream the pet quit in the middle of: those days are still to dream about.
     let dirty = !state.dreaming.is_empty();
@@ -370,7 +371,8 @@ fn describe(d: &Day) -> String {
         let mut by: Vec<(&String, &[u32; 2])> = d.projects.iter().collect();
         by.sort_by(|a, b| b.1[1].cmp(&a.1[1]).then(b.1[0].cmp(&a.1[0])));
         // "?": not in a project folder of its own (a scratch session, say).
-        let names: Vec<String> = by.iter().take(4).map(|(k, v)| format!("{} {} 个", if *k == "?" { "零散的" } else { k.as_str() }, v[0])).collect();
+        let names: Vec<String> =
+            by.iter().take(4).map(|(k, v)| format!("{} {} 个", if *k == "?" { "零散的" } else { k.as_str() }, v[0])).collect();
         let mut s = format!("用户用 Claude Code 完成了 {turns} 个任务（{}，共约 {minutes} 分钟）", names.join("、"));
         if d.big > 0 {
             s += &format!("，其中 {} 个跑了 5 分钟以上", d.big);
@@ -503,7 +505,32 @@ pub fn memo(app: &AppHandle, action: &str, text: &str) -> Result<String, String>
 /// not when the user said little in a turn or two and nothing that sounds like it.
 pub fn worth(turns: &[ai::Turn]) -> bool {
     const SIGNS: &[&str] = &[
-        "记住", "记得", "忘掉", "忘了吧", "别叫", "别再", "不要再", "以后", "我是", "我在", "我叫", "我的", "我家", "我养", "喜欢", "讨厌", "不喜欢", "下周", "明天", "后天", "周末", "生日", "面试", "考试", "搬家", "工作",
+        "记住",
+        "记得",
+        "忘掉",
+        "忘了吧",
+        "别叫",
+        "别再",
+        "不要再",
+        "以后",
+        "我是",
+        "我在",
+        "我叫",
+        "我的",
+        "我家",
+        "我养",
+        "喜欢",
+        "讨厌",
+        "不喜欢",
+        "下周",
+        "明天",
+        "后天",
+        "周末",
+        "生日",
+        "面试",
+        "考试",
+        "搬家",
+        "工作",
     ];
     let said: Vec<&str> = turns.iter().filter(|t| t.role == "user").map(|t| t.text.as_str()).collect();
     let chars: usize = said.iter().map(|t| t.chars().count()).sum();
@@ -563,7 +590,11 @@ fn fail(app: &AppHandle, e: String) {
 /// Gives back the reply it went with.
 async fn rewrite(app: &AppHandle, system: &str, memos: usize, forgets: u64, ask: impl Fn(&str, &str) -> String) -> Result<Value, String> {
     for _ in 0..2 {
-        let Some((note, version, taken)) = with(|s| (s.note.clone(), s.state.version, memos_text(&s.state.memos[..memos.min(s.state.memos.len())]))) else { return Err(String::new()) };
+        let Some((note, version, taken)) =
+            with(|s| (s.note.clone(), s.state.version, memos_text(&s.state.memos[..memos.min(s.state.memos.len())])))
+        else {
+            return Err(String::new());
+        };
         let ai_cfg = cfg().ai;
         let text = ai::complete(&ai_cfg, system, &ask(&note, &taken)).await?;
         let v = parse(&text).ok_or("模型回的不是要的格式，这次没整理")?;
@@ -746,7 +777,8 @@ pub async fn dream(app: AppHandle, today: String, why: Why, now: String) {
     let taken = with(|s| {
         let st = &mut s.state;
         st.pending.retain(|_, d| !d.is_empty());
-        let days: Vec<String> = st.pending.keys().filter(|d| d.as_str() < today.as_str() || (why != Why::CatchUp && **d == today)).cloned().collect();
+        let days: Vec<String> =
+            st.pending.keys().filter(|d| d.as_str() < today.as_str() || (why != Why::CatchUp && **d == today)).cloned().collect();
         if days.is_empty() && st.memos.is_empty() && why != Why::Manual {
             return None;
         }

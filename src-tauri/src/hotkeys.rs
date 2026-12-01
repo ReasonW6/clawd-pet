@@ -14,6 +14,7 @@ use crate::config::HotkeyConfig;
 use std::sync::Mutex;
 
 /// The actions, in the order of the ids they are registered under (index + 1).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const ACTIONS: [&str; 3] = ["allow", "deny", "always"];
 
 /// `RegisterHotKey`'s modifier flags (MOD_*).
@@ -77,13 +78,7 @@ struct State {
     thread: u32,
 }
 
-static STATE: Mutex<State> = Mutex::new(State {
-    combos: [None; 3],
-    bubble: [false; 3],
-    paused: false,
-    held: [None; 3],
-    thread: 0,
-});
+static STATE: Mutex<State> = Mutex::new(State { combos: [None; 3], bubble: [false; 3], paused: false, held: [None; 3], thread: 0 });
 
 impl State {
     /// What should be held now.
@@ -274,7 +269,8 @@ mod tests {
 
     #[test]
     fn a_combo_twice_counts_once() {
-        let cfg = HotkeyConfig { enabled: true, allow: "Ctrl+Shift+Y".into(), deny: "shift + ctrl + y".into(), always: "Ctrl+Alt+A".into() };
+        let cfg =
+            HotkeyConfig { enabled: true, allow: "Ctrl+Shift+Y".into(), deny: "shift + ctrl + y".into(), always: "Ctrl+Alt+A".into() };
         assert_eq!(combos(&cfg), [parse("Ctrl+Shift+Y"), None, parse("Ctrl+Alt+A")]);
     }
 }

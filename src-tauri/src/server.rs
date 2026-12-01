@@ -130,7 +130,15 @@ impl Shared {
         self.stir(&p.session, false);
         if going {
             let id = p.call.clone().unwrap_or_else(|| format!("let-go-{}", self.last_stir.load(Ordering::SeqCst)));
-            let call = Call { id, session: p.session.clone(), agent: p.agent.clone(), tool: p.tool.clone(), input: Value::Null, stir: 0, let_go: true };
+            let call = Call {
+                id,
+                session: p.session.clone(),
+                agent: p.agent.clone(),
+                tool: p.tool.clone(),
+                input: Value::Null,
+                stir: 0,
+                let_go: true,
+            };
             self.remember(&mut self.calls.lock().unwrap(), call);
         }
     }
@@ -455,10 +463,7 @@ fn read_request(stream: &TcpStream) -> io::Result<Request> {
         }
         body.resize(len, 0);
         r.read_exact(&mut body)?;
-    } else if headers
-        .get("transfer-encoding")
-        .is_some_and(|v| v.eq_ignore_ascii_case("chunked"))
-    {
+    } else if headers.get("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
         loop {
             line.clear();
             r.read_line(&mut line)?;

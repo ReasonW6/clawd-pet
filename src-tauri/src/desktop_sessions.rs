@@ -147,11 +147,7 @@ fn record_dirs() -> Vec<PathBuf> {
     if let Some(roaming) = std::env::var_os("APPDATA") {
         roots.push(PathBuf::from(roaming).join("Claude"));
     }
-    roots
-        .iter()
-        .flat_map(|r| subdirs(&r.join("claude-code-sessions")))
-        .flat_map(|account| subdirs(&account))
-        .collect()
+    roots.iter().flat_map(|r| subdirs(&r.join("claude-code-sessions"))).flat_map(|account| subdirs(&account)).collect()
 }
 
 fn subdirs(dir: &Path) -> Vec<PathBuf> {

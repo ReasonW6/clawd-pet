@@ -112,9 +112,8 @@ fn trashed(e: &notify::Event, bins: &[PathBuf]) -> Option<&'static str> {
     match e.kind {
         EventKind::Create(_) => Some("trash"),
         EventKind::Remove(_) => {
-            let holds_items = |bin: &PathBuf| {
-                std::fs::read_dir(bin).is_ok_and(|mut items| items.any(|i| i.is_ok_and(|i| record(&i.file_name()))))
-            };
+            let holds_items =
+                |bin: &PathBuf| std::fs::read_dir(bin).is_ok_and(|mut items| items.any(|i| i.is_ok_and(|i| record(&i.file_name()))));
             (!bins.iter().any(holds_items)).then_some("trash-empty")
         }
         _ => None,
@@ -129,11 +128,7 @@ fn classify(e: &notify::Event, downloads: Option<&Path>) -> Option<&'static str>
     let created = matches!(e.kind, EventKind::Create(_));
     let renamed_to = matches!(e.kind, EventKind::Modify(ModifyKind::Name(RenameMode::To)));
     let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
-    let temp = name.starts_with("~$")
-        || name.starts_with('.')
-        || name == "desktop.ini"
-        || name == "thumbs.db"
-        || TEMP_EXTS.contains(&ext);
+    let temp = name.starts_with("~$") || name.starts_with('.') || name == "desktop.ini" || name == "thumbs.db" || TEMP_EXTS.contains(&ext);
     if temp || !(created || renamed_to) {
         return None;
     }
@@ -275,7 +270,7 @@ pub fn double_click_time() -> Duration {
     #[cfg(windows)]
     let ms = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
     #[cfg(not(windows))]
-    let ms = 500;
+    let ms: u32 = 500;
     Duration::from_millis(ms.into())
 }
 
@@ -328,7 +323,7 @@ pub fn spawn_poller(events: Events, config: Arc<Mutex<Config>>) {
                 }
             }
 
-            if on_network && tick % 5 == 0 {
+            if on_network && tick.is_multiple_of(5) {
                 let now = win::is_online();
                 if online.is_some_and(|prev| prev != now) {
                     events.emit(if now { "online" } else { "offline" }, Value::Null);
@@ -336,7 +331,7 @@ pub fn spawn_poller(events: Events, config: Arc<Mutex<Config>>) {
                 online = Some(now);
             }
 
-            if on_power && tick % 20 == 0 {
+            if on_power && tick.is_multiple_of(20) {
                 if let Some((plugged, percent)) = win::battery() {
                     let low = !plugged && percent <= 20;
                     if let Some((was_plugged, was_low)) = power {
@@ -361,29 +356,26 @@ mod win {
     use std::mem::{size_of, zeroed};
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    };
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     use windows_sys::Win32::Networking::WinInet::InternetGetConnectedState;
     use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
-    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SYNCHRONIZE,
+        OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_NEW, ABN_FULLSCREENAPP, APPBARDATA};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
-        GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, KillTimer, RegisterClassW,
-        SetTimer, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_STYLE, MSG,
-        WINEVENT_OUTOFCONTEXT, WM_APP, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowRect,
+        GetWindowThreadProcessId, IsWindowVisible, KillTimer, RegisterClassW, SetTimer, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+        EVENT_SYSTEM_MINIMIZESTART, GWL_STYLE, MSG, WINEVENT_OUTOFCONTEXT, WM_APP, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_TOOLWINDOW,
+        WS_POPUP,
     };
 
     pub fn fullscreen_at(x: i32, y: i32, exclude: &[String]) -> bool {

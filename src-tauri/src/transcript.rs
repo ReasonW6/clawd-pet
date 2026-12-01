@@ -74,7 +74,9 @@ struct State {
 
 static STATE: OnceLock<State> = OnceLock::new();
 /// normalised transcript path -> (session title or None, when it was read)
-static TITLES: OnceLock<Mutex<HashMap<String, (Option<String>, Instant)>>> = OnceLock::new();
+static TITLES: OnceLock<Mutex<HashMap<String, Title>>> = OnceLock::new();
+/// A session's title, or None, and when it was read.
+type Title = (Option<String>, Instant);
 
 /// The session's title: the last "custom-title" record in its transcript. The Desktop
 /// app writes one at the start and re-appends it now and then; /rename adds one too.
@@ -183,16 +185,10 @@ fn report(app: &AppHandle, session: &str, found: Found) {
         crate::server::interrupted(session);
     }
     if let Some((text, ts)) = found.reply {
-        let _ = app.emit(
-            "hook-event",
-            json!({ "hook_event_name": "Reply", "session_id": session, "text": text, "timestamp": ts }),
-        );
+        let _ = app.emit("hook-event", json!({ "hook_event_name": "Reply", "session_id": session, "text": text, "timestamp": ts }));
     }
     if let Some(ts) = found.interrupt {
-        let _ = app.emit(
-            "hook-event",
-            json!({ "hook_event_name": "Interrupt", "session_id": session, "timestamp": ts }),
-        );
+        let _ = app.emit("hook-event", json!({ "hook_event_name": "Interrupt", "session_id": session, "timestamp": ts }));
     }
 }
 
@@ -226,7 +222,14 @@ pub fn on_hook(p: &Value) {
                         false
                     }
                     None if main => {
-                        let t = Followed { path: path.clone(), session, offset: end(), unsettled: Vec::new(), settling: false, touched: Instant::now() };
+                        let t = Followed {
+                            path: path.clone(),
+                            session,
+                            offset: end(),
+                            unsettled: Vec::new(),
+                            settling: false,
+                            touched: Instant::now(),
+                        };
                         files.insert(k.clone(), t);
                         true
                     }
@@ -297,10 +300,8 @@ fn scan(path: &Path, session: &str, offset: &mut u64, unsettled: &mut Unsettled,
     let text = read_from(path, offset).unwrap_or_default();
     let replies = REPLIES.load(Ordering::SeqCst);
     // A result names its call this way; the call itself has it as "id".
-    let asking: Vec<(String, String)> = crate::server::asking(session)
-        .into_iter()
-        .map(|call| (format!(r#""tool_use_id":"{call}""#), call))
-        .collect();
+    let asking: Vec<(String, String)> =
+        crate::server::asking(session).into_iter().map(|call| (format!(r#""tool_use_id":"{call}""#), call)).collect();
     for l in text.lines() {
         // The id may also turn up quoted in other text (a command, a file); only a
         // user message carrying the result counts. The substring is just the cheap check.
@@ -411,9 +412,7 @@ fn is_interrupt(v: &Value) -> bool {
     }
     match &v["message"]["content"] {
         Value::String(s) => s.starts_with(MARKER),
-        Value::Array(items) => items
-            .iter()
-            .any(|i| i["type"] == "text" && i["text"].as_str().is_some_and(|t| t.starts_with(MARKER))),
+        Value::Array(items) => items.iter().any(|i| i["type"] == "text" && i["text"].as_str().is_some_and(|t| t.starts_with(MARKER))),
         _ => false,
     }
 }

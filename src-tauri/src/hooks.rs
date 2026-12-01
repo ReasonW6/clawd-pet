@@ -42,9 +42,7 @@ pub fn settings_path() -> PathBuf {
     if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
         return PathBuf::from(dir).join("settings.json");
     }
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .unwrap_or_default();
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).unwrap_or_default();
     PathBuf::from(home).join(".claude").join("settings.json")
 }
 
@@ -60,9 +58,7 @@ fn hook(route: &str, timeout: u32) -> Value {
 }
 
 fn is_ours(h: &Value) -> bool {
-    h.get("url")
-        .and_then(Value::as_str)
-        .is_some_and(|u| u.starts_with(&base_url()))
+    h.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with(&base_url()))
 }
 
 pub fn read_settings() -> Result<Value, String> {
@@ -110,27 +106,16 @@ fn strip(hooks: &mut Map<String, Value>) {
 
 pub fn is_installed() -> bool {
     let Ok(v) = read_settings() else { return false };
-    v.get("hooks")
-        .and_then(Value::as_object)
-        .is_some_and(|h| {
-            h.values()
-                .filter_map(Value::as_array)
-                .flatten()
-                .filter_map(|g| g.get("hooks").and_then(Value::as_array))
-                .flatten()
-                .any(is_ours)
-        })
+    v.get("hooks").and_then(Value::as_object).is_some_and(|h| {
+        h.values().filter_map(Value::as_array).flatten().filter_map(|g| g.get("hooks").and_then(Value::as_array)).flatten().any(is_ours)
+    })
 }
 
 pub fn install() -> Result<(), String> {
     let _lock = lock_settings();
     let mut v = read_settings()?;
     let root = v.as_object_mut().ok_or("settings.json 不是 JSON 对象")?;
-    let hooks = root
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or("settings.json 里的 hooks 不是对象")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({})).as_object_mut().ok_or("settings.json 里的 hooks 不是对象")?;
     strip(hooks);
     let mut add = |event: &str, h: Value| {
         let groups = hooks.entry(event).or_insert_with(|| json!([]));

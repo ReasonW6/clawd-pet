@@ -17,11 +17,7 @@ pub fn set(enable: bool) -> Result<(), String> {
     if !available() {
         return Err("开发模式下不能设置开机自启".into());
     }
-    let ok = if enable {
-        command().is_some_and(|cmd| imp::register(&cmd))
-    } else {
-        imp::unregister() || !enabled()
-    };
+    let ok = if enable { command().is_some_and(|cmd| imp::register(&cmd)) } else { imp::unregister() || !enabled() };
     ok.then_some(()).ok_or_else(|| "写入注册表失败".into())
 }
 

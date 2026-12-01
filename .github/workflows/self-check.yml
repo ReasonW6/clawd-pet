@@ -1,6 +1,7 @@
-# Checks a change without a local Windows machine: builds and tests on Windows, starts
-# the pet and screenshots it reacting to hook events, and screenshots the pages in a
-# browser with a stand-in backend (tools/preview). Screenshots are uploaded as artifacts.
+# Checks a change without a local Windows machine: builds on Windows, starts the pet and
+# screenshots it reacting to hook events, and screenshots the pages in a browser with a
+# stand-in backend (tools/preview). Screenshots are uploaded as artifacts. Formatting,
+# lints and unit tests are ci.yml.
 name: Self-check
 
 on:
@@ -25,7 +26,7 @@ env:
 
 jobs:
   windows:
-    name: Windows (check, test, run)
+    name: Windows (build, run)
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -36,22 +37,13 @@ jobs:
           node-version: 22
           cache: npm
 
+      # The same toolchain as ci.yml.
+      - uses: dtolnay/rust-toolchain@1.100
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
           cache-on-failure: true
-
-      - name: node --check
-        shell: pwsh
-        run: Get-ChildItem ui/*.js, scripts/*.mjs | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { exit 1 } }
-
-      - name: cargo check
-        working-directory: src-tauri
-        run: cargo check --release
-
-      - name: cargo test
-        working-directory: src-tauri
-        run: cargo test --release --no-fail-fast
 
       - name: Import animations
         shell: pwsh

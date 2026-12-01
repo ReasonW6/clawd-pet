@@ -182,10 +182,8 @@ pub fn reported(input: &Value) {
     // The same numbers again (the status line runs after every message) are written only
     // now and then, for when they were last confirmed to outlive a restart.
     let same = q.cli.as_ref().is_some_and(|old| old.five == cli.five && old.week == cli.week);
-    if !same || cli.t - q.saved_t >= RESAVE_MS {
-        if save(&st.dir.join(CLI_FILE), &cli) {
-            q.saved_t = cli.t;
-        }
+    if (!same || cli.t - q.saved_t >= RESAVE_MS) && save(&st.dir.join(CLI_FILE), &cli) {
+        q.saved_t = cli.t;
     }
     q.cli = Some(cli);
     let _ = st.app.emit_to("main", "quota", &*q);
@@ -258,10 +256,7 @@ fn relay_path() -> Option<PathBuf> {
 }
 
 fn is_ours(status_line: &Value) -> bool {
-    status_line
-        .get("command")
-        .and_then(Value::as_str)
-        .is_some_and(|c| c.contains(&format!(".clawd-pet/{RELAY}")))
+    status_line.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(&format!(".clawd-pet/{RELAY}")))
 }
 
 pub fn is_installed() -> bool {
@@ -283,7 +278,11 @@ fn git_bash() -> Option<PathBuf> {
         .filter_map(std::env::var_os)
         .map(|d| {
             let d = PathBuf::from(d);
-            if d.ends_with("Local") { d.join("Programs").join("Git") } else { d.join("Git") }
+            if d.ends_with("Local") {
+                d.join("Programs").join("Git")
+            } else {
+                d.join("Git")
+            }
         })
         .map(|g| g.join("bin").join("bash.exe"));
     from_path.into_iter().chain(program_files).find(|p| p.is_file())
