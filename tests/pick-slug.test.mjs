@@ -1,12 +1,7 @@
 // What the pet shows, in order of priority (ui/slug.js). Run with `npm test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import vm from "node:vm";
-
-const ctx = {};
-vm.runInNewContext(readFileSync(new URL("../ui/slug.js", import.meta.url), "utf8"), ctx);
-const { pickSlug } = ctx;
+import { pickSlug } from "../ui/slug.js";
 
 const anims = {
   permission: ["perm"],

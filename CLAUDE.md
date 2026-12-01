@@ -27,7 +27,7 @@ pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out <�
 - `.github/workflows/self-check.yml`（PR 和手动触发，只改 Markdown 和 `docs/` 的 PR 不跑）跑上面最后两样：Windows 上 `tauri build --no-bundle` 后跑 `smoke.ps1`（桌宠有 `~/.clawd-pet/hook-token` 时带上 `X-Clawd-Token`）；Ubuntu 上跑 `shoot.py`。截图作为 artifact 上传，Windows 的截图同时以 base64 写进作业日志（给拿不到 artifact 存储的地方用）。两边都只导入 clawd-400 固定提交（`self-check.yml` 里的 `CLAWD_400_REF`，升级素材时改它）的 GIF 和 manifest，不跑它的渲染引擎，所以桌宠自己的动画（`git_*`、`cc_*`）会缺。
 - `tools/preview/`：`serve.py` 把 ui/ 当网页伺服，在页面脚本前插入 `mock-tauri.js`（命令答默认值，默认配置由 `config-dump` 从 `config.rs` 生成，事件用 `__preview.emit` 发）。服务商、人设、提示词是 `ai.rs` 里的静态数据，离开 Tauri 编不了，假后端只给一份占位的。WebKitGTK 不是 WebView2，字体和细节会有出入；窗口最窄约 447 像素，主窗口截图比真实的 340 宽。
 
-- lint 是 rustfmt（`src-tauri/rustfmt.toml`：行宽 140，尽量少折行）和 clippy，警告也算失败。单元测试写在各模块自己的 `mod tests` 里（`ai`、`collection`、`gaze`、`hotkeys`、`memory`、`quota`、`recap`、`secrets`），`secrets` 读写凭据管理器的那组只在 Windows 上编，其余在 Linux 上也能跑。加 `--release` 是为了和 `cargo check --release`、`npm run build` 走同一套配置，不用再编一遍 debug 版的依赖。`secrets` 的测试读写开发机真实的凭据管理器（`clawd-pet/test-<pid>-*`，测试结束时删掉，失败也删）。前端的测试用 `node:test`，放在 `tests/*.test.mjs`，`npm test` 跑（不用装依赖）；被测的是不碰页面的纯函数，写成普通脚本（如 `ui/slug.js`），测试用 `node:vm` 载入。改完 JS 至少跑一下 `node --check` 和 `npm test`。验证方式主要是 fmt、clippy、单元测试，加上实际运行。
+- lint 是 rustfmt（`src-tauri/rustfmt.toml`：行宽 140，尽量少折行）和 clippy，警告也算失败。单元测试写在各模块自己的 `mod tests` 里（`ai`、`collection`、`gaze`、`hotkeys`、`memory`、`quota`、`recap`、`secrets`），`secrets` 读写凭据管理器的那组只在 Windows 上编，其余在 Linux 上也能跑。加 `--release` 是为了和 `cargo check --release`、`npm run build` 走同一套配置，不用再编一遍 debug 版的依赖。`secrets` 的测试读写开发机真实的凭据管理器（`clawd-pet/test-<pid>-*`，测试结束时删掉，失败也删）。前端的测试用 `node:test`，放在 `tests/*.test.mjs`，`npm test` 跑（不用装依赖）；被测的是不碰页面的纯函数，放在 `ui/` 里的 ES module（`util.js`、`slug.js`、`quota.js`），测试直接 `import`。改完 JS 至少跑一下 `node --check` 和 `npm test`。验证方式主要是 fmt、clippy、单元测试，加上实际运行。
 - `docs/readme/*.gif` 提交在仓库里，四张约 2.4 MB，每重新生成一次历史里就永久多一份，改配图时尽量攒在一起改。
 - `ui/assets/clawd/` 被 gitignore，是生成物；新克隆的仓库要先有素材来源并跑 `import-assets`，否则前端和 `npm run triggers` 都会缺 `manifest.json`。
 - 素材来源有两种，manifest 格式不同，`import-assets` 都能读：
@@ -51,7 +51,7 @@ pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out <�
 Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
 - 后端发给前端的事件：`hook-event`、`permission-request`、`permission-closed`（来自 `server.rs`），`user-event { kind, detail }`（来自 `sysmon.rs` 和 `git.rs`），`ai { id, kind, text }`（来自 `ai.rs`，AI 聊天的流式回复），以及 `config`、`drag-end`、`play`、`play-random`、`shown`；发给设置窗口的有 `memory`（记忆变了，重新读）、`config`（只在聊天改了设置时）、`collected`（桌面上每演一个都发，带 `slug`、`first`、`count`）和 `recap-open`（点了每周小结卡片时带那周的周一；菜单的「回顾…」带空字符串，就是这周）；只发给主窗口的还有 `dream`（做梦开始、结束）、`edges` / `peek` / `peek-push` / `peek-none`（来自 `edges.rs` 和菜单）、`gaze`（来自 `gaze.rs`）、`quota`（来自 `quota.rs`）、`perm-hotkey`（来自 `hotkeys.rs`），以及菜单发的 `quiet`（安静到什么时候，毫秒时间戳，0 是结束）和 `open-chat`。
-- 前端调用的命令都在 `main.rs` 的 `generate_handler!` 里注册；`window.__TAURI__` 是全局对象（`withGlobalTauri`），前端没有打包器和 import。
+- 前端调用的命令都在 `main.rs` 的 `generate_handler!` 里注册；`window.__TAURI__` 是全局对象（`withGlobalTauri`）。前端没有打包器：`pet.js` 以 `<script type="module">` 载入（模块脚本自带 defer，在页面解析完后才跑），用相对路径 `import` 同目录的模块；`anims.js`、`markdown.js` 仍是普通脚本，先于它载入，定义的全局照常可用。
 
 ### Claude Code 联动
 
@@ -121,12 +121,12 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
 ### Claude 额度（`quota.rs`）
 
-5 小时和每周两个窗口用掉的比例，两个来源，都可能没有；后端原样把两边最后的数字（`{ desktop, cli }`）发给主窗口，由 `pet.js` 的 `quotaWindow` 按当前时间合起来：每个窗口取较新的数字，重置时间只有终端给，过了就不再用；终端报过的重置时间已经过了、而手上的数字比它早，就当窗口已重置（0%，「已重置」）。
+5 小时和每周两个窗口用掉的比例，两个来源，都可能没有；后端原样把两边最后的数字（`{ desktop, cli }`）发给主窗口，由 `ui/quota.js` 的 `quotaWindow` 按当前时间合起来（`pet.js` 调它）：每个窗口取较新的数字，重置时间只有终端给，过了就不再用；终端报过的重置时间已经过了、而手上的数字比它早，就当窗口已重置（0%，「已重置」）。
 
 - 桌面版：`<数据目录>\plan-usage-history.json`（数据目录同 `desktop_sessions.rs`），`{"version":2,"samples":[{"t":毫秒,"org":..,"u":{"fh":5 小时 %,"sd":每周 %,..}}]}`，桌面版开着时每次拿到用量就追加一条（至少隔 4.5 分钟，平常 5～15 分钟），只有百分比。用 `notify` 监听数据目录（不递归），文件变了才读最后一条。同时监听新数据目录会出现的地方（`Claude-Data`，它还没有时是 `%LOCALAPPDATA%`；`%APPDATA%`，都不递归），桌宠启动后才装、才第一次运行的桌面版建出数据目录时，`rewatch` 把它加进来（在另开的线程里，不在 notify 的回调线程里加）。只认新建、改名进来的事件：已有的目录里每写一个文件，父目录的监听也会报一次它「改了」。曾试过从用量的起落推算重置时间，每周的重置并不规律，所以不推算。这是桌面版的内部格式，读不到就当没有。
 - 终端：Claude Code 把 `rate_limits.{five_hour,seven_day}.{used_percentage,resets_at（秒）}` 交给 `statusLine` 命令（Pro / Max 才有，会话第一次回复之后才有，窗口过了重置时间就不带了）。桌面版和 IDE 扩展以 `--output-format stream-json` 无界面模式跑 Claude Code，不跑状态栏。设置里的开关（`install` / `uninstall`，状态读 settings.json，不存在配置里）把 `statusLine` 换成 `bash '<~/.clawd-pet/statusline.sh>'`，原来的 `statusLine` 对象存进 `~/.clawd-pet/statusline-original.json`，`padding`、`refreshInterval` 等原样留在新的里；认 `command` 里有 `.clawd-pet/statusline.sh` 的为自己的。中继脚本把原来的命令写成单引号字符串，`eval` 它，输入用 here-string 给；转发用 bash 的 `/dev/tcp` 在后台子 shell 里发 `POST /clawd-pet/status`：Windows 上连一个没人监听的本地端口要约 2 秒才被拒绝，不能让状态栏等它，而 Git Bash 里每起一个进程都要时间，所以除了后台那个子 shell 不起别的进程。`Content-Length` 在 `LC_ALL=C` 下取 `${#input}`，是字节数。中继只能在 Git Bash 里跑，找不到 Git Bash（`CLAUDE_CODE_GIT_BASH_PATH`、PATH 里 git 的同级 `bin\bash.exe`、常见安装位置）就拒绝安装。
 - `/clawd-pet/status` 只取 `rate_limits`，其余（cwd、transcript 路径等）不看；数字变了才写 `~/.clawd-pet/quota.json`；数字没变时，比文件里的时间新出 10 分钟（`RESAVE_MS`）也写一次，重启后才不会把刚确认过的数字当成旧的。
-- 前端：状态标签左边两条 10 格的像素条（`#quota`），悬停显示 `#quota-card`。只在 Claude 开着时显示（`checkClaudeOpen` 算 `claudeOpen`）：桌面版主进程在跑（启动时用 `claude_running` 问一次，等它回来期间来过 `claude-open` / `claude-quit` 就不用它的回答，之后跟着这两个事件；`sysmon::claude_app` 找到还没跟着的进程会顺手跟上，退出时才有 `claude-quit`），或者还有会话（`render` 里每次看一眼；桌面版的也算，可能没跟踪到它的进程），或者终端的状态栏 40 分钟内报过数字（只开状态栏中继、没装 hook 的也看得到；到时由 `renderQuota` 的定时器再看一遍）。关着时也不提醒。40 分钟没更新变灰，24 小时没有就不显示；数字会自己变旧、窗口会自己重置，所以 `renderQuota` 只设一个到下一个变化时刻的 `setTimeout`，不轮询。到 80%、95% 各提醒一次（`ANIMS.quotaNear` / `quotaOut`，记在 `localStorage` 的 `quotaWarned`，回到 50% 以下清零）。
+- 前端：窗口合并、变旧、提醒档位这些不碰页面的算法在 `ui/quota.js`（`tests/quota.test.mjs`），`pet.js` 只管画和提醒。状态标签左边两条 10 格的像素条（`#quota`），悬停显示 `#quota-card`。只在 Claude 开着时显示（`checkClaudeOpen` 算 `claudeOpen`）：桌面版主进程在跑（启动时用 `claude_running` 问一次，等它回来期间来过 `claude-open` / `claude-quit` 就不用它的回答，之后跟着这两个事件；`sysmon::claude_app` 找到还没跟着的进程会顺手跟上，退出时才有 `claude-quit`），或者还有会话（`render` 里每次看一眼；桌面版的也算，可能没跟踪到它的进程），或者终端的状态栏 40 分钟内报过数字（只开状态栏中继、没装 hook 的也看得到；到时由 `renderQuota` 的定时器再看一遍）。关着时也不提醒。40 分钟没更新变灰，24 小时没有就不显示；数字会自己变旧、窗口会自己重置，所以 `renderQuota` 只设一个到下一个变化时刻的 `setTimeout`，不轮询。到 80%、95% 各提醒一次（`ANIMS.quotaNear` / `quotaOut`，记在 `localStorage` 的 `quotaWarned`，回到 50% 以下清零）。
 
 ### 前端（`ui/`）
 

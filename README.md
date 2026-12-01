@@ -281,6 +281,7 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 | [`ui/anims.js`](ui/anims.js) | 「剧本」：每种状态、场景、作息、情绪、节日、系统事件播哪些动画 |
 | [`ui/pet.js`](ui/pet.js) | 状态机：会话、场景调度、情绪、睡眠、互动、气泡、额度 |
 | [`ui/settings.html`](ui/settings.html) | 设置窗口 |
+| [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) | 不碰页面的纯函数（时间工具、挑动画、额度计算），`npm test` 测它们 |
 | [`ui/markdown.js`](ui/markdown.js) | 把聊天回复的 Markdown 和公式画成 HTML |
 | [`src-tauri/src/main.rs`](src-tauri/src/main.rs) | 窗口、托盘、鼠标穿透、配置 |
 | [`src-tauri/src/server.rs`](src-tauri/src/server.rs) | 接收 hook 的本地 HTTP 服务，挂起权限请求 |

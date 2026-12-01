@@ -1,5 +1,5 @@
 //! How much of the user's Claude plan is used up: the 5-hour window and the weekly one.
-//! Two sources, either may be missing; the page puts them together (pet.js `quotaWindow`).
+//! Two sources, either may be missing; the page puts them together (`quotaWindow` in ui/quota.js).
 //!
 //! - The desktop app samples the usage every 5 to 15 minutes while it runs, into
 //!   `plan-usage-history.json` in its data folder: percentages only, no reset times. That

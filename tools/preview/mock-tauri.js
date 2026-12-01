@@ -12,6 +12,15 @@
     if (!/^ResizeObserver loop/.test(e.message)) errors.push(String(e.message || e));
   });
   addEventListener("unhandledrejection", (e) => errors.push(String(e.reason?.stack || e.reason)));
+  // A script that fails to load (a module whose import 404s, say) fires "error" on its
+  // own element, which doesn't bubble: catch it on the way down.
+  addEventListener(
+    "error",
+    (e) => {
+      if (e.target instanceof HTMLScriptElement) errors.push(`script failed to load: ${e.target.src}`);
+    },
+    true,
+  );
   const xhr = new XMLHttpRequest();
   xhr.open("GET", "/__preview/default-config.json", false);
   xhr.send();
