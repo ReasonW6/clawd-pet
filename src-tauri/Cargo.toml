@@ -19,6 +19,8 @@ rfd = "0.15"
 # system proxy settings, for the AI chat.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
 base64 = "0.23"
+# The version already in the tree; random bytes for the local server's token.
+getrandom = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 # The screenshots the chat can look at (screen.rs) are taken only on Windows.

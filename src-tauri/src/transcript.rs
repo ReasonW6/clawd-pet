@@ -275,6 +275,30 @@ fn forget_stale(st: &State) {
     }
 }
 
+/// Whether a hook's `transcript_path` is one to read and watch: a `.jsonl` under Claude
+/// Code's `projects` folder, links followed. Anything can send the server a path.
+pub fn allowed(path: &Path) -> bool {
+    under(path, &crate::hooks::claude_dir().join("projects"))
+}
+
+fn under(path: &Path, root: &Path) -> bool {
+    use std::path::Component;
+    if !path.is_absolute() || path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("jsonl")) {
+        return false;
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        return false;
+    }
+    // A session's file, or even its folder, may not be there yet at its start: the part
+    // that is there is resolved, and nothing below it can be a link yet.
+    let Some(there) = path.ancestors().find(|a| a.exists()) else { return false };
+    let (Ok(real), Ok(rest), Ok(root)) = (there.canonicalize(), path.strip_prefix(there), root.canonicalize()) else {
+        return false;
+    };
+    let real = real.join(rest);
+    real.starts_with(&root) && real != root
+}
+
 /// The watcher may report a path with different case or separators than the hook.
 fn key(path: &Path) -> String {
     path.to_string_lossy().replace('/', "\\").to_lowercase()
@@ -417,5 +441,36 @@ fn is_interrupt(v: &Value) -> bool {
         Value::String(s) => s.starts_with(MARKER),
         Value::Array(items) => items.iter().any(|i| i["type"] == "text" && i["text"].as_str().is_some_and(|t| t.starts_with(MARKER))),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_transcripts_under_the_projects_folder() {
+        let base = std::env::temp_dir().join(format!("clawd-pet-transcripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("projects");
+        let project = root.join("C--code-pet");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("a.jsonl"), "").unwrap();
+        std::fs::write(base.join("secret.jsonl"), "").unwrap();
+
+        assert!(under(&project.join("a.jsonl"), &root));
+        // Not written yet, nor its folder.
+        assert!(under(&project.join("b.jsonl"), &root));
+        assert!(under(&root.join("new-project").join("c.jsonl"), &root));
+        assert!(!under(&project.join("a.txt"), &root));
+        assert!(!under(&project.join("..").join("..").join("secret.jsonl"), &root));
+        assert!(!under(&base.join("secret.jsonl"), &root));
+        assert!(!under(Path::new("relative/a.jsonl"), &root));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&base, project.join("out")).unwrap();
+            assert!(!under(&project.join("out").join("secret.jsonl"), &root));
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

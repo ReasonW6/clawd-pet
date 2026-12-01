@@ -4,12 +4,17 @@
 //! vault's. The front end never sees a key: `hide` takes them out of the config it gets,
 //! `keep` puts back the ones config.json holds when it sends the config back, and
 //! `status` tells the settings page which keys there are, by their last characters.
+//!
+//! A provider's key goes only to the address it was saved for (`bind`, in
+//! `~/.clawd-pet/key-urls.json`, which the front end can't write): the address can be
+//! changed through `set_config`, and a page that got to call that could otherwise have
+//! the key sent wherever it likes. After a change of address the key is filled in again.
 
 use crate::config::{AiConfig, Config};
 use crate::lock::Locked;
 use crate::log::OrLog;
 use serde_json::{json, Map, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// What `which` is for Exa's key; anything else is a provider id.
@@ -22,6 +27,9 @@ static TROUBLE: Mutex<Option<String>> = Mutex::new(None);
 /// One change to the vault at a time from this process (`migrate`, `set`, `rename`): a key
 /// is written and read back, or moved, with no other change landing in between.
 static VAULT: Mutex<()> = Mutex::new(());
+
+/// Where each key may go: the file, and provider id -> address.
+static BOUND: Mutex<Option<(PathBuf, Map<String, Value>)>> = Mutex::new(None);
 
 fn target(which: &str) -> String {
     format!("{PREFIX}{which}")
@@ -158,12 +166,97 @@ pub fn rename(ai: &mut AiConfig, from: &str, to: &str) -> Result<bool, String> {
         store(to, &key)?;
         cred::delete(&target(from))?;
     }
+    if let Some(base) = bound(from) {
+        bind(to, &base);
+        unbind(from);
+    }
     let key = plain_mut(ai, from).map(std::mem::take).unwrap_or_default();
     if key.is_empty() {
         return Ok(false);
     }
     ai.profiles.entry(to.to_owned()).or_default().api_key = key;
     Ok(true)
+}
+
+/// Reads where the keys may go, from `dir`. A build before this one tied a key that
+/// used its provider's built-in address to that address itself; `builtin(which,
+/// address)` tells such an address, and it becomes "" as `bind` now has it.
+pub fn load_bindings(dir: &Path, builtin: impl Fn(&str, &str) -> bool) {
+    let path = dir.join("key-urls.json");
+    let mut map = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Map<String, Value>>(&b).ok()).unwrap_or_default();
+    let old = rewrite_builtin(&mut map, builtin);
+    *BOUND.locked() = Some((path, map));
+    if old {
+        change_bindings(|_| ());
+    }
+}
+
+/// Puts "" for each address `builtin` tells; whether there was any.
+fn rewrite_builtin(map: &mut Map<String, Value>, builtin: impl Fn(&str, &str) -> bool) -> bool {
+    let mut any = false;
+    for (which, address) in map.iter_mut() {
+        if address.as_str().is_some_and(|a| !a.is_empty() && builtin(which, a)) {
+            *address = json!("");
+            any = true;
+        }
+    }
+    any
+}
+
+/// The address `which`'s key was saved for, if it is known.
+pub fn bound(which: &str) -> Option<String> {
+    let bound = BOUND.locked();
+    bound.as_ref()?.1.get(which)?.as_str().map(str::to_owned)
+}
+
+/// Lets `which`'s key go to `base` (and nowhere else) from now on; "" is the provider's
+/// built-in address.
+pub fn bind(which: &str, base: &str) {
+    change_bindings(|m| {
+        m.insert(which.to_owned(), json!(same_base_form(base)));
+    });
+}
+
+pub fn unbind(which: &str) {
+    change_bindings(|m| {
+        m.remove(which);
+    });
+}
+
+fn change_bindings(f: impl FnOnce(&mut Map<String, Value>)) {
+    let mut bound = BOUND.locked();
+    let Some((path, map)) = bound.as_mut() else { return };
+    f(map);
+    if let Ok(text) = serde_json::to_string_pretty(map) {
+        // A failure is logged there; the bindings in memory still hold.
+        let _ = crate::memory::write(path, &text);
+    }
+}
+
+/// At start: keys saved before keys had an address get the one their provider has
+/// now (`ai::key_address`), before anything can change it. A key whose provider has no
+/// address, or isn't in the config at all, stays unbound and isn't sent until it's typed
+/// in again.
+pub fn bind_unbound(ai: &AiConfig, address_of: impl Fn(&str) -> Option<String>) {
+    let vault = cred::list(PREFIX).unwrap_or_default().into_iter().map(|(which, _)| which);
+    let plain = ai.profiles.iter().filter(|(_, p)| !p.api_key.trim().is_empty()).map(|(id, _)| id.clone());
+    for which in vault.chain(plain) {
+        if which != EXA && bound(&which).is_none() {
+            if let Some(address) = address_of(&which) {
+                bind(&which, &address);
+            }
+        }
+    }
+}
+
+/// An address as compared: no surrounding spaces or trailing slashes, any case.
+fn same_base_form(base: &str) -> String {
+    base.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// Whether a key saved for `bound` may go to `base`.
+pub fn may_go(bound: &str, base: &str) -> bool {
+    same_base_form(bound) == same_base_form(base)
 }
 
 /// Gives `ai`, as the settings page sent it (without keys), the keys config.json holds
@@ -447,6 +540,23 @@ mod tests {
 #[cfg(test)]
 mod file_tests {
     use super::*;
+
+    #[test]
+    fn a_key_goes_only_where_it_was_saved_for() {
+        assert!(may_go("https://api.openai.com/v1", "https://API.openai.com/v1/ "));
+        assert!(may_go("https://api.openai.com/v1/", "https://api.openai.com/v1"));
+        assert!(!may_go("https://api.openai.com/v1", "http://api.openai.com/v1"));
+        assert!(!may_go("https://api.openai.com/v1", "https://api.openai.com.evil.example/v1"));
+    }
+
+    #[test]
+    fn old_bindings_to_built_in_addresses_become_empty() {
+        let builtin = |which: &str, address: &str| which == "a" && may_go(address, "https://a.example/v1");
+        let mut map = json!({ "a": "https://a.example/v1", "b": "https://a.example/v1", "c": "" }).as_object().unwrap().clone();
+        assert!(rewrite_builtin(&mut map, builtin));
+        assert_eq!(Value::Object(map.clone()), json!({ "a": "", "b": "https://a.example/v1", "c": "" }));
+        assert!(!rewrite_builtin(&mut map, builtin));
+    }
 
     #[test]
     fn strips_keys_from_an_old_config() {

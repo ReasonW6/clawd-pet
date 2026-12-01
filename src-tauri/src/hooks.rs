@@ -2,6 +2,7 @@
 //! Our entries are recognised by their URL prefix, so other hooks are never touched.
 
 use crate::lock::Locked;
+use crate::log::OrLog;
 use crate::server::PORT;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -39,23 +40,73 @@ fn base_url() -> String {
     format!("http://127.0.0.1:{PORT}/clawd-pet/")
 }
 
-pub fn settings_path() -> PathBuf {
+/// Claude Code's own folder: `CLAUDE_CONFIG_DIR`, or `~/.claude`.
+pub fn claude_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
-        return PathBuf::from(dir).join("settings.json");
+        return PathBuf::from(dir);
     }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).unwrap_or_default();
-    PathBuf::from(home).join(".claude").join("settings.json")
+    PathBuf::from(home).join(".claude")
+}
+
+pub fn settings_path() -> PathBuf {
+    claude_dir().join("settings.json")
 }
 
 fn hook(route: &str, timeout: u32) -> Value {
+    let mut headers = Map::new();
+    headers.insert("X-Clawd-Entry".into(), json!("$CLAUDE_CODE_ENTRYPOINT"));
+    headers.insert(crate::token::HEADER.into(), json!(crate::token::get()));
     json!({
         "type": "http",
         "url": format!("{}{route}", base_url()),
         "timeout": timeout,
-        // Lets the pet tell terminal / Desktop app / IDE sessions apart.
-        "headers": { "X-Clawd-Entry": "$CLAUDE_CODE_ENTRYPOINT" },
+        // The entry lets the pet tell terminal / Desktop app / IDE sessions apart; the
+        // token tells the server the request comes from a hook (token.rs).
+        "headers": headers,
         "allowedEnvVars": ["CLAUDE_CODE_ENTRYPOINT"]
     })
+}
+
+/// Puts the current token on each of our hooks that lacks it. Gives back whether
+/// one did.
+fn add_token(hooks: &mut Map<String, Value>) -> bool {
+    let mut changed = false;
+    let ours = hooks
+        .values_mut()
+        .filter_map(Value::as_array_mut)
+        .flatten()
+        .filter_map(|g| g.get_mut("hooks").and_then(Value::as_array_mut))
+        .flatten()
+        .filter(|h| is_ours(h));
+    for h in ours {
+        let Some(o) = h.as_object_mut() else { continue };
+        let headers = o.entry("headers").or_insert_with(|| json!({}));
+        if !headers.is_object() {
+            *headers = json!({});
+        }
+        if headers[crate::token::HEADER] != crate::token::get() {
+            headers[crate::token::HEADER] = json!(crate::token::get());
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// At start: hooks the user installed with an older pet, or before the token file was
+/// made again, get the token. The only change made to settings.json without the user
+/// turning a setting on or off, and only to hooks they have turned on. Gives back
+/// whether there were such hooks: sessions running now still send what they read
+/// when they started (token.rs).
+pub fn upgrade() -> bool {
+    let _lock = lock_settings();
+    let Ok(mut v) = read_settings() else { return false };
+    let Some(hooks) = v.get_mut("hooks").and_then(Value::as_object_mut) else { return false };
+    if !add_token(hooks) {
+        return false;
+    }
+    write_settings(&v).or_log("add the token to the hooks");
+    true
 }
 
 fn is_ours(h: &Value) -> bool {
@@ -142,4 +193,33 @@ pub fn uninstall() -> Result<(), String> {
         }
     }
     write_settings(&v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_token_goes_on_our_hooks_only() {
+        let mut v = json!({
+            "PreToolUse": [
+                { "hooks": [
+                    { "type": "http", "url": format!("{}event", base_url()), "headers": { "X-Clawd-Entry": "$CLAUDE_CODE_ENTRYPOINT" } },
+                    { "type": "command", "command": "echo hi" }
+                ] }
+            ],
+            "PermissionRequest": [ { "hooks": [ { "type": "http", "url": format!("{}permission", base_url()) } ] } ],
+            "Stop": [ { "hooks": [ { "type": "http", "url": "http://example.com/hook" } ] } ]
+        });
+        let hooks = v.as_object_mut().unwrap();
+        assert!(add_token(hooks));
+        let token = crate::token::get();
+        assert_eq!(v["PreToolUse"][0]["hooks"][0]["headers"][crate::token::HEADER], token);
+        assert_eq!(v["PreToolUse"][0]["hooks"][0]["headers"]["X-Clawd-Entry"], "$CLAUDE_CODE_ENTRYPOINT");
+        assert_eq!(v["PreToolUse"][0]["hooks"][1], json!({ "type": "command", "command": "echo hi" }));
+        assert_eq!(v["PermissionRequest"][0]["hooks"][0]["headers"][crate::token::HEADER], token);
+        assert_eq!(v["Stop"][0]["hooks"][0].get("headers"), None);
+        // Already there: nothing to write.
+        assert!(!add_token(v.as_object_mut().unwrap()));
+    }
 }

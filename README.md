@@ -84,6 +84,7 @@ Claude Code ──HTTP hook──▶ 127.0.0.1:23490（Rust）──事件──
 
 - 安装联动会往 `~/.claude/settings.json` 写一组 `type: "http"` 的 hook。第一次改之前备份为 `settings.json.clawd-pet.bak`；只增删 URL 以 `http://127.0.0.1:23490/clawd-pet/` 开头的条目，不碰别的 hook。
 - 请求头 `X-Clawd-Entry` 带上 `$CLAUDE_CODE_ENTRYPOINT`，用来区分终端、桌面版和 VS Code。标签显示会话标题（桌面版侧边栏里的名字，或 `/rename` 起的名字）。
+- 本机任何程序（包括浏览器里的网页）都连得上这个端口，所以 hook 还带一个随机口令 `X-Clawd-Token`（第一次启动时生成，存在 `~/.clawd-pet/hook-token`）。没有口令、Host 不是 `127.0.0.1:23490`、或者带着网页才有的 `Origin` 头的请求一律不收；会话记录也只读 `~/.claude/projects` 下的。旧版本装的 hook 没有口令，启动时会自动补上；已经开着的 Claude Code 会话要重开才读到新 hook，在那之前（最多 12 小时）没带口令的请求照收。自己手写的 hook 要加上这个请求头。
 - `PermissionRequest` 会挂起连接，等你在气泡里作答。在终端里先答了，Claude Code 会断开连接；桌面版不会断开，所以桌宠看后面发生的事：命令开始跑、那次调用跑完、会话记录里出现拒绝的结果、这一轮结束或被叫停，都会把气泡收起。
 - 中断和 Claude 说的话 hook 都不会报，桌宠在一轮进行中读会话记录（transcript）补上：只读中断标记和每段回复的第一行，全部在本机。
 - 分支会话的来源、切到会话，用的是桌面版自己的会话记录和 Windows UI Automation。这些都是桌面版的内部格式，读不到就退回到不知道来源、只把窗口叫到前台。
@@ -161,7 +162,7 @@ Claude 没活给它的时候，它一段一段地演小场景（戴厨师帽 →
 - **回复排版**：Markdown、代码块、表格、链接、[KaTeX](https://katex.org) 公式都能显示。
 - **服务商**：Anthropic、OpenAI、Gemini、xAI、Mistral、Groq、OpenRouter、DeepSeek、Kimi、智谱、通义千问、豆包、硅基流动、MiniMax、腾讯混元、百度千帆、阶跃星辰、Ollama、LM Studio，以及任意 OpenAI / Anthropic 兼容接口。推理档位按各家文档、按模型列出，文档没写的模型给低、中、高三档。「试一下」能直接测密钥和模型通不通。
 - **思维链**：有的模型把思考过程写在回复正文里（`<think>…</think>` 这类），会被去掉，只显示回答。
-- **密钥**存在 Windows 凭据管理器里（`clawd-pet/<服务商>`），不写进配置文件；设置页只显示最后 4 位。
+- **密钥**存在 Windows 凭据管理器里（`clawd-pet/<服务商>`），不写进配置文件；设置页只显示最后 4 位。密钥只发往填它时的 API 地址，改了地址要重新填一次。
 
 <details>
 <summary><b>联网和看屏幕的安全设计</b></summary>
@@ -241,10 +242,12 @@ Claude 没活给它的时候，它一段一段地演小场景（戴厨师帽 →
 | `%USERPROFILE%\.clawd-pet\memory\` | 记忆笔记和关系 |
 | `%USERPROFILE%\.clawd-pet\recap.json` | 回顾的统计，保留约半年 |
 | `%USERPROFILE%\.clawd-pet\collection.json` | 动画图鉴 |
+| `%USERPROFILE%\.clawd-pet\hook-token` | 本地服务的口令，hook 和状态栏中继带着它 |
+| `%USERPROFILE%\.clawd-pet\key-urls.json` | 每个密钥只发往的地址（不含密钥） |
 | `%USERPROFILE%\.clawd-pet\clawd-pet.log` | 出错记录（只记哪一步失败、为什么，不特意记你说的话和做的事，但可能带着文件路径（里面有 Windows 用户名）和 AI 服务商报错的开头几十个字；满 512 KB 换成 `.log.old`，两个加起来不超过 1 MB）。桌宠哪里不对劲时，把它附上来就好 |
 | Windows 凭据管理器 `clawd-pet/*` | API 密钥 |
 
-`~/.claude/settings.json` 的 hook、状态栏和全局 git 配置，只在你点开关时才改，关掉开关就恢复原样；改 `settings.json` 之前会先备份。
+`~/.claude/settings.json` 的 hook、状态栏和全局 git 配置，只在你点开关时才改，关掉开关就恢复原样；改 `settings.json` 之前会先备份。唯一的例外是旧版本装的 hook 在启动时补上口令（只改桌宠自己的条目）。
 
 ## 修改动画
 
