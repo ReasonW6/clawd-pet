@@ -23,7 +23,7 @@ pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out <�
 ```
 
 - `.github/workflows/ci.yml`（推到 main、PR 和手动触发；PR 上新的推送会取消旧的运行，main 上的不取消）：Windows 上跑 `node --check`（`ui/`、`scripts/`、`tests/`、`tools/preview/` 的脚本）、`npm test`、`cargo fmt --check`（连同 config-dump）、`cargo clippy -D warnings`、`cargo test`；Ubuntu 上跑 clippy 和 test，编的是各个 `cfg` 里非 Windows 的分支，别处都不编它们，config-dump 的 clippy 也在这里。
-- CI 的 Rust 固定在 1.100（`dtolnay/rust-toolchain@1.100`，两个工作流都是），免得新的 stable 带来新 lint、所有 PR 一起变红；升级单独开 PR 改版本号、顺带修新警告。`Cargo.toml` 的 `rust-version` 是 1.88（用到了 `as_chunks`），clippy 的 `incompatible_msrv` 据此查用了更新的 API 没有。config-dump 有自己的 `rustfmt.toml`，和 `src-tauri/rustfmt.toml` 一样（它经 `#[path]` 也格式化 config.rs），改一个要同步另一个。
+- CI 的 Rust 固定在 1.100（`dtolnay/rust-toolchain@1.100`，两个工作流都是），免得新的 stable 带来新 lint、所有 PR 一起变红；升级单独开 PR 改版本号、顺带修新警告。`Cargo.toml` 的 `rust-version` 是 1.92（tauri 2.13、rfd 0.18 要求的最低版本），clippy 的 `incompatible_msrv` 据此查用了更新的 API 没有。config-dump 有自己的 `rustfmt.toml`，和 `src-tauri/rustfmt.toml` 一样（它经 `#[path]` 也格式化 config.rs），改一个要同步另一个。
 - `.github/workflows/self-check.yml`（PR 和手动触发，只改 Markdown 和 `docs/` 的 PR 不跑）跑上面最后两样：Windows 上 `tauri build --no-bundle` 后跑 `smoke.ps1`（桌宠有 `~/.clawd-pet/hook-token` 时带上 `X-Clawd-Token`）；Ubuntu 上跑 `shoot.py`。截图作为 artifact 上传，Windows 的截图同时以 base64 写进作业日志（给拿不到 artifact 存储的地方用）。两边都只导入 clawd-400 固定提交（`self-check.yml` 里的 `CLAWD_400_REF`，升级素材时改它）的 GIF 和 manifest，不跑它的渲染引擎，所以桌宠自己的动画（`git_*`、`cc_*`）会缺。
 - `tools/preview/`：`serve.py` 把 ui/ 当网页伺服，在页面脚本前插入 `mock-tauri.js`（命令答默认值，默认配置由 `config-dump` 从 `config.rs` 生成，事件用 `__preview.emit` 发）。服务商、人设、提示词是 `ai.rs` 里的静态数据，离开 Tauri 编不了，假后端只给一份占位的。WebKitGTK 不是 WebView2，字体和细节会有出入；窗口最窄约 447 像素，主窗口截图比真实的 340 宽。
 
