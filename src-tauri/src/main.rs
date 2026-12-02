@@ -22,6 +22,7 @@ mod server;
 mod sysmon;
 mod token;
 mod transcript;
+mod update;
 
 use crate::lock::Locked;
 use crate::log::OrLog;
@@ -421,6 +422,22 @@ fn autostart_set(enable: bool) -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn update_get(app: AppHandle) -> update::Status {
+    update::status(&app)
+}
+
+#[tauri::command]
+async fn update_check(app: AppHandle) {
+    update::check(app).await
+}
+
+/// Returns only if the installer didn't start.
+#[tauri::command]
+fn update_install() -> Result<(), String> {
+    update::install()
+}
+
+#[tauri::command]
 fn open_settings(app: AppHandle) {
     show_settings(&app);
 }
@@ -792,14 +809,19 @@ fn show_settings(app: &AppHandle) {
     });
 }
 
+/// Everything kept in memory, to disk: before quitting, and before an update's installer.
+fn save_all(app: &AppHandle) {
+    app.state::<AppState>().save();
+    memory::flush();
+    recap::flush();
+    collection::flush(true);
+    log::flush();
+}
+
 fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "quit" => {
-            app.state::<AppState>().save();
-            memory::flush();
-            recap::flush();
-            collection::flush(true);
-            log::flush();
+            save_all(app);
             app.exit(0);
         }
         "toggle_visible" => {
@@ -1040,6 +1062,7 @@ fn spawn_background_loop(app: AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_config,
             set_config,
@@ -1063,6 +1086,9 @@ fn main() {
             statusline_set,
             autostart_get,
             autostart_set,
+            update_get,
+            update_check,
+            update_install,
             open_settings,
             pick_folder,
             pick_program,
@@ -1168,6 +1194,11 @@ fn main() {
             });
             app.state::<AppState>().rewatch();
             autostart::refresh();
+            update::init(save_all);
+            update::spawn(handle.clone(), {
+                let config = config.clone();
+                move || config.locked().auto_update
+            });
             sysmon::spawn_poller(events.clone(), config.clone());
             transcript::init(handle.clone());
             hotkeys::start(handle.clone(), &cfg.hotkeys);

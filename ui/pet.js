@@ -968,6 +968,17 @@ function cancelLife() {
 
 const firedNudges = new Set();
 
+/** A new version downloaded (update.rs), put in once nothing is going on. */
+let updateReady = null;
+
+function installUpdate() {
+  const version = updateReady;
+  updateReady = null;
+  toast(`要换上新版本 v${version} 啦，马上回来～`, { ms: 4000 });
+  // Comes back only if the installer didn't start; then it waits a while to try again.
+  setTimeout(() => invoke("update_install").catch(() => setTimeout(() => (updateReady ??= version), 60 * MIN)), 3000);
+}
+
 function tick() {
   const t = now();
   const d = new Date();
@@ -998,6 +1009,7 @@ function tick() {
 
   const calm = !lead && !perms.length && !oneShot && !dragging && !chat;
   if (!calm) nextSceneAt = Math.max(nextSceneAt, t + CALM_AFTER_MS);
+  if (calm && updateReady && config.autoUpdate && !toastText && !quiet()) return installUpdate();
   const win = sleepWindowAt(d);
   if (asleep && !win) {
     wakeUp(d);
@@ -3165,6 +3177,7 @@ async function boot() {
   await listen("config", (e) => applyConfig(e.payload));
   await listen("play-random", () => playRandom());
   await listen("quiet", (e) => setQuiet(e.payload));
+  await listen("update", (e) => (updateReady = e.payload.phase === "ready" ? e.payload.version : null));
   await listen("open-chat", () => config.ai.enabled && openChat());
   await listen("shown", (e) => setShown(e.payload));
   await listen("play", (e) => {

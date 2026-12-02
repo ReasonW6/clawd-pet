@@ -274,6 +274,9 @@ pub struct Config {
     pub hide_in_fullscreen: bool,
     /// Programs (file names like "chrome.exe") that don't hide the pet when full-screen.
     pub fullscreen_exclude: Vec<String>,
+    /// Check for a new version every few hours, download it and install it when nothing
+    /// is going on (update.rs).
+    pub auto_update: bool,
     pub sys: SysConfig,
     pub ai: AiConfig,
     pub memory: MemoryConfig,
@@ -305,6 +308,7 @@ impl Default for Config {
             alone_minutes: 5,
             hide_in_fullscreen: true,
             fullscreen_exclude: BROWSERS.iter().chain(VIDEO_PLAYERS).map(|p| p.to_string()).collect(),
+            auto_update: true,
             sys: SysConfig::default(),
             ai: AiConfig::default(),
             memory: MemoryConfig::default(),

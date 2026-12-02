@@ -234,7 +234,7 @@ Claude 没活给它的时候，它一段一段地演小场景（戴厨师帽 →
 
 ## 隐私与数据
 
-全部数据都在本机，桌宠自己不联网。只有打开 AI 聊天后，聊天内容（和你允许时的截图、记忆笔记）才会发给你选的服务商，搜索词发给 Exa。
+全部数据都在本机。桌宠自己只在检查更新时连 GitHub，只下载、不上传（设置的「关于」里可以关掉自动更新）。只有打开 AI 聊天后，聊天内容（和你允许时的截图、记忆笔记）才会发给你选的服务商，搜索词发给 Exa。
 
 | 位置 | 内容 |
 |---|---|
@@ -277,6 +277,20 @@ python ../clawd-400-src/render.py scenes/claude.py --out <目录> --sheet
 
 README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成。
 
+## 发布新版本
+
+推一个 `v*` 标签，`.github/workflows/release.yml` 就会在 GitHub Actions 里导入全部动画（包括桌宠自己的）、打包、签名，发到 GitHub Releases；装着的桌宠从那里的 `latest.json` 发现新版本，自动更新。
+
+1. 把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 里的版本号改成新的（三个要一样，工作流会核对），提交、推到 main。
+2. 打一个带说明的标签并推上去，说明就是更新日志，设置的「关于」里也会显示：
+
+   ```bash
+   git tag -a v0.2.0 -m "这一版改了什么"
+   git push origin v0.2.0
+   ```
+
+更新包用 Tauri 的更新密钥签名：公钥在 `tauri.conf.json` 的 `plugins.updater.pubkey`，私钥放在仓库的 Actions secret `TAURI_SIGNING_PRIVATE_KEY`（有密码再加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）。私钥丢了，已经装着的桌宠就再也收不到更新，要另外备份好。`npm run build` 不签名，打出的安装包照常能装。
+
 ## 项目结构
 
 | 路径 | 内容 |
@@ -295,6 +309,7 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 | [`src-tauri/src/memory.rs`](src-tauri/src/memory.rs) · [`recap.rs`](src-tauri/src/recap.rs) · [`collection.rs`](src-tauri/src/collection.rs) | 记忆、回顾、动画图鉴 |
 | [`src-tauri/src/sysmon.rs`](src-tauri/src/sysmon.rs) · [`git.rs`](src-tauri/src/git.rs) | 系统联动、Git 感知 |
 | [`src-tauri/src/edges.rs`](src-tauri/src/edges.rs) · [`gaze.rs`](src-tauri/src/gaze.rs) · [`autostart.rs`](src-tauri/src/autostart.rs) | 屏幕边缘和躲边、眼睛跟着鼠标、开机自启 |
+| [`src-tauri/src/update.rs`](src-tauri/src/update.rs) | 检查、下载、安装更新 |
 | [`scenes/`](scenes) | 桌宠自己的动画（用 Clawd 400 的引擎渲染） |
 | [`scripts/`](scripts) · [`docs/`](docs) | 导入素材、生成触发一览和 README 配图 |
 

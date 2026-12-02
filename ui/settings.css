@@ -1982,3 +1982,16 @@ button.danger:hover {
   height: 56px;
   image-rendering: pixelated;
 }
+
+/* ------------------------------------------------ about */
+
+#update-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+  transform: none;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.14);
+}
+
+#update-notes {
+  white-space: pre-line;
+}

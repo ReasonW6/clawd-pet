@@ -25,6 +25,7 @@ pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out <�
 - `.github/workflows/ci.yml`（推到 main、PR 和手动触发；PR 上新的推送会取消旧的运行，main 上的不取消）：Windows 上跑 `node --check`（`ui/`、`scripts/`、`tests/`、`tools/preview/` 的脚本）、`npm test`、`cargo fmt --check`（连同 config-dump）、`cargo clippy -D warnings`、`cargo test`；Ubuntu 上跑 clippy 和 test，编的是各个 `cfg` 里非 Windows 的分支，别处都不编它们，config-dump 的 clippy 也在这里。
 - CI 的 Rust 固定在 1.100（`dtolnay/rust-toolchain@1.100`，两个工作流都是），免得新的 stable 带来新 lint、所有 PR 一起变红；升级单独开 PR 改版本号、顺带修新警告。`Cargo.toml` 的 `rust-version` 是 1.88（用到了 `as_chunks`），clippy 的 `incompatible_msrv` 据此查用了更新的 API 没有。config-dump 有自己的 `rustfmt.toml`，和 `src-tauri/rustfmt.toml` 一样（它经 `#[path]` 也格式化 config.rs），改一个要同步另一个。
 - `.github/workflows/self-check.yml`（PR 和手动触发，只改 Markdown 和 `docs/` 的 PR 不跑）跑上面最后两样：Windows 上 `tauri build --no-bundle` 后跑 `smoke.ps1`（桌宠有 `~/.clawd-pet/hook-token` 时带上 `X-Clawd-Token`）；Ubuntu 上跑 `shoot.py`。截图作为 artifact 上传，Windows 的截图同时以 base64 写进作业日志（给拿不到 artifact 存储的地方用）。两边都只导入 clawd-400 固定提交（`self-check.yml` 里的 `CLAWD_400_REF`，升级素材时改它）的 GIF 和 manifest，不跑它的渲染引擎，所以桌宠自己的动画（`git_*`、`cc_*`）会缺。
+- `.github/workflows/release.yml`（推 `v*` 标签时）：核对标签和 `package.json`、`Cargo.toml`、`tauri.conf.json` 三处版本号一样，用固定提交的 clawd-400 克隆完整导入动画（装 Pillow，连桌宠自己的 `scenes/` 一起渲染），`tauri build` 时用 `--config` 打开 `createUpdaterArtifacts`（只在这里开：没有私钥时 `npm run build` 会因它失败），把安装包改名成不带空格的 `clawd-pet_<版本>_x64-setup.exe`，连同 `.sig` 和手写的 `latest.json`（`notes` 是标签说明）发成 Release。签名私钥在仓库 secret `TAURI_SIGNING_PRIVATE_KEY`，公钥是 `tauri.conf.json` 的 `plugins.updater.pubkey`；`CLAWD_400_REF` 和 `self-check.yml` 的要一起改。
 - `tools/preview/`：`serve.py` 把 ui/ 当网页伺服，在页面脚本前插入 `mock-tauri.js`（命令答默认值，默认配置由 `config-dump` 从 `config.rs` 生成，事件用 `__preview.emit` 发）。服务商、人设、提示词是 `ai.rs` 里的静态数据，离开 Tauri 编不了，假后端只给一份占位的。WebKitGTK 不是 WebView2，字体和细节会有出入；窗口最窄约 447 像素，主窗口截图比真实的 340 宽。
 
 - lint 是 rustfmt（`src-tauri/rustfmt.toml`：行宽 140，尽量少折行）和 clippy，警告也算失败。单元测试写在各模块自己的 `mod tests` 里（`ai`、`collection`、`gaze`、`hotkeys`、`memory`、`quota`、`recap`、`secrets`），`secrets` 读写凭据管理器的那组只在 Windows 上编，其余在 Linux 上也能跑。加 `--release` 是为了和 `cargo check --release`、`npm run build` 走同一套配置，不用再编一遍 debug 版的依赖。`secrets` 的测试读写开发机真实的凭据管理器（`clawd-pet/test-<pid>-*`，测试结束时删掉，失败也删）。前端的测试用 `node:test`，放在 `tests/*.test.mjs`，`npm test` 跑（不用装依赖）；被测的是不碰页面的纯函数，放在 `ui/` 里的 ES module（`util.js`、`slug.js`、`quota.js`），测试直接 `import`。改完 JS 至少跑一下 `node --check` 和 `npm test`。验证方式主要是 fmt、clippy、单元测试，加上实际运行。
@@ -201,6 +202,13 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 - `log::init` 在单实例检查之后、建好数据目录就调，同时装 panic hook（接在默认 hook 前面）。在那之前的错误只进 stderr。
 - 失败了就算了的调用（发给窗口的事件、监听文件夹、开关 hook / 状态栏 / git / 自启动、凭据管理器、聊天和记忆整理出错）不再 `let _ =`，改用 `.or_log("做什么")`（`log::OrLog`）或 `log::error`。`memory::write` 自己记失败，走它的（记忆、图鉴、回顾、配置）调用方只管要不要重试。只记哪一步、什么错误，不记 prompt、回复、笔记内容和密钥。
 - std 的 `Mutex` 一律用 `.locked()`（`lock::Locked`），不用 `lock().unwrap()`：一个线程拿着锁 panic 了，锁就中毒，`unwrap` 会让之后每个碰它的线程跟着 panic，一个后台线程的 bug 就能拖垮整只桌宠。`#[cfg(windows)] mod imp` 这类子模块要自己 `use crate::lock::Locked;`。
+
+### 更新（`update.rs`）
+
+- 用 `tauri-plugin-updater`（只在 Rust 这边用，不给页面权限），清单是 GitHub Releases 的 `releases/latest/download/latest.json`，安装包下载后先验签。只在 Windows 正式版可用（`available`），开发版不检查。
+- 状态（`Phase`：`idle` / `checking` / `latest` / `downloading` / `ready` / `failed`）在 `STATE` 里，每变一次发 `update` 给所有窗口；`check` 发现新版本就接着下载，字节留在内存里等安装，`ready` 之后不再检查。`autoUpdate` 开着时启动 1 分钟后检查一次，之后每 6 小时一次；关于页的按钮随时检查、安装。
+- 安装：插件运行 NSIS 安装包（`passive`，带 `/UPDATE`）后直接 `std::process::exit`，不走正常退出，所以 `on_before_exit` 调 `save_all`（和托盘的「退出」同一套）先存盘；Tauri 的安装包只有带 `/R` 才在装完后重新启动程序，插件不带，所以 `installer_arg("/R")`。安装包装回上次的安装目录（`RestorePreviousInstallLocation` 读注册表）。
+- 前端：`pet.js` 收到 `ready` 后，在 `tick` 里 `calm`（没有忙的会话、请求、单次动画、拖动、聊天）、没有气泡、不在安静中、`autoUpdate` 开着时说一句，3 秒后调 `update_install`；隐藏时 `tick` 不跑，所以全屏游戏里不会弹出安装进度条。
 
 ### 配置（`config.rs`）
 
