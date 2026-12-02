@@ -206,9 +206,9 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 ### 更新（`update.rs`）
 
 - 用 `tauri-plugin-updater`（只在 Rust 这边用，不给页面权限），清单是 GitHub Releases 的 `releases/latest/download/latest.json`，安装包下载后先验签。只在 Windows 正式版可用（`available`），开发版不检查。
-- 状态（`Phase`：`idle` / `checking` / `latest` / `downloading` / `ready` / `failed`）在 `STATE` 里，每变一次发 `update` 给所有窗口；`check` 发现新版本就接着下载，安装包写进 `~/.clawd-pet/update.bin` 等安装（写不进去才留在内存里；启动时删掉上次留下的），`ready` 之后不再检查。安装时读回来，插件会再验一次签名。`autoUpdate` 开着时启动 1 分钟后检查一次，之后每 6 小时一次，在设置里从关打开时（`apply_config`）也马上检查一次；关于页的按钮随时检查、安装。
+- 状态（`Phase`：`idle` / `checking` / `latest` / `downloading` / `ready` / `failed`）在 `STATE` 里，每变一次发 `update` 给所有窗口；`check` 发现新版本就接着下载，安装包写进 `~/.clawd-pet/update.bin` 等安装（写不进去才留在内存里；启动时删掉上次留下的），`ready` 之后不再检查。安装时读回来先 `verify`，读不出来或验签不过（文件被截断、被改过）就删掉文件、回到 `idle`，下一次检查重新下载；插件装之前也会再验一次。`autoUpdate` 开着时启动 1 分钟后检查一次，之后每 6 小时一次，在设置里从关打开时（`apply_config`）也马上检查一次；关于页的按钮随时检查、安装。
 - 安装：插件运行 NSIS 安装包（`passive`，带 `/UPDATE`）后直接 `std::process::exit`，不走正常退出，所以 `on_before_exit` 调 `save_all`（和托盘的「退出」同一套）先存盘；Tauri 的安装包带 `/R` 才在装完后重新启动程序，插件在 passive 模式下自己会带上（`restart_after_install` 默认开着），不要再用 `installer_arg` 加：自己加的参数排在 `/ARGS` 后面，会变成传给重新启动的程序的参数。安装包装回上次的安装目录（`RestorePreviousInstallLocation` 读注册表）。
-- 前端：`pet.js` 收到 `ready` 后，在 `tick` 里看 `updateCalm`（没有忙的会话、请求、单次动画、拖动、聊天，没有气泡，窗口显示着，不在安静中，`autoUpdate` 开着），再问后端 `update_idle`（`update::idle`：记忆没有在合并、做梦或排队等着做，`memory::busy`；设置窗口没开着），都满足才说一句，3 秒后再看一遍 `updateCalm`，变了就不装、等下次；还满足才调 `update_install { auto: true }`，后端再查一遍 `idle`，不空闲回 `"busy"`，前端一分钟后再试。关于页的「立即安装」带 `auto: false`，不看这些。隐藏时 `tick` 不跑，所以全屏游戏里不会弹出安装进度条。
+- 前端：`pet.js` 收到 `ready` 后，在 `tick` 里看 `updateCalm`（没有忙的会话、请求、单次动画、拖动、聊天，没有气泡，窗口显示着，不在安静中，`autoUpdate` 开着），再问后端 `update_idle`（`update::idle`：记忆没有在合并、做梦或排队等着做，`memory::busy`；设置窗口没开着），都满足才说一句，3 秒后再看一遍 `updateCalm`，变了就不装、等下次；还满足才调 `update_install { auto: true }`，后端再查一遍 `idle`，不空闲回 `"busy"`，前端一分钟后再试；别的失败先 `update_get` 看还是不是这个版本的 `ready`，是才一小时后再试，不是就等下一次检查下载好。关于页的「立即安装」带 `auto: false`，不看这些。隐藏时 `tick` 不跑，所以全屏游戏里不会弹出安装进度条。
 
 ### 配置（`config.rs`）
 

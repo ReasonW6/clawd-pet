@@ -180,21 +180,24 @@ pub fn idle(app: &AppHandle) -> bool {
 }
 
 /// Runs the downloaded installer. On success the process exits in there, after `FLUSH`.
-/// The plugin checks the signature again, so a file changed on disk meanwhile won't run.
 pub fn install(app: &AppHandle) -> Result<(), String> {
     let Some((update, held)) = STATE.locked().ready.take() else {
         return Err("还没有下载好的新版本".into());
     };
     let result = match &held {
-        Held::File(path) => match std::fs::read(path) {
-            Ok(bytes) => update.install(&bytes),
-            Err(e) => {
-                // Gone from disk: the next check downloads it again.
-                crate::log::error(format_args!("read the update download: {e}"));
-                set(app, Phase::Idle);
-                return Err(format!("下载好的安装包读不出来了，再检查一次更新就会重新下载：{e}"));
+        // Gone from disk or changed there (cut short, or by another program): dropped, so
+        // that the next check downloads it again instead of trying this one every time.
+        Held::File(path) => {
+            match std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| update.verify(&b).map(|()| b).map_err(|e| e.to_string())) {
+                Ok(bytes) => update.install(&bytes),
+                Err(e) => {
+                    crate::log::error(format_args!("read the update download: {e}"));
+                    std::fs::remove_file(path).ok();
+                    set(app, Phase::Idle);
+                    return Err(format!("下载好的安装包读不出来或坏了，再检查一次更新就会重新下载：{e}"));
+                }
             }
-        },
+        }
         Held::Memory(bytes) => update.install(bytes),
     };
     // Still here: the installer didn't start. It stays downloaded, to try again.

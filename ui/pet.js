@@ -1004,8 +1004,14 @@ async function installUpdate() {
       await invoke("update_install", { auto: true });
       updateGoing = false; // doesn't get here when the installer starts: the pet quits
     } catch (e) {
-      // Busy after all: soon again. The installer didn't start: a while later.
-      later(e === "busy" ? MIN : 60 * MIN);
+      // Busy after all: soon again.
+      if (e === "busy") return later(MIN);
+      // The installer didn't start: a while later, if it is still downloaded. A download
+      // that couldn't be read back is dropped (back to idle) and comes again with the next
+      // check, which says it is ready.
+      const s = await invoke("update_get").catch(() => null);
+      if (s?.phase === "ready" && s.version === version) later(60 * MIN);
+      else updateGoing = false;
     }
   }, 3000);
 }
