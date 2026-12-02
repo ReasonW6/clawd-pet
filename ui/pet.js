@@ -968,6 +968,54 @@ function cancelLife() {
 
 const firedNudges = new Set();
 
+/** A new version downloaded (update.rs), put in once nothing is going on. */
+let updateReady = null;
+/** Between deciding to put it in and the installer starting. */
+let updateGoing = false;
+
+/**
+ * Nothing going on that the installer would cut off, on this side: what `tick` calls calm
+ * (no busy session, request, one-shot animation, drag or chat), no bubble but `own`, not
+ * hidden (a full-screen game would get the installer's window), not quiet.
+ */
+function updateCalm(own = null) {
+  return (
+    config.autoUpdate && shown && !leader() && !perms.length && !oneShot && !dragging && !chat && (!toastText || toastText === own) && !quiet()
+  );
+}
+
+async function installUpdate() {
+  const version = updateReady;
+  updateReady = null;
+  updateGoing = true;
+  const later = (ms) => {
+    updateGoing = false;
+    setTimeout(() => (updateReady ??= version), ms);
+  };
+  // The other side: no memory rewrite running or waiting, the settings window closed.
+  if (!(await invoke("update_idle").catch(() => false))) return later(MIN);
+  if (!updateCalm()) return later(0);
+  const text = `要换上新版本 v${version} 啦，马上回来～`;
+  toast(text, { ms: 4000 });
+  setTimeout(async () => {
+    // Something may have come up while it said so: then it waits for calm again.
+    if (!updateCalm(text)) return later(0);
+    try {
+      await invoke("update_install", { auto: true });
+      updateGoing = false; // doesn't get here when the installer starts: the pet quits
+    } catch (e) {
+      // Busy after all: soon again.
+      if (e === "busy") return later(MIN);
+      // The installer didn't start: a while later, if it is still downloaded. A download
+      // that couldn't be read back is dropped (back to idle) and comes again with the next
+      // check, which says it is ready.
+      const s = await invoke("update_get").catch(() => null);
+      if (s?.phase === "ready" && s.version === version) later(60 * MIN);
+      else updateGoing = false;
+    }
+  }, 3000);
+}
+
 function tick() {
   const t = now();
   const d = new Date();
@@ -998,6 +1046,7 @@ function tick() {
 
   const calm = !lead && !perms.length && !oneShot && !dragging && !chat;
   if (!calm) nextSceneAt = Math.max(nextSceneAt, t + CALM_AFTER_MS);
+  if (updateReady && !updateGoing && updateCalm()) return installUpdate();
   const win = sleepWindowAt(d);
   if (asleep && !win) {
     wakeUp(d);
@@ -3165,6 +3214,7 @@ async function boot() {
   await listen("config", (e) => applyConfig(e.payload));
   await listen("play-random", () => playRandom());
   await listen("quiet", (e) => setQuiet(e.payload));
+  await listen("update", (e) => (updateReady = e.payload.phase === "ready" ? e.payload.version : null));
   await listen("open-chat", () => config.ai.enabled && openChat());
   await listen("shown", (e) => setShown(e.payload));
   await listen("play", (e) => {

@@ -23,6 +23,7 @@
         <button data-tab="ai">AI 聊天</button>
         <button data-tab="system">系统联动</button>
         <button data-tab="gallery">动画图鉴</button>
+        <button data-tab="about">关于</button>
       </nav>
       <div id="saved">已自动保存</div>
     </aside>
@@ -37,7 +38,7 @@
             <input type="range" data-key="size" min="120" max="360" step="10" />
           </label>
           <div class="row">
-            <span class="text"><b>活跃度</b><small>越闹腾，空闲时的小动作越多</small></span>
+            <span class="text"><b>活跃度</b></span>
             <span class="segmented" id="liveliness">
               <label><input type="radio" name="liveliness" value="0" /><span>安静</span></label>
               <label><input type="radio" name="liveliness" value="1" /><span>悠闲</span></label>
@@ -52,11 +53,11 @@
             <input type="checkbox" class="switch" id="autostart" />
           </label>
           <label class="row">
-            <span class="text"><b>全屏时让开</b><small>游戏或视频全屏时自动藏起来</small></span>
+            <span class="text"><b>全屏时让开</b></span>
             <input type="checkbox" class="switch" data-key="hideInFullscreen" />
           </label>
           <div class="row stack">
-            <span class="text"><b>例外的程序</b><small>这些程序全屏时它不躲，已包含常见的浏览器和播放器</small></span>
+            <span class="text"><b>例外的程序</b><small>已包含常见的浏览器和播放器</small></span>
             <span class="add">
               <input type="text" id="fs-exclude-name" placeholder="进程名，如 chrome.exe" />
               <button id="fs-exclude-add">添加</button>
@@ -78,7 +79,7 @@
             <input type="text" data-key="nickname" maxlength="12" placeholder="比如：老板" />
           </label>
           <div class="row">
-            <span class="text"><b>你的生日</b><small>当天它会给你吹蜡烛</small></span>
+            <span class="text"><b>你的生日</b></span>
             <span class="unit">
               <select id="birth-month"></select>
               <select id="birth-day"></select>
@@ -97,16 +98,16 @@
         <h2>作息</h2>
         <div class="card">
           <label class="row">
-            <span class="text"><b>按时睡觉</b><small>在下面的时段里睡觉</small></span>
+            <span class="text"><b>按时睡觉</b></span>
             <input type="checkbox" class="switch" data-key="sleepEnabled" />
           </label>
           <div id="sleep-windows" class="list"></div>
           <div class="row"><button id="add-sleep" class="ghost">＋ 添加睡眠时段</button></div>
         </div>
-        <p class="hint">不超过 3 小时的算打盹，更长的算正式睡觉。Claude 开工时它会醒来干活，忙完接着睡。</p>
+        <p class="hint">Claude 开工时它会醒来干活，忙完接着睡。</p>
         <div class="card">
           <label class="row">
-            <span class="text"><b>多久没操作它就自己玩</b><small>键盘鼠标这么久没动，它就自己找乐子</small></span>
+            <span class="text"><b>多久没操作它就自己玩</b></span>
             <span class="unit"><input type="number" data-key="aloneMinutes" min="1" max="120" />分钟</span>
           </label>
         </div>
@@ -127,11 +128,11 @@
         </div>
         <div class="card">
           <label class="row">
-            <span class="text"><b>权限审批气泡</b><small>直接在它头顶点「允许 / 拒绝」</small></span>
+            <span class="text"><b>权限审批气泡</b></span>
             <input type="checkbox" class="switch" data-key="bubbles" />
           </label>
           <label class="row">
-            <span class="text"><b>请求提示音</b><small>气泡里来了权限请求或提问时，响一声系统的通知音；安静时不响</small></span>
+            <span class="text"><b>请求提示音</b><small>来了权限请求或提问时，响一声系统通知音</small></span>
             <input type="checkbox" class="switch" data-key="permSound" />
           </label>
           <label class="row">
@@ -141,23 +142,22 @@
         </div>
         <div class="card" id="hotkeys-card">
           <label class="row">
-            <span class="text"><b>快捷键审批</b><small>气泡出现时按组合键作答，不用碰鼠标；气泡一收起就还给别的程序</small></span>
+            <span class="text"><b>快捷键审批</b><small>气泡出现时按组合键作答，不用碰鼠标</small></span>
             <input type="checkbox" class="switch" data-key="hotkeys.enabled" />
           </label>
           <div id="hotkey-list" class="list"></div>
         </div>
         <div class="card">
           <label class="row">
-            <span class="text"><b>显示 Claude 额度</b><small>Claude 开着时，状态标签旁两条像素小条：上面 5 小时，下面本周；鼠标移上去看详情，快用完时它会提醒你</small></span>
+            <span class="text"><b>显示 Claude 额度</b><small>状态标签旁两条小条，上面 5 小时、下面本周；快用完时提醒你</small></span>
             <input type="checkbox" class="switch" data-key="quota" />
           </label>
           <label class="row">
-            <span class="text"><b>从终端版读取额度</b><small id="statusline-note">在 <code>~/.claude/settings.json</code> 里换上一个状态栏中继（会先备份），原来的状态栏照常显示；能拿到重置时间</small></span>
+            <span class="text"><b>从终端版读取额度</b><small id="statusline-note">能拿到重置时间。会在 <code>~/.claude/settings.json</code> 里换上状态栏中继（先备份），原来的状态栏照常显示</small></span>
             <input type="checkbox" class="switch" id="statusline" />
           </label>
         </div>
-        <p class="hint">额度只有 Pro / Max 订阅才有。开着 Claude 桌面版就能看到用量（它每 5～15 分钟记一次，不带重置时间）。重置时间要靠终端里的 Claude Code，它每次回复后通过状态栏报一次；桌面版和 VS Code 扩展不跑状态栏。中继脚本用 Git Bash 运行。</p>
-        <p class="hint">桌宠没运行时，Claude Code 照常工作，不受影响。</p>
+        <p class="hint">额度只有 Pro / Max 订阅才有。开着桌面版就能看到用量，重置时间只有终端里的 Claude Code 会报（桌面版和 VS Code 扩展不跑状态栏）。</p>
       </section>
 
       <!-- ------------------------------------------------ 回顾 -->
@@ -197,7 +197,7 @@
             <input type="checkbox" class="switch" data-key="weeklyCard" />
           </label>
         </div>
-        <p class="hint">只记次数、时长、几点和项目文件夹名，不记会话标题、你说的话和文件内容；不打分，也不跟谁比。全部留在本机的 <code>~/.clawd-pet/recap.json</code>，保留约半年。</p>
+        <p class="hint">只记次数、时长和项目文件夹名，不记会话标题、你说的话和文件内容，只存在本机。</p>
       </section>
 
       <!-- ------------------------------------------------ AI 聊天 -->
@@ -268,7 +268,7 @@
           </a>
         </div>
 
-        <p class="hint">聊天内容和截图只发给你选的服务商，联网搜索的搜索词交给负责搜索的一方。API 密钥存在 Windows 凭据管理器里（名字是 <code>clawd-pet/…</code>），不写进配置文件。网络走系统代理。</p>
+        <p class="hint">聊天内容和截图只发给你选的服务商，搜索词交给负责搜索的一方。API 密钥存在 Windows 凭据管理器里，不写进配置文件。</p>
       </section>
 
       <!-- ------------------------------------------------ 服务商与模型（AI 聊天的子页面） -->
@@ -369,7 +369,7 @@
           </a>
         </div>
         <div id="prompts-box" hidden>
-          <p class="hint">除了上面的身份和人设，聊天时发给模型的其余文字都在这里，按什么时候用分好了组，每次只带上当时用得着的几段。花括号里的词会换成当时的内容。清空就不发这一段，「恢复默认」回到原来的写法。</p>
+          <p class="hint">每次聊天只带上当时用得着的几段。花括号里的词会换成当时的内容，清空就不发这一段。</p>
           <div id="ai-prompts"></div>
         </div>
       </section>
@@ -405,7 +405,7 @@
             <button id="memory-forget" class="danger">全部忘掉</button>
           </div>
         </div>
-        <p class="hint">只记你说的事和你们一起经历的事，不记聊天原文、截图和证件、密码这类信息。整理时笔记会发给你选的服务商。文件在 <code>~/.clawd-pet/memory</code>。</p>
+        <p class="hint">不记聊天原文、截图和证件、密码这类信息。整理时笔记会发给你选的服务商。</p>
       </section>
 
       <!-- ------------------------------------------------ 系统 -->
@@ -438,7 +438,7 @@
             <input type="checkbox" class="switch" data-key="sys.network" />
           </label>
           <label class="row">
-            <span class="text"><b>深色 / 浅色模式</b><small>系统主题切换时</small></span>
+            <span class="text"><b>深色 / 浅色模式</b></span>
             <input type="checkbox" class="switch" data-key="sys.theme" />
           </label>
         </div>
@@ -454,7 +454,7 @@
             <input type="checkbox" class="switch" id="git-watch" />
           </label>
         </div>
-        <p class="hint">打开 Git 操作会在<b>全局 git 配置</b>里加 4 行 <code>trace2.*</code> 设置，桌宠只看命令名，不碰仓库内容；关掉即移除。</p>
+        <p class="hint">打开 Git 操作会在<b>全局 git 配置</b>里加 4 行 <code>trace2.*</code> 设置，只看命令名，关掉即移除。</p>
       </section>
 
       <!-- ------------------------------------------------ 图鉴 -->
@@ -485,6 +485,28 @@
         <div id="grid"></div>
         <p id="grid-empty" hidden></p>
         <p class="hint">动画素材来自 Clawd 400（作者风花叶，CC BY 4.0，github.com/khiqwq/clawd-400），导入时缩回 40×40 并改了文件名；桌宠自己的动画用它的引擎渲染。公式排版用 KaTeX（MIT）。Clawd 形象和 Claude 名称属于 Anthropic，本程序是非官方的同人作品。</p>
+      </section>
+
+      <!-- ------------------------------------------------ 关于 -->
+      <section id="tab-about">
+        <h2>关于</h2>
+        <div class="card">
+          <div class="row">
+            <span class="text"><b>Clawd Pet</b><small id="about-version"></small></span>
+            <button id="about-repo" class="ghost">GitHub 主页</button>
+          </div>
+        </div>
+        <div class="card">
+          <label class="row">
+            <span class="text"><b>自动更新</b></span>
+            <input type="checkbox" class="switch" data-key="autoUpdate" />
+          </label>
+          <div class="row">
+            <span class="text"><b id="update-state"></b><small id="update-note"></small></span>
+            <button id="update-button"></button>
+          </div>
+        </div>
+        <p id="update-notes" class="hint" hidden></p>
       </section>
     </main>
     </div>

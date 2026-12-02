@@ -21,6 +21,9 @@ reqwest = { version = "0.13", default-features = false, features = ["native-tls"
 base64 = "0.23"
 # The version already in the tree; random bytes for the local server's token.
 getrandom = "0.4"
+# Updates from GitHub Releases (update.rs). The same TLS and proxy as reqwest above; no
+# zip: the NSIS installer is signed and downloaded as it is.
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls", "system-proxy"] }
 
 [target.'cfg(windows)'.dependencies]
 # The screenshots the chat can look at (screen.rs) are taken only on Windows.

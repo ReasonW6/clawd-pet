@@ -22,6 +22,7 @@ mod server;
 mod sysmon;
 mod token;
 mod transcript;
+mod update;
 
 use crate::lock::Locked;
 use crate::log::OrLog;
@@ -163,6 +164,10 @@ fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings:
     }
     if old.sys != config.sys {
         state.rewatch();
+    }
+    // Turned on: check now rather than at the next 6-hourly round.
+    if config.auto_update && !old.auto_update {
+        tauri::async_runtime::spawn(update::check(app.clone()));
     }
     state.save();
     let config = secrets::hide(config);
@@ -418,6 +423,32 @@ fn autostart_get() -> (bool, bool) {
 fn autostart_set(enable: bool) -> Result<bool, String> {
     autostart::set(enable).inspect_err(|e| log::error(format_args!("change autostart: {e}")))?;
     Ok(autostart::enabled())
+}
+
+#[tauri::command]
+fn update_get(app: AppHandle) -> update::Status {
+    update::status(&app)
+}
+
+#[tauri::command]
+async fn update_check(app: AppHandle) {
+    update::check(app).await
+}
+
+/// Whether an automatic install would cut nothing off (`update::idle`).
+#[tauri::command]
+fn update_idle(app: AppHandle) -> bool {
+    update::idle(&app)
+}
+
+/// Returns only if the installer didn't start. `auto`: put in by the pet on its own, which
+/// waits (`update::BUSY`) while something would be cut off; the About page's button doesn't.
+#[tauri::command]
+fn update_install(app: AppHandle, auto: bool) -> Result<(), String> {
+    if auto && !update::idle(&app) {
+        return Err(update::BUSY.into());
+    }
+    update::install(&app)
 }
 
 #[tauri::command]
@@ -792,14 +823,19 @@ fn show_settings(app: &AppHandle) {
     });
 }
 
+/// Everything kept in memory, to disk: before quitting, and before an update's installer.
+fn save_all(app: &AppHandle) {
+    app.state::<AppState>().save();
+    memory::flush();
+    recap::flush();
+    collection::flush(true);
+    log::flush();
+}
+
 fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "quit" => {
-            app.state::<AppState>().save();
-            memory::flush();
-            recap::flush();
-            collection::flush(true);
-            log::flush();
+            save_all(app);
             app.exit(0);
         }
         "toggle_visible" => {
@@ -1040,6 +1076,7 @@ fn spawn_background_loop(app: AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_config,
             set_config,
@@ -1063,6 +1100,10 @@ fn main() {
             statusline_set,
             autostart_get,
             autostart_set,
+            update_get,
+            update_check,
+            update_idle,
+            update_install,
             open_settings,
             pick_folder,
             pick_program,
@@ -1168,6 +1209,11 @@ fn main() {
             });
             app.state::<AppState>().rewatch();
             autostart::refresh();
+            update::init(&data_dir, save_all);
+            update::spawn(handle.clone(), {
+                let config = config.clone();
+                move || config.locked().auto_update
+            });
             sysmon::spawn_poller(events.clone(), config.clone());
             transcript::init(handle.clone());
             hotkeys::start(handle.clone(), &cfg.hotkeys);

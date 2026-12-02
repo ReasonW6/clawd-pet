@@ -1943,6 +1943,60 @@ async function initAutostart() {
   };
 }
 
+// ---------------------------------------------------------------- about
+
+const REPO = "https://github.com/ReasonW6/clawd-pet";
+/** The update status as update.rs last told it. */
+let update;
+
+async function initAbout() {
+  $("about-repo").onclick = () => invoke("open_link", { url: REPO });
+  $("update-button").onclick = async () => {
+    // `update` is still unset if clicked before update_get comes back.
+    if (update?.phase !== "ready") return invoke("update_check");
+    try {
+      // Doesn't come back when it works: the pet quits for the installer. A click puts it
+      // in whatever is going on (`auto: false`).
+      await invoke("update_install", { auto: false });
+    } catch (e) {
+      $("update-note").textContent = `没能启动安装程序：${e}`;
+    }
+  };
+  listen("update", (e) => showUpdate(e.payload));
+  showUpdate(await invoke("update_get"));
+}
+
+/** "今天 14:32", or the date before that for an older one. */
+function when(ms) {
+  const d = new Date(ms);
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.toDateString() === new Date().toDateString() ? `今天 ${hm}` : `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${hm}`;
+}
+
+function showUpdate(s) {
+  update = s;
+  $("about-version").textContent = `版本 ${s.current}`;
+  const button = $("update-button");
+  const checked = s.checked ? `上次检查：${when(s.checked)}` : "";
+  const [state, note, label] = !s.available
+    ? ["开发版不检查更新", "", "检查更新"]
+    : {
+        idle: ["还没检查过", "", "检查更新"],
+        checking: ["正在检查…", checked, "检查更新"],
+        latest: ["已经是最新版本", checked, "检查更新"],
+        downloading: [`正在下载 v${s.version}…${s.total ? ` ${Math.floor((s.got / s.total) * 100)}%` : ""}`, "", "检查更新"],
+        ready: [`新版本 v${s.version} 已下载好`, "", "立即安装"],
+        failed: ["检查更新失败", s.error, "重试"],
+      }[s.phase];
+  $("update-state").textContent = state;
+  $("update-note").textContent = note;
+  button.textContent = label;
+  button.className = s.phase === "ready" ? "primary" : "";
+  button.disabled = !s.available || s.phase === "checking" || s.phase === "downloading";
+  $("update-notes").hidden = !(s.phase === "ready" && s.notes);
+  $("update-notes").textContent = s.notes || "";
+}
+
 // ---------------------------------------------------------------- gallery
 
 // A collection of what the pet has played on the desktop (collection.rs): those show in
@@ -2160,6 +2214,7 @@ async function boot() {
   initStatusline();
   initHotkeys();
   initAutostart();
+  initAbout();
   initAi();
   initMemory();
   initGallery();
