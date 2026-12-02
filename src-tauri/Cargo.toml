@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "A pixel desktop pet that reacts to Claude Code"
 license = "MIT"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.92"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -13,18 +13,18 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-notify = "8"
-rfd = "0.15"
+notify = "9"
+rfd = "0.18"
 # The version tauri already builds, plus TLS through the system (schannel) and the
 # system proxy settings, for the AI chat.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
 base64 = "0.23"
 # The version already in the tree; random bytes for the local server's token.
-getrandom = "0.3"
+getrandom = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 # The screenshots the chat can look at (screen.rs) are taken only on Windows.
-jpeg-encoder = "0.6"
+jpeg-encoder = "0.7"
 # The same version tauri already builds; only for UI Automation, which is COM.
 windows = { version = "0.62", features = [
   "Win32_System_Com",
@@ -33,7 +33,7 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
