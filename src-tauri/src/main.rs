@@ -165,6 +165,10 @@ fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings:
     if old.sys != config.sys {
         state.rewatch();
     }
+    // Turned on: check now rather than at the next 6-hourly round.
+    if config.auto_update && !old.auto_update {
+        tauri::async_runtime::spawn(update::check(app.clone()));
+    }
     state.save();
     let config = secrets::hide(config);
     if settings { app.emit("config", config) } else { app.emit_to("main", "config", config) }.or_log("emit config");
@@ -431,10 +435,20 @@ async fn update_check(app: AppHandle) {
     update::check(app).await
 }
 
-/// Returns only if the installer didn't start.
+/// Whether an automatic install would cut nothing off (`update::idle`).
 #[tauri::command]
-fn update_install() -> Result<(), String> {
-    update::install()
+fn update_idle(app: AppHandle) -> bool {
+    update::idle(&app)
+}
+
+/// Returns only if the installer didn't start. `auto`: put in by the pet on its own, which
+/// waits (`update::BUSY`) while something would be cut off; the About page's button doesn't.
+#[tauri::command]
+fn update_install(app: AppHandle, auto: bool) -> Result<(), String> {
+    if auto && !update::idle(&app) {
+        return Err(update::BUSY.into());
+    }
+    update::install(&app)
 }
 
 #[tauri::command]
@@ -1088,6 +1102,7 @@ fn main() {
             autostart_set,
             update_get,
             update_check,
+            update_idle,
             update_install,
             open_settings,
             pick_folder,
@@ -1194,7 +1209,7 @@ fn main() {
             });
             app.state::<AppState>().rewatch();
             autostart::refresh();
-            update::init(save_all);
+            update::init(&data_dir, save_all);
             update::spawn(handle.clone(), {
                 let config = config.clone();
                 move || config.locked().auto_update

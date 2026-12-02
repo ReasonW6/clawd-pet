@@ -65,6 +65,7 @@
     ai_keys: () => ({ keys: {}, trouble: null }),
     autostart_get: () => [false, false],
     update_get: () => ({ current: "0.1.0", available: false, checked: null, phase: "idle" }),
+    update_idle: () => true,
     statusline_get: () => false,
     git_watch_get: () => false,
     set_peek: () => false,

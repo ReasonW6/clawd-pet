@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
 
@@ -173,6 +173,31 @@ static FORGETS: AtomicU64 = AtomicU64::new(0);
 /// A dream from the settings page's button is asked for and not over: the page shows it
 /// even if reopened meanwhile, and another click doesn't queue a second one.
 static MANUAL: AtomicBool = AtomicBool::new(false);
+
+/// Merges and dreams under way or waiting for `JOB`: an update's installer would cut them
+/// off (update.rs).
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts in `RUNNING` for as long as it lives.
+struct Running;
+
+impl Running {
+    fn new() -> Self {
+        RUNNING.fetch_add(1, Ordering::SeqCst);
+        Running
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A merge or a dream is under way or waiting its turn.
+pub fn busy() -> bool {
+    RUNNING.load(Ordering::SeqCst) > 0
+}
 
 /// Holds `MANUAL` for as long as it lives.
 struct Manual;
@@ -664,6 +689,7 @@ pub struct ChatLog {
 /// the note. With a model that doesn't do tools, `log` is gone over instead, if it may
 /// hold anything (`worth`). `now`: the date and time in words, if known.
 pub async fn merge(app: AppHandle, log: Option<ChatLog>, now: String) {
+    let _running = Running::new();
     let config = cfg();
     if !on(&config) {
         return;
@@ -773,6 +799,7 @@ fn dreaming(app: &AppHandle, on: bool) {
 /// gone over too unless it's a catch-up; earlier days always are. Each sleep tries once
 /// (`rewrite` tries twice), and only with something new: days, or things noted down.
 pub async fn dream(app: AppHandle, today: String, why: Why, now: String) {
+    let _running = Running::new();
     let config = cfg();
     if !on(&config) {
         return;

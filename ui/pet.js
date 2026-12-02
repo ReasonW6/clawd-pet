@@ -970,13 +970,44 @@ const firedNudges = new Set();
 
 /** A new version downloaded (update.rs), put in once nothing is going on. */
 let updateReady = null;
+/** Between deciding to put it in and the installer starting. */
+let updateGoing = false;
 
-function installUpdate() {
+/**
+ * Nothing going on that the installer would cut off, on this side: what `tick` calls calm
+ * (no busy session, request, one-shot animation, drag or chat), no bubble but `own`, not
+ * hidden (a full-screen game would get the installer's window), not quiet.
+ */
+function updateCalm(own = null) {
+  return (
+    config.autoUpdate && shown && !leader() && !perms.length && !oneShot && !dragging && !chat && (!toastText || toastText === own) && !quiet()
+  );
+}
+
+async function installUpdate() {
   const version = updateReady;
   updateReady = null;
-  toast(`要换上新版本 v${version} 啦，马上回来～`, { ms: 4000 });
-  // Comes back only if the installer didn't start; then it waits a while to try again.
-  setTimeout(() => invoke("update_install").catch(() => setTimeout(() => (updateReady ??= version), 60 * MIN)), 3000);
+  updateGoing = true;
+  const later = (ms) => {
+    updateGoing = false;
+    setTimeout(() => (updateReady ??= version), ms);
+  };
+  // The other side: no memory rewrite running or waiting, the settings window closed.
+  if (!(await invoke("update_idle").catch(() => false))) return later(MIN);
+  if (!updateCalm()) return later(0);
+  const text = `要换上新版本 v${version} 啦，马上回来～`;
+  toast(text, { ms: 4000 });
+  setTimeout(async () => {
+    // Something may have come up while it said so: then it waits for calm again.
+    if (!updateCalm(text)) return later(0);
+    try {
+      await invoke("update_install", { auto: true });
+      updateGoing = false; // doesn't get here when the installer starts: the pet quits
+    } catch (e) {
+      // Busy after all: soon again. The installer didn't start: a while later.
+      later(e === "busy" ? MIN : 60 * MIN);
+    }
+  }, 3000);
 }
 
 function tick() {
@@ -1009,7 +1040,7 @@ function tick() {
 
   const calm = !lead && !perms.length && !oneShot && !dragging && !chat;
   if (!calm) nextSceneAt = Math.max(nextSceneAt, t + CALM_AFTER_MS);
-  if (calm && updateReady && config.autoUpdate && !toastText && !quiet()) return installUpdate();
+  if (updateReady && !updateGoing && updateCalm()) return installUpdate();
   const win = sleepWindowAt(d);
   if (asleep && !win) {
     wakeUp(d);

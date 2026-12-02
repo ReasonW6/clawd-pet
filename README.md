@@ -279,7 +279,7 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 
 ## 发布新版本
 
-推一个 `v*` 标签，`.github/workflows/release.yml` 就会在 GitHub Actions 里导入全部动画（包括桌宠自己的）、打包、签名，发到 GitHub Releases；装着的桌宠从那里的 `latest.json` 发现新版本，自动更新。
+推一个 `v*` 标签，`.github/workflows/release.yml` 就会在 GitHub Actions 里导入全部动画（包括桌宠自己的）、打包、签名，在 GitHub Releases 建一个草稿；你点了发布之后，装着的桌宠才会从那里的 `latest.json` 发现新版本，自动更新。
 
 1. 把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 里的版本号改成新的（三个要一样，工作流会核对），提交、推到 main。
 2. 打一个带说明的标签并推上去，说明就是更新日志，设置的「关于」里也会显示：
@@ -288,6 +288,8 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
    git tag -a v0.2.0 -m "这一版改了什么"
    git push origin v0.2.0
    ```
+
+3. 等 Actions 里的「Release」跑完，到 GitHub 的 Releases 页面打开这个草稿，下载里面的安装包，自己先装一遍试试（动画齐不齐、装完会不会自己重新启动）。没问题再点「Publish release」。草稿桌宠看不到，发布之后开着自动更新的桌宠 6 小时内都会自己装上，所以有问题就别发布，改好了换个新版本号重来。
 
 更新包用 Tauri 的更新密钥签名：公钥在 `tauri.conf.json` 的 `plugins.updater.pubkey`，私钥放在仓库的 Actions secret `TAURI_SIGNING_PRIVATE_KEY`（有密码再加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）。私钥丢了，已经装着的桌宠就再也收不到更新，要另外备份好。`npm run build` 不签名，打出的安装包照常能装。
 

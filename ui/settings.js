@@ -1952,10 +1952,12 @@ let update;
 async function initAbout() {
   $("about-repo").onclick = () => invoke("open_link", { url: REPO });
   $("update-button").onclick = async () => {
-    if (update.phase !== "ready") return invoke("update_check");
+    // `update` is still unset if clicked before update_get comes back.
+    if (update?.phase !== "ready") return invoke("update_check");
     try {
-      // Doesn't come back when it works: the pet quits for the installer.
-      await invoke("update_install");
+      // Doesn't come back when it works: the pet quits for the installer. A click puts it
+      // in whatever is going on (`auto: false`).
+      await invoke("update_install", { auto: false });
     } catch (e) {
       $("update-note").textContent = `没能启动安装程序：${e}`;
     }
