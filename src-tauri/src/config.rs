@@ -321,9 +321,8 @@ impl Config {
         crate::store::load(path)
     }
 
-    pub fn save(&self, path: &Path) {
-        if let Ok(s) = serde_json::to_string_pretty(self) {
-            let _ = crate::store::write(path, &s);
-        }
+    /// Gives back whether it went through.
+    pub fn save(&self, path: &Path) -> bool {
+        serde_json::to_string_pretty(self).is_ok_and(|s| crate::store::write(path, &s).is_ok())
     }
 }

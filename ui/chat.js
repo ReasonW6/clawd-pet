@@ -183,7 +183,6 @@ function openCompose(standby = false) {
   const m = addMsg("compose", standby);
   const input = document.createElement("textarea");
   input.rows = 1;
-  input.maxLength = 1000;
   input.spellcheck = false;
   input.placeholder = `说点什么${pet.nick()}…（Enter 发送）`;
   const send = el("button", "send");

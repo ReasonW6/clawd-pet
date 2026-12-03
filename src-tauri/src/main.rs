@@ -78,7 +78,10 @@ impl AppState {
         static SAVING: Mutex<()> = Mutex::new(());
         let _saving = SAVING.locked();
         let config = self.config.locked().clone();
-        config.save(&self.config_path);
+        if !config.save(&self.config_path) {
+            // The next round of saving tries again.
+            self.dirty.store(true, Ordering::SeqCst);
+        }
     }
 
     fn rewatch(&self) {
@@ -1104,6 +1107,16 @@ fn main() {
     if std::env::args().any(|a| a == "--uninstall") {
         return clean_up();
     }
+    // Before there is a window, whose page would go on without the rest, or a port for Claude
+    // Code's hooks to wait on.
+    while let Some(file) = std::env::home_dir().and_then(|home| store::held(&home.join(".clawd-pet"))) {
+        let text =
+            format!("读不到 {}，可能正被杀毒或同步软件占着。\n为了不丢里面的东西，桌宠先不启动。\n\n点「确定」再试一次。", file.display());
+        let dialog = rfd::MessageDialog::new().set_title("Clawd Pet").set_description(text);
+        if dialog.set_buttons(rfd::MessageButtons::OkCancel).show() != rfd::MessageDialogResult::Ok {
+            return;
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
@@ -1168,32 +1181,17 @@ fn main() {
             collection::collection_visit
         ])
         .setup(|app| {
-            // Our files live under the user profile, not AppData: Claude Desktop runs Claude
-            // Code in an MSIX container that redirects AppData writes, so a pet started from
-            // there (`npm run dev`) would get a config of its own, and git run from there
-            // would report to a folder the pet never sees. The user profile itself is shared.
-            let data_dir = app.path().home_dir()?.join(".clawd-pet");
-            // Before the port is taken: Claude Code's hooks would wait on one nobody answers.
-            while let Some(file) = store::held(&data_dir) {
-                let text = format!(
-                    "读不到 {}，可能正被杀毒或同步软件占着。\n为了不丢里面的东西，桌宠先不启动。\n\n点「确定」再试一次。",
-                    file.display()
-                );
-                let again = rfd::MessageDialog::new()
-                    .set_title("Clawd Pet")
-                    .set_description(text)
-                    .set_buttons(rfd::MessageButtons::OkCancel)
-                    .show();
-                if again != rfd::MessageDialogResult::Ok {
-                    std::process::exit(1);
-                }
-            }
             // The port doubles as a single-instance lock.
             let Ok(listener) = server::bind() else {
                 eprintln!("clawd-pet: port {} busy, another instance is probably running", server::PORT);
                 std::process::exit(0);
             };
             let handle = app.handle().clone();
+            // Our files live under the user profile, not AppData: Claude Desktop runs Claude
+            // Code in an MSIX container that redirects AppData writes, so a pet started from
+            // there (`npm run dev`) would get a config of its own, and git run from there
+            // would report to a folder the pet never sees. The user profile itself is shared.
+            let data_dir = app.path().home_dir()?.join(".clawd-pet");
             let old_dir = app.path().app_config_dir()?;
             std::fs::create_dir_all(&data_dir).or_log("create the data folder");
             log::init(&data_dir);
@@ -1212,7 +1210,7 @@ fn main() {
             // text: once the vault has them all, they go from there too.
             if !secrets::any_plain(&cfg.ai) {
                 secrets::strip_file(&old_dir.join("config.json"));
-                store::set_aside(&config_path).iter().for_each(|p| secrets::strip_file(p));
+                store::set_aside(&config_path).iter().for_each(|p| secrets::blank_keys(p));
             }
             secrets::bind_unbound(&cfg.ai, |which| ai::key_address(&cfg.ai, which));
             if cfg.sys.folders.is_none() {

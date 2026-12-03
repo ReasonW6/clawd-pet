@@ -16,27 +16,41 @@ use std::time::Duration;
 const TRIES: u32 = 20;
 const TRY_EVERY: Duration = Duration::from_millis(100);
 
-/// A file in the pet's folder that is there but can't be read, even after a moment.
-pub fn held(dir: &Path) -> Option<PathBuf> {
-    let folders = [dir.to_owned(), dir.join("memory")];
-    let mut files = folders.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).filter(|p| !p.is_dir());
-    files.find(|path| {
-        (0..TRIES).all(|tried| {
-            if tried > 0 {
+fn read_patiently(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut tried = 1;
+    loop {
+        match std::fs::read(path) {
+            Err(e) if e.kind() != ErrorKind::NotFound && tried < TRIES => {
+                tried += 1;
                 std::thread::sleep(TRY_EVERY);
             }
-            std::fs::read(path).is_err_and(|e| e.kind() != ErrorKind::NotFound)
-        })
-    })
+            done => return done,
+        }
+    }
+}
+
+/// A file in the pet's folder that it starts from and that is there, but can't be read.
+pub fn held(dir: &Path) -> Option<PathBuf> {
+    let folders = [dir.to_owned(), dir.join("memory")];
+    // The rest (the log, a downloaded update, copies set aside) it can start without.
+    let needed = |p: &PathBuf| p.is_file() && p.extension().is_none_or(|e| e == "json" || e == "md");
+    let mut files = folders.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).filter(needed);
+    files.find(|path| read_patiently(path).is_err_and(|e| e.kind() != ErrorKind::NotFound))
+}
+
+/// The text in `path`, if there is such a file.
+pub fn read_text(path: &Path) -> Result<Option<String>, String> {
+    match read_patiently(path) {
+        Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// The JSON in `path`, if there is such a file.
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
+    let text = read_text(path)?;
+    text.map(|t| serde_json::from_str(&t).map_err(|e| e.to_string())).transpose()
 }
 
 /// At start: the JSON in `path`; the default when there is no such file, or it doesn't
@@ -51,11 +65,11 @@ pub fn load_text(path: &Path) -> String {
 }
 
 fn load_as<T: Default>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, String>) -> T {
-    let loaded = match std::fs::read(path) {
+    let loaded = match read_patiently(path) {
         Ok(bytes) => parse(&bytes).or_else(|e| {
             crate::log::error(format_args!("{} doesn't parse, set aside as .bad: {e}", path.display()));
             let aside = (1..).map(|n| aside(path, n)).find(|p| !p.exists()).unwrap_or_else(|| aside(path, 1));
-            std::fs::rename(path, aside).map(|()| T::default())
+            std::fs::rename(path, &aside).or_else(|_| std::fs::write(&aside, &bytes)).map(|()| T::default())
         }),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e),

@@ -81,7 +81,7 @@ static STATE: OnceLock<State> = OnceLock::new();
 /// Loads what is known and starts watching the desktop app's file. `dir` is the pet's
 /// own folder (`~/.clawd-pet`).
 pub fn init(app: AppHandle, dir: PathBuf) {
-    let cli: Option<Cli> = std::fs::read(dir.join(CLI_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let cli: Option<Cli> = crate::store::load(&dir.join(CLI_FILE));
     let saved_t = cli.as_ref().map_or(0, |c| c.t);
     let quota = Quota { desktop: read_desktop(), cli, saved_t };
     let watcher = notify::recommended_watcher(|res: notify::Result<notify::Event>| {
@@ -326,11 +326,24 @@ fn relay_command(relay: &Path) -> String {
     format!("bash {}", sh_quote(&relay.to_string_lossy().replace('\\', "/")))
 }
 
-/// The status line there was before ours; null when there was none.
+/// The status line there was before ours; null when there was none. What was kept of it
+/// can't be read: made anew from its command, which the relay runs.
 fn original(relay: &Path) -> Result<Value, String> {
     let saved = relay.with_file_name(ORIGINAL);
-    let v = crate::store::read(&saved).map_err(|e| format!("原来的状态栏（{}）读不出来，先不动它：{e}", saved.display()))?;
-    Ok(v.unwrap_or(Value::Null))
+    crate::store::read(&saved).map(Option::unwrap_or_default).or_else(|e| {
+        match crate::store::read_text(relay).ok().flatten().and_then(|script| relayed(&script)) {
+            Some(command) if command.is_empty() => Ok(Value::Null),
+            Some(command) => Ok(json!({ "type": "command", "command": command })),
+            None => Err(format!("原来的状态栏（{}）读不出来，先不动它：{e}", saved.display())),
+        }
+    })
+}
+
+/// The command a relay script (`relay_script`) runs after its own part.
+fn relayed(script: &str) -> Option<String> {
+    let (_, rest) = script.split_once("\ncmd='")?;
+    let (quoted, _) = rest.rsplit_once("'\n[ -n \"$cmd\" ]")?;
+    Some(quoted.replace(r"'\''", "'"))
 }
 
 pub fn install() -> Result<(), String> {
@@ -371,7 +384,7 @@ pub fn install() -> Result<(), String> {
 /// while it is there (the setting on); settings.json stays as it is.
 pub fn refresh_relay() {
     let Some(relay) = relay_path() else { return };
-    let Ok(script) = std::fs::read_to_string(&relay) else { return };
+    let Ok(Some(script)) = crate::store::read_text(&relay) else { return };
     let token = crate::token::get();
     if token.is_empty() || script.contains(token) {
         return;
@@ -466,5 +479,9 @@ mod tests {
         assert!(script.contains(&format!(r"Host: 127.0.0.1:{PORT}\r\n")));
         assert!(script.contains(r"X-Clawd-Token: abc123\r\n"));
         assert!(script.contains("cmd='echo hi'"));
+        for command in ["", "it's\n'two' lines"] {
+            assert_eq!(relayed(&relay_script(command, "abc123")).as_deref(), Some(command));
+        }
+        assert_eq!(relayed("echo hi"), None);
     }
 }

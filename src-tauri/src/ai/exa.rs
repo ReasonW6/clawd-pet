@@ -148,8 +148,10 @@ pub fn links_in(s: &str) -> Vec<String> {
     let stop = |c: char| c.is_whitespace() || "<>\"'`|{}^\\".contains(c);
     let mut links = Vec::new();
     let mut had = BTreeSet::new();
+    let starts = |at: &usize| ["https://", "http://", "www."].iter().any(|w| lower[*at..].starts_with(w));
     let mut i = 0;
-    while let Some(at) = ["https://", "http://", "www."].iter().filter_map(|w| lower[i..].find(w)).min().map(|o| i + o) {
+    // Goes over the text once: it may be a long one pasted in, full of links.
+    while let Some(at) = lower[i..].char_indices().map(|(o, _)| i + o).find(starts) {
         let inside = s[..at].chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || ".@".contains(c));
         if lower[at..].starts_with("www.") && inside {
             i = at + 4;
@@ -518,6 +520,8 @@ mod tests {
         // A "www." inside a link isn't taken again.
         assert_eq!(links_in("https://www.a.com/p"), ["https://www.a.com/p"]);
         assert!(links_in("今天大阪天气怎么样").is_empty());
+        let many: String = (0..20_000).map(|n| format!("第 {n} 个 https://a.com/{n} 。")).collect();
+        assert_eq!(links_in(&many).len(), 20_000);
         assert_eq!(norm("HTTPS://A.COM/Path?Q=X").as_deref(), Some("https://a.com/Path?Q=X"));
         assert_eq!(norm("ftp://a.com"), None);
         assert_eq!(norm("https:///a"), None);

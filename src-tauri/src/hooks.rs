@@ -114,12 +114,9 @@ fn is_ours(h: &Value) -> bool {
 }
 
 pub fn read_settings() -> Result<Value, String> {
-    let path = settings_path();
-    match std::fs::read_to_string(&path) {
-        Ok(s) if s.trim().is_empty() => Ok(json!({})),
-        Ok(s) => serde_json::from_str(&s).map_err(|e| format!("settings.json 解析失败：{e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
-        Err(e) => Err(format!("读取 settings.json 失败：{e}")),
+    match crate::store::read_text(&settings_path()).map_err(|e| format!("读取 settings.json 失败：{e}"))? {
+        Some(s) if !s.trim().is_empty() => serde_json::from_str(&s).map_err(|e| format!("settings.json 解析失败：{e}")),
+        _ => Ok(json!({})),
     }
 }
 
