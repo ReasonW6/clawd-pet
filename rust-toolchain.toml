@@ -1,0 +1,3 @@
+# The version the workflows in .github use: move them together.
+[toolchain]
+channel = "1.100"

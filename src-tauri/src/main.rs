@@ -19,6 +19,7 @@ mod recap;
 mod screen;
 mod secrets;
 mod server;
+mod store;
 mod sysmon;
 mod token;
 mod transcript;
@@ -1074,7 +1075,24 @@ fn spawn_background_loop(app: AppHandle) {
     });
 }
 
+/// What the pet put into other programs' settings, taken out again: for the uninstaller
+/// (installer/hooks.nsh), which runs the exe with `--uninstall`. Its own folder, with the
+/// settings and what it remembers, stays.
+fn clean_up() {
+    let Some(dir) = std::env::home_dir().map(|h| h.join(".clawd-pet")) else { return };
+    log::init(&dir);
+    quota::clean_up(&dir).or_log("put the status line back");
+    // Only a file with our hooks in it is written.
+    if hooks::is_installed() {
+        hooks::uninstall().or_log("take out the hooks");
+    }
+    git::uninstall(&dir.join("git-trace")).or_log("take out the git settings");
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--uninstall") {
+        return clean_up();
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![

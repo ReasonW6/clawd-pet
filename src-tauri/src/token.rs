@@ -39,8 +39,8 @@ fn load_or_make(dir: &Path) -> String {
         Ok(t) if valid(t.trim()) => t.trim().to_string(),
         _ => {
             let t = fresh();
-            // memory::write makes the folder and logs a failure itself.
-            let _ = crate::memory::write(&path, &t);
+            // store::write makes the folder and logs a failure itself.
+            let _ = crate::store::write(&path, &t);
             t
         }
     }

@@ -13,10 +13,13 @@ mod edges {
     }
 }
 
-/// Config::save writes through memory::write; the dump never saves.
-mod memory {
-    pub fn write(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-        std::fs::write(path, text)
+/// Config loads and saves through store.rs; the dump does neither.
+mod store {
+    pub fn load<T: Default>(_path: &std::path::Path) -> T {
+        T::default()
+    }
+    pub fn write(_path: &std::path::Path, _text: &str) -> std::io::Result<()> {
+        Ok(())
     }
 }
 

@@ -44,6 +44,7 @@
     "windows": {
       "nsis": {
         "languages": ["SimpChinese"],
+        "installerHooks": "installer/hooks.nsh",
         "sidebarImage": "installer/sidebar.bmp",
         "headerImage": "installer/header.bmp",
         "uninstallerHeaderImage": "installer/uninstall-header.bmp"

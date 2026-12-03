@@ -770,7 +770,7 @@ fn enrich(mut v: Value, entry: &str) -> Value {
     v
 }
 
-/// What pet.js reads from a hook event, besides the `_` fields added here and the
+/// What sessions.js reads from a hook event, besides the `_` fields added here and the
 /// command in `tool_input`.
 const EVENT_FIELDS: &[&str] = &[
     "hook_event_name",

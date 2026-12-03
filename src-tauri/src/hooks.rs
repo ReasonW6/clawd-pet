@@ -125,19 +125,14 @@ pub fn read_settings() -> Result<Value, String> {
 
 pub fn write_settings(v: &Value) -> Result<(), String> {
     let path = settings_path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
     // The backup is the file from before the pet first changed it: written once, not
     // over by each change after (the hooks and the status line relay share it).
     let backup = path.with_extension("json.clawd-pet.bak");
     if path.exists() && !backup.exists() {
         std::fs::copy(&path, backup).map_err(|e| format!("备份失败：{e}"))?;
     }
-    let tmp = path.with_extension("json.clawd-pet.tmp");
     let text = serde_json::to_string_pretty(v).map_err(|e| e.to_string())? + "\n";
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("写入 settings.json 失败：{e}"))
+    crate::store::write(&path, &text).map_err(|e| format!("写入 settings.json 失败：{e}"))
 }
 
 /// Remove our handlers; drops matcher groups / events that become empty because of it.

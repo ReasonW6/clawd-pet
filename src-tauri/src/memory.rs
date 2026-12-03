@@ -22,10 +22,11 @@ use crate::ai;
 use crate::config::Config;
 use crate::lock::Locked;
 use crate::log::OrLog;
+use crate::store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
@@ -224,9 +225,8 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> Option<R> {
 /// Reads what was remembered, at startup.
 pub fn load(dir: PathBuf, config: Arc<Mutex<Config>>) {
     let _ = CONFIG.set(config);
-    let mut state: State =
-        std::fs::read_to_string(dir.join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let note = std::fs::read_to_string(dir.join("note.md")).unwrap_or_default();
+    let mut state: State = store::load(&dir.join("state.json"));
+    let note = store::load_text(&dir.join("note.md"));
     // A dream the pet quit in the middle of: those days are still to dream about.
     let dirty = !state.dreaming.is_empty();
     for (day, d) in std::mem::take(&mut state.dreaming) {
@@ -235,37 +235,20 @@ pub fn load(dir: PathBuf, config: Arc<Mutex<Config>>) {
     *STORE.locked() = Some(Store { dir, state, note, dirty });
 }
 
-/// Writes `text` to `path` whole or not at all. A failure is logged here, so callers
-/// only decide whether to try again.
-pub fn write(path: &Path, text: &str) -> std::io::Result<()> {
-    let result = (|| {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)
-    })();
-    if let Err(e) = &result {
-        crate::log::error(format_args!("write {}: {e}", path.display()));
-    }
-    result
-}
-
 impl Store {
     fn save_state(&mut self) {
         let Ok(text) = serde_json::to_string_pretty(&self.state) else { return };
         // Kept dirty if it doesn't go through (a virus scanner holding the file): the
         // next flush tries again.
-        self.dirty = write(&self.dir.join("state.json"), &text).is_err();
+        self.dirty = store::write(&self.dir.join("state.json"), &text).is_err();
     }
 
     fn save_note(&mut self, note: String) {
         self.note = note;
         self.state.version += 1;
-        // Logged in `write`; the note in memory is still the new one, and the next
+        // Logged in `store::write`; the note in memory is still the new one, and the next
         // rewrite writes it again.
-        let _ = write(&self.dir.join("note.md"), &self.note);
+        let _ = store::write(&self.dir.join("note.md"), &self.note);
         self.save_state();
     }
 }

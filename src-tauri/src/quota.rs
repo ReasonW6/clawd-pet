@@ -198,7 +198,7 @@ fn now_ms() -> i64 {
 /// Writes `cli` to `path` whole or not at all; gives back whether it went through.
 fn save(path: &Path, cli: &Cli) -> bool {
     let Ok(s) = serde_json::to_string(cli) else { return false };
-    crate::memory::write(path, &s).is_ok()
+    crate::store::write(path, &s).is_ok()
 }
 
 /// `rate_limits` from Claude Code's status line input. None when it has none (before the
@@ -345,8 +345,8 @@ pub fn install() -> Result<(), String> {
     if let Some(dir) = relay.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    crate::memory::write(&relay, &relay_script(command, crate::token::get())).map_err(|e| format!("写入中继脚本失败：{e}"))?;
-    std::fs::write(&saved, serde_json::to_string_pretty(&original).unwrap_or_default())
+    crate::store::write(&relay, &relay_script(command, crate::token::get())).map_err(|e| format!("写入中继脚本失败：{e}"))?;
+    crate::store::write(&saved, &serde_json::to_string_pretty(&original).unwrap_or_default())
         .map_err(|e| format!("保存原来的状态栏失败：{e}"))?;
     // Its padding, refresh interval and so on stay.
     let mut ours = match original {
@@ -374,11 +374,16 @@ pub fn refresh_relay() {
     let command = original.get("command").and_then(Value::as_str).unwrap_or_default();
     // Whole or not at all: Claude Code may be running the script just then.
     // A failure is logged there.
-    let _ = crate::memory::write(&relay, &relay_script(command, token));
+    let _ = crate::store::write(&relay, &relay_script(command, token));
 }
 
 pub fn uninstall() -> Result<(), String> {
-    let relay = relay_path().ok_or("还没准备好")?;
+    uninstall_from(&relay_path().ok_or("还没准备好")?)
+}
+
+/// Puts back the status line there was before the one that runs `relay`, and removes the
+/// files kept for it.
+fn uninstall_from(relay: &Path) -> Result<(), String> {
     let saved = relay.with_file_name(ORIGINAL);
     let _lock = hooks::lock_settings();
     let mut v = hooks::read_settings()?;
@@ -393,9 +398,14 @@ pub fn uninstall() -> Result<(), String> {
             hooks::write_settings(&v)?;
         }
     }
-    let _ = std::fs::remove_file(&relay);
+    let _ = std::fs::remove_file(relay);
     let _ = std::fs::remove_file(&saved);
     Ok(())
+}
+
+/// `uninstall` without the app running, for the uninstaller. `dir` is the pet's own folder.
+pub fn clean_up(dir: &Path) -> Result<(), String> {
+    uninstall_from(&dir.join(RELAY))
 }
 
 #[cfg(test)]

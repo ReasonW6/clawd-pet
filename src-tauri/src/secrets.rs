@@ -132,7 +132,7 @@ pub fn strip_file(path: &Path) {
         return;
     }
     if let Ok(text) = serde_json::to_string_pretty(&cfg) {
-        if let Err(e) = crate::memory::write(path, &text) {
+        if let Err(e) = crate::store::write(path, &text) {
             crate::log::error(format_args!("couldn't take the keys out of {}: {e}", path.display()));
         }
     }
@@ -183,7 +183,7 @@ pub fn rename(ai: &mut AiConfig, from: &str, to: &str) -> Result<bool, String> {
 /// address)` tells such an address, and it becomes "" as `bind` now has it.
 pub fn load_bindings(dir: &Path, builtin: impl Fn(&str, &str) -> bool) {
     let path = dir.join("key-urls.json");
-    let mut map = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Map<String, Value>>(&b).ok()).unwrap_or_default();
+    let mut map: Map<String, Value> = crate::store::load(&path);
     let old = rewrite_builtin(&mut map, builtin);
     *BOUND.locked() = Some((path, map));
     if old {
@@ -229,7 +229,7 @@ fn change_bindings(f: impl FnOnce(&mut Map<String, Value>)) {
     f(map);
     if let Ok(text) = serde_json::to_string_pretty(map) {
         // A failure is logged there; the bindings in memory still hold.
-        let _ = crate::memory::write(path, &text);
+        let _ = crate::store::write(path, &text);
     }
 }
 

@@ -82,7 +82,7 @@ static STORE: Mutex<Option<Store>> = Mutex::new(None);
 static OPEN: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn load(path: PathBuf) {
-    let mut state: State = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let mut state: State = crate::store::load(&path);
     let dirty = drop_scratch(&mut state);
     *STORE.locked() = Some(Store { path, state, dirty });
 }
@@ -118,7 +118,7 @@ pub fn flush() {
     let Some(s) = store.as_mut().filter(|s| s.dirty) else { return };
     let Ok(text) = serde_json::to_string(&s.state) else { return };
     // Kept dirty if it doesn't go through: the next flush tries again.
-    s.dirty = crate::memory::write(&s.path, &text).is_err();
+    s.dirty = crate::store::write(&s.path, &text).is_err();
 }
 
 /// Minutes after 05:00 for "HH:MM": the order times come in within one day.

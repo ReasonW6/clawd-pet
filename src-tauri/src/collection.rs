@@ -82,8 +82,6 @@ struct Store {
     /// Play counts changed since it was last written.
     counted: bool,
     last_write: Instant,
-    /// False when the file there couldn't be read: it is left alone until the next start.
-    writable: bool,
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
@@ -96,30 +94,14 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> Option<R> {
     STORE.locked().as_mut().map(f)
 }
 
-/// Reads the collection, at startup. Starts afresh only when there is none: one that can't
-/// be read now (held open by a virus scan or a sync) is not written over this time, and one
-/// that doesn't parse is kept beside it as `collection.json.bad`.
+/// Reads the collection, at startup.
 pub fn load(path: PathBuf) {
-    // Bytes, so that a file that isn't UTF-8 counts as not parsing, not as unreadable.
-    let (mut record, writable) = match std::fs::read(&path) {
-        Ok(bytes) => match serde_json::from_slice::<Record>(&bytes) {
-            Ok(record) => (record, true),
-            Err(e) => {
-                crate::log::error(format_args!("collection.json doesn't parse, set aside: {e}"));
-                (Record::default(), std::fs::rename(&path, path.with_extension("json.bad")).is_ok())
-            }
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Record::default(), true),
-        Err(e) => {
-            crate::log::error(format_args!("collection.json can't be read, left alone until the next start: {e}"));
-            (Record::default(), false)
-        }
-    };
+    let mut record: Record = crate::store::load(&path);
     let dirty = record.since == 0;
     if dirty {
         record.since = now_ms();
     }
-    *STORE.locked() = Some(Store { path, record, known: HashSet::new(), dirty, counted: false, last_write: Instant::now(), writable });
+    *STORE.locked() = Some(Store { path, record, known: HashSet::new(), dirty, counted: false, last_write: Instant::now() });
 }
 
 /// Writes the collection if it changed. Called every couple of seconds, play counts alone
@@ -127,12 +109,12 @@ pub fn load(path: PathBuf) {
 pub fn flush(all: bool) {
     with(|s| {
         let due = s.dirty || (s.counted && (all || s.last_write.elapsed() >= COUNTS_EVERY));
-        if !due || !s.writable {
+        if !due {
             return;
         }
         let Ok(text) = serde_json::to_string_pretty(&s.record) else { return };
         // Kept dirty if it doesn't go through: the next flush tries again.
-        if crate::memory::write(&s.path, &text).is_ok() {
+        if crate::store::write(&s.path, &text).is_ok() {
             s.dirty = false;
             s.counted = false;
             s.last_write = Instant::now();
