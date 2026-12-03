@@ -365,7 +365,7 @@ function chipFor(r) {
   const web = ["search", "link", "read"].map((how) => webWords(r, how));
   const memo = r.remembered && "📝 记下了";
   const set = r.set && "⚙️ 改了设置";
-  const short = { busy: "🗜️ 聊得太长，压缩一下…", done: "🗜️ 压缩了太长的内容" }[r.short];
+  const short = { busy: "🗜️ 聊得太长，压缩一下…", answering: "🗜️ 压缩好了，接着回答…", done: "🗜️ 压缩了太长的内容" }[r.short];
   return [short, sight, ...web, memo, set].filter(Boolean).join(" · ");
 }
 
@@ -395,8 +395,9 @@ export function onAi({ id, kind, text }) {
       chat.phase = "typing";
       pet.render();
     }
-    // Put shorter, the answer is coming: no longer "shortening".
-    if (r.short === "busy") r.short = "done";
+    // Put shorter, the answer is coming: no longer "shortening". Not "done" yet either:
+    // the shorter chat takes the old one's place only with "short", once the answer is in.
+    if (r.short === "busy") r.short = "answering";
     if (r.chip) setChip(r, chipFor(r));
     r.full += text;
     r.buffer += text;
@@ -466,8 +467,8 @@ export function onAi({ id, kind, text }) {
     for (const w of r.web) if (w.state === "busy") w.state = "fail";
     r.error = kind === "error" ? text : null;
     r.refused = kind === "done" && text === "refused";
-    // Shortening that came to nothing: the error says why.
-    if (r.short === "busy") r.short = kind === "error" ? null : "done";
+    // Shortening that came to nothing (or ended without "short"): the chat is as it was.
+    if (r.short === "busy" || r.short === "answering") r.short = null;
     if (r.chip) setChip(r, chipFor(r));
     finishReply(r);
   }

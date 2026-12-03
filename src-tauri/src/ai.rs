@@ -278,6 +278,10 @@ async fn converse(
     let mut blind = false;
     // A request with a screenshot in it went through: the model does take images.
     let mut seen = false;
+    // Our own tools have run this turn. Not the same as a round after the first: a
+    // provider search that ran out of steps (`paused`) starts another round with nothing
+    // of ours run, and a turn like that can still be started over put shorter.
+    let mut ran = false;
     let mut out = Speaker { app: Some(app), id, ..Default::default() };
     let deep = exa.is_some_and(|k| !k.is_empty());
     let mut kit = Kit { shot: eye.is_some(), exa: exa.is_some(), deep, fetch: false, search, links: search && links, memo, setting };
@@ -311,7 +315,7 @@ async fn converse(
         // (`start`) would run them again (another screenshot, the same memos once more, the
         // searches counted afresh), and wouldn't help a gateway that turns the request down
         // for its size. So it ends here: without the screenshots, and no more tools.
-        if n > 0 && sent.as_ref().is_err_and(too_long) {
+        if ran && sent.as_ref().is_err_and(too_long) {
             out.unsay();
             if !slots.is_empty() {
                 drop_shots(&mut slots, &mut msgs, TOO_BIG);
@@ -520,6 +524,7 @@ async fn converse(
             results.push((call.id, r));
         }
         slots.extend(push_results(t.wire, &mut msgs, results));
+        ran = true;
         out.newline = out.wrote;
     }
     Ok(false)
@@ -751,6 +756,8 @@ pub fn open_key_page(provider: &str) {
 mod tests {
     use super::*;
     use crate::config::AiProfile;
+    #[cfg(windows)]
+    use std::sync::atomic::AtomicUsize;
 
     /// Answers requests on a port of its own with `reply`, given what was asked, and gives
     /// back the port and what each asked.
@@ -872,6 +879,32 @@ mod tests {
         assert!(tauri::async_runtime::block_on(super::shorten(&t, &turns(&[&long]))).is_err());
     }
 
+    #[test]
+    fn screenshots_go_and_the_rest_stays() {
+        let results = || vec![("a".to_owned(), Ok(Output::Text("搜到的".into()))), ("b".to_owned(), Ok(Output::Shot("AAAA".into())))];
+        // OpenAI: the tool message says the shot is gone, and the image after it goes.
+        let mut msgs = vec![json!({ "role": "user", "content": "看看" })];
+        let mut slots = push_results(Wire::OpenAi, &mut msgs, results());
+        assert_eq!(msgs.len(), 4);
+        drop_shots(&mut slots, &mut msgs, TOO_BIG);
+        assert!(slots.is_empty());
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[1]["content"], "搜到的");
+        assert_eq!(msgs[2]["content"], TOO_BIG);
+        assert!(!msgs.iter().any(|m| m.to_string().contains("image_url")));
+        // Anthropic: the result that was a shot says so instead; the text one stays.
+        let mut msgs = vec![json!({ "role": "user", "content": "看看" })];
+        let mut slots = push_results(Wire::Anthropic, &mut msgs, results());
+        drop_shots(&mut slots, &mut msgs, BLIND);
+        assert_eq!(msgs.len(), 2);
+        let blocks = &msgs[1]["content"];
+        assert_eq!(blocks[0]["content"], "搜到的");
+        assert!(blocks[0].get("is_error").is_none());
+        assert_eq!(blocks[1]["content"], BLIND);
+        assert_eq!(blocks[1]["is_error"], true);
+        assert!(!msgs[1].to_string().contains("base64"));
+    }
+
     /// A turn from start to end, with an app that has no window. Gives back the events.
     #[cfg(windows)]
     fn turn(app: &AppHandle, ai: AiConfig, id: u64, texts: &[&str]) -> Vec<Value> {
@@ -917,5 +950,61 @@ mod tests {
         assert_eq!(kinds(&events), ["text", "unsay", "shorten", "text", "short", "done"]);
         let events = turn(app, small_model(100_000, || cut("译文。".repeat(2000))), 4, &[&long]);
         assert_eq!(kinds(&events), ["text", "error"]);
+    }
+
+    /// A model that calls a tool first, and then has no room for what it gave: the last
+    /// request (no more tools) is answered with `last`. Counts the first requests and the
+    /// last ones.
+    #[cfg(windows)]
+    fn tool_then_too_long(last: fn() -> String) -> (AiConfig, std::sync::Arc<AtomicUsize>, std::sync::Arc<AtomicUsize>) {
+        use std::sync::Arc;
+        let (firsts, lasts) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (f, l) = (firsts.clone(), lasts.clone());
+        let (port, _) = answer(move |got| {
+            if !got.contains(r#""role":"tool""#) {
+                f.fetch_add(1, Ordering::SeqCst);
+                let call = json!({ "index": 0, "id": "c1", "type": "function",
+                    "function": { "name": MEMO_TOOL, "arguments": r#"{"action":"add","text":"x"}"# } });
+                let delta = json!({ "choices": [{ "delta": { "tool_calls": [call] }, "finish_reason": "tool_calls" }] });
+                http("200 OK", &format!("data: {delta}\n\ndata: [DONE]\n\n"))
+            } else if got.contains(r#""tool_choice":"none""#) {
+                l.fetch_add(1, Ordering::SeqCst);
+                last()
+            } else {
+                too_much()
+            }
+        });
+        (at(port, ""), firsts, lasts)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_turn_too_long_once_tools_ran_ends_there() {
+        let mut context = crate::context();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = app.handle();
+        let kinds = |events: &[Value]| events.iter().map(|e| e["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+        // No room even without tools: it ends, and isn't started over put shorter (that
+        // would run the tool again).
+        let (ai, firsts, lasts) = tool_then_too_long(too_much);
+        let events = turn(app, ai, 1, &["记一下"]);
+        assert!(!kinds(&events).contains(&"shorten".to_owned()), "{events:?}");
+        let end = events.last().unwrap();
+        assert_eq!(end["kind"], "error");
+        assert!(end["text"].as_str().unwrap().contains(TOO_MUCH), "{end}");
+        assert_eq!(firsts.load(Ordering::SeqCst), 1);
+        assert_eq!(lasts.load(Ordering::SeqCst), 1);
+
+        // Room without them: the turn gets its answer.
+        let (ai, firsts, lasts) = tool_then_too_long(|| says("记好了"));
+        let events = turn(app, ai, 2, &["记一下"]);
+        assert!(!kinds(&events).contains(&"shorten".to_owned()), "{events:?}");
+        assert_eq!(kinds(&events).last().unwrap(), "done");
+        let said: String = events.iter().filter(|e| e["kind"] == "text").filter_map(|e| e["text"].as_str()).collect();
+        assert_eq!(said, "记好了");
+        assert_eq!(firsts.load(Ordering::SeqCst), 1);
+        assert_eq!(lasts.load(Ordering::SeqCst), 1);
     }
 }
