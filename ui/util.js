@@ -19,3 +19,12 @@ export const parseHM = (s) => {
 export const minutesOf = (d) => d.getHours() * 60 + d.getMinutes();
 /** Is minute-of-day `t` inside [from, to), where the range may wrap past midnight? */
 export const inRange = (t, from, to) => (from < to ? t >= from && t < to : from > to && (t >= from || t < to));
+
+export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+export function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}

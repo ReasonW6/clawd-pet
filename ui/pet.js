@@ -1,5 +1,22 @@
-import { MIN, now, pick, parseHM, minutesOf, inRange } from "./util.js";
+import { MIN, now, pick, parseHM, minutesOf, inRange, clamp, el } from "./util.js";
 import { pickSlug } from "./slug.js";
+import {
+  AWAKE_AFTER_WORK_MS,
+  DONE_SHOW_MS,
+  STALE_BUSY_MS,
+  sessions,
+  session,
+  rootOf,
+  busyKin,
+  wait,
+  leader,
+  anyBusy,
+  tidySessions,
+  fromDesktop,
+  sessionName,
+  onHook,
+} from "./sessions.js";
+import { chat, msgs, openChat, chatPoke, closeChat, tidyChat, onAi, fitChat, layoutChat, chatSlug, startChat } from "./chat.js";
 import {
   QUOTA_STALE_MS,
   QUOTA_HIDE_MS,
@@ -26,14 +43,7 @@ const dot = $("dot");
 const chatEl = $("chat");
 
 const TOAST_MS = 4500;
-const STALE_BUSY_MS = 30 * MIN;
-/** A compaction whose PostCompact never came (e.g. one Claude Code started on its own
- *  in an idle session) is given up on after this long. */
-const COMPACT_MAX_MS = 2 * MIN;
-const FORGET_IDLE_MS = 120 * MIN;
-const LONG_TASK_MS = 5 * MIN;
 const LONG_TASK_BREAK_MS = 4 * MIN;
-const AWAKE_AFTER_WORK_MS = 2 * MIN;
 const AWAKE_AFTER_POKE_MS = 1 * MIN;
 /** Waiting about this long on an unanswered question / plan / form, it turns impatient. */
 const PATIENT_MS = 45 * 1000;
@@ -52,12 +62,6 @@ const STREAK_CHANCE = 0.4;
 const STREAK_MAX = 3;
 /** Left alone this long, boredom turns into loneliness. */
 const LONELY_AFTER_MS = 15 * MIN;
-/** How long a finished turn's last words (and the done animation) stay up. */
-const DONE_SHOW_MS = 15 * 1000;
-/** Desktop app tools that start another session, and how long a turn that used one
- *  waits for that session to report in before it counts as done. */
-const SPAWN_TOOLS = /^mcp__ccd_session__(start_session|hand_off_to_session)$/;
-const SPAWN_GRACE_MS = 8 * 1000;
 const SLEEPY_BEFORE_BED_MS = 30 * MIN;
 
 let config = null;
@@ -331,10 +335,6 @@ function playOnce(slug, { force = false, minMs = 1800, then, life = false, previ
 
 // ---------------------------------------------------------------- state
 
-const BUSY_RANK = { waiting: 5, compacting: 4, working: 3, thinking: 2, idle: 0 };
-
-/** session_id -> { id, entry, cwd, title, parent, parentTitle, state, cat, anim, waitAnim, waitSince, waitUntil, compactSince, subagents, fails, turnStart, nextBreak, t } */
-const sessions = new Map();
 /** Pending permission requests: { id, payload }. */
 const perms = [];
 
@@ -397,55 +397,6 @@ function setQuiet(until) {
 let dragging = false;
 let dragAnim = null;
 
-function session(p) {
-  const id = p.session_id || "default";
-  let s = sessions.get(id);
-  if (!s) {
-    s = { id, entry: "", cwd: "", title: "", parent: "", parentTitle: "", parentCwd: "", spawnedAt: 0, state: "idle", cat: null, anim: null, waitAnim: null, waitSince: 0, waitUntil: 0, compactSince: 0, subagents: 0, fails: 0, turnStart: 0, nextBreak: 0, reply: "", t: now() };
-    sessions.set(id, s);
-  }
-  if (p._entry) s.entry = p._entry;
-  if (p.cwd) s.cwd = p.cwd;
-  if (p._title) s.title = p._title;
-  if (p._parent) {
-    s.parent = p._parent;
-    s.parentTitle = p._parent_title || "";
-    s.parentCwd = p._parent_cwd || "";
-    // Its sidebar title, until the parent's own transcript gives one.
-    const up = sessions.get(s.parent);
-    if (up && !up.title) up.title = s.parentTitle;
-  }
-  s.t = now();
-  return s;
-}
-
-/** A session started from another in the desktop app (a /btw fork, a session another
- *  one started) counts as part of that one: this is the session at the top. */
-function rootOf(s) {
-  for (let i = 0; s.parent && i < 8; i++) {
-    s = sessions.get(s.parent) || { id: s.parent, entry: s.entry, cwd: s.parentCwd, title: s.parentTitle, state: "idle" };
-  }
-  return s;
-}
-
-/** Busy sessions of the same family as `s`, other than `s`. */
-function busyKin(s) {
-  const root = rootOf(s).id;
-  return [...sessions.values()].filter((x) => x !== s && x.state !== "idle" && rootOf(x).id === root);
-}
-
-/** Where an automatic compaction leaves a session: back to the turn it interrupted,
- *  or, when it ran between turns, back to idle. */
-const afterCompact = (s) => (s.turnStart ? "thinking" : "idle");
-
-/** Starts waiting for the user: loops one of `anims` for PATIENT_MS first, if given. */
-function wait(s, anims) {
-  s.state = "waiting";
-  s.waitAnim = anims ? pick(anims) : null;
-  s.waitSince = now();
-  s.waitUntil = 0;
-}
-
 /** Still looping its own waiting animation? Once PATIENT_MS is up it finishes the
  *  loop on screen before turning impatient, rather than cutting it off. */
 function patient(s) {
@@ -460,248 +411,12 @@ function patient(s) {
   return now() < s.waitUntil;
 }
 
-function leader() {
-  let best = null;
-  for (const s of sessions.values()) {
-    const rank = BUSY_RANK[s.state] ?? 0;
-    if (rank === 0) continue;
-    if (!best || rank > BUSY_RANK[best.state] || (rank === BUSY_RANK[best.state] && s.t > best.t)) best = s;
-  }
-  return best;
-}
-
-const anyBusy = () => leader() !== null;
-
 /** Keep the pet up for `ms`; returns true if this woke it. */
 function stir(ms) {
   awakeUntil = Math.max(awakeUntil, now() + ms);
   if (!asleep) return false;
   asleep = false;
   return true;
-}
-
-// ---------------------------------------------------------------- Claude Code hooks
-
-const WAKING_EVENTS = new Set(["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Stop", "StopFailure"]);
-
-/** What a subagent does that would make an idle session look busy. */
-const AGENT_ACTIVITY = new Set(["PreToolUse", "PostToolUse", "PostToolUseFailure"]);
-
-function onHook(p) {
-  const ev = p.hook_event_name;
-  const s = session(p);
-  // A subagent's own prompt isn't a new turn of the session. And one left running in
-  // the background, or still winding down after an interrupt, doesn't make a session
-  // that is done busy again.
-  if (p.agent_id && (ev === "UserPromptSubmit" || (s.state === "idle" && AGENT_ACTIVITY.has(ev)))) return;
-  if (WAKING_EVENTS.has(ev) && stir(AWAKE_AFTER_WORK_MS)) {
-    playOnce(pick(ANIMS.wakeStartled), { force: true, minMs: 1000 });
-  }
-
-  switch (ev) {
-    case "SessionStart":
-      if (p.source === "clear") {
-        s.state = "idle";
-        playOnce(pick(ANIMS.cleared), { minMs: 2200 });
-      } else if (p.source === "startup" || p.source === "resume") {
-        s.state = "idle";
-      }
-      break;
-    case "SessionEnd":
-      sessions.delete(s.id);
-      if (speech?.sid === s.id) hush();
-      break;
-    case "UserPromptSubmit":
-      if (speech?.sid === s.id) hush();
-      s.reply = "";
-      s.state = "thinking";
-      s.cat = null;
-      s.anim = pick(ANIMS.thinking);
-      s.subagents = 0;
-      s.fails = 0;
-      s.turnStart = now();
-      s.nextBreak = s.turnStart + LONG_TASK_MS;
-      break;
-    case "PreToolUse": {
-      // These wait for the user's answer (a question may get it in the bubble).
-      if (p.tool_name === "AskUserQuestion" || p.tool_name === "ExitPlanMode") {
-        // Always a fresh wait: any earlier "waiting" belongs to a previous request.
-        wait(s, p.tool_name === "ExitPlanMode" ? ANIMS.planReady : ANIMS.asking);
-        break;
-      }
-      const cat = toolCategory(p.tool_name, p.tool_input || {});
-      // Each git command gets its own look, so a new one always picks again.
-      if (cat === "git") s.anim = pick(gitAnims(p.tool_input?.command));
-      else if (cat !== s.cat || s.state !== "working") s.anim = pick(ANIMS.tools[cat]);
-      if (cat === "agent") playOnce(pick(ANIMS.agentSent), { force: true, minMs: 2500 });
-      s.state = "working";
-      s.cat = cat;
-      break;
-    }
-    case "PostToolUse":
-      if (SPAWN_TOOLS.test(p.tool_name)) s.spawnedAt = now();
-      if (s.state === "waiting") {
-        s.state = "working";
-        if (p.tool_name === "AskUserQuestion") playOnce(pick(ANIMS.answered), { force: true, minMs: 1500 });
-        else if (p.tool_name === "ExitPlanMode") playOnce(pick(ANIMS.planApproved), { force: true, minMs: 1500 });
-      } else if (toolCategory(p.tool_name, p.tool_input || {}) === "test") {
-        playOnce(pick(ANIMS.testPassed), { force: true, minMs: 2500 });
-      }
-      break;
-    case "PostToolUseFailure":
-      if (s.state === "waiting") s.state = "working";
-      if (!p.is_interrupt) {
-        recap("error");
-        s.fails++;
-        if (s.fails === 3) {
-          remember("rough");
-          feel("down", 3);
-          playOnce(pick(ANIMS.manyErrors), { force: true, minMs: 3000 });
-        } else if (toolCategory(p.tool_name, p.tool_input || {}) === "test") {
-          playOnce(pick(ANIMS.testFailed), { force: true, minMs: 3000 });
-        } else {
-          playOnce(pick(ANIMS.toolError), { force: true, minMs: 1500 });
-        }
-      }
-      break;
-    case "SubagentStart":
-      s.subagents++;
-      break;
-    case "SubagentStop":
-      s.subagents = Math.max(0, s.subagents - 1);
-      break;
-    case "PreCompact":
-      if (s.state !== "compacting") s.compactSince = now();
-      s.state = "compacting";
-      break;
-    case "PostCompact":
-      // Late, after COMPACT_MAX_MS gave up on it: the session has moved on since.
-      if (s.state !== "compacting") break;
-      s.state = p.trigger === "manual" ? "idle" : afterCompact(s);
-      break;
-    case "Elicitation": // an MCP server asks the user for input
-      if (s.state !== "waiting") wait(s, ANIMS.elicitation);
-      break;
-    case "ElicitationResult": // may also come outside a turn, which no Stop would end
-      if (s.state === "waiting") s.state = s.turnStart ? "working" : "idle";
-      if (p.action === "accept") playOnce(pick(ANIMS.answered), { force: true, minMs: 1500 });
-      break;
-    case "Interrupt":
-      // Synthetic, from transcript.rs: an interrupt fires no Stop. A marker from
-      // before the current prompt belongs to the previous turn.
-      if (s.turnStart && Date.parse(p.timestamp) < s.turnStart) break;
-      // Polite: only shows when no other session is busy.
-      if (s.state !== "idle") playOnce(pick(ANIMS.interrupted), { minMs: 2000 });
-      if (speech?.sid === s.id && !speech.done) hush();
-      s.state = "idle";
-      s.subagents = 0;
-      s.turnStart = 0;
-      break;
-    case "Notification":
-      if (p.notification_type === "idle_prompt") {
-        // Claude is waiting for the next prompt. Fallback for an interrupt that
-        // transcript.rs missed (the Desktop app doesn't seem to send it).
-        s.state = "idle";
-        s.subagents = 0;
-        s.turnStart = 0;
-      } else if (p.notification_type === "permission_prompt" || p.notification_type === "elicitation_dialog") {
-        if (s.state !== "waiting" && !perms.some((x) => x.payload.session_id === s.id)) wait(s);
-      }
-      break;
-    case "PermissionRequest": // only reaches here when the bubble isn't used
-      // So does ExitPlanMode, always, right after its PreToolUse.
-      if (s.state !== "waiting") wait(s);
-      break;
-    case "Reply":
-      // Synthetic, from transcript.rs: the first line of something Claude said.
-      if (!config.replies || (s.turnStart && Date.parse(p.timestamp) < s.turnStart)) break;
-      s.reply = p.text;
-      say(s, false);
-      break;
-    case "Stop":
-      onTurnDone(s);
-      break;
-    case "StopFailure":
-      if (speech?.sid === s.id) hush();
-      s.state = "idle";
-      s.subagents = 0;
-      s.turnStart = 0;
-      feel("down", 3);
-      // Already counted at its third failed tool.
-      if (s.fails < 3) remember("rough");
-      recap("error");
-      s.fails = 0;
-      playOnce(pick(ANIMS.apiError), { force: true, minMs: 3000 });
-      toast(`呜…出错了（${p.error_type || p.error || "unknown"}）`);
-      break;
-  }
-  if (s.state !== "idle" && sessions.has(s.id)) recapSession(s);
-  render();
-}
-
-function onTurnDone(s) {
-  const took = s.turnStart ? now() - s.turnStart : 0;
-  s.state = "idle";
-  s.subagents = 0;
-  s.turnStart = 0;
-  // Not every turn starts with UserPromptSubmit, which clears this too.
-  s.fails = 0;
-  // A session it just started in the desktop app takes a moment to report in: give it
-  // that before telling whether the family is done.
-  const grace = s.spawnedAt + SPAWN_GRACE_MS - now();
-  s.spawnedAt = 0;
-  if (grace > 0) {
-    setTimeout(() => {
-      if (s.state !== "idle" || sessions.get(s.id) !== s) return; // it went on meanwhile
-      familyDone(s, took);
-      render();
-    }, grace);
-    return;
-  }
-  familyDone(s, took);
-}
-
-function familyDone(s, took) {
-  const name = projectName(rootOf(s));
-  // Sessions started from one another are done when all of them are; till then only
-  // its last words show.
-  if (busyKin(s).length) {
-    // Quiet, its words go: unseen and done, they'd take clicks and pull it out of hiding.
-    if (quiet()) {
-      if (speech?.sid === s.id) hush();
-    } else if (config.replies && s.reply) {
-      say(s, true);
-    }
-    return;
-  }
-  // A session with no folder of its own counts as a task, not under any project.
-  const project = inFolder(rootOf(s)) ? name : "";
-  remember("task", { project, minutes: Math.round(took / MIN) });
-  recap("task", { project, minutes: Math.round(took / MIN) });
-  if (quiet()) {
-    // What it said while at work would come back as still working when the quiet ends.
-    if (speech?.sid === s.id) hush();
-    return;
-  }
-
-  let [text, ms, anims, minMs] = [`${name} 搞定啦～`, TOAST_MS, ANIMS.done, 2600];
-  if (sleepWindowAt(new Date())) {
-    [text, anims, minMs] = [`${name} 搞定…困了 💤`, ANIMS.sleepyDone, 2500];
-  } else if (took >= LONG_TASK_MS) {
-    [text, ms, anims, minMs] = [`${name} 跑了 ${Math.round(took / MIN)} 分钟，终于搞定啦！`, 7000, ANIMS.bigDone, 3500];
-    feel("proud", 5);
-  } else if (took >= MIN) {
-    feel("happy", 3);
-  }
-  if (config.replies && s.reply) {
-    // Its last words, ticked, with the done animation for a while.
-    say(s, true);
-    if (!anyBusy()) speech.anim = pick(anims);
-    if (speech.anim) playOnce(speech.anim, { minMs: DONE_SHOW_MS });
-    return;
-  }
-  toast(text, { ms, onClick: () => goTo(s) });
-  if (!anyBusy()) playOnce(pick(anims), { minMs });
 }
 
 // ---------------------------------------------------------------- what Claude says
@@ -1021,11 +736,7 @@ function tick() {
   const d = new Date();
   memoryTick(t, d);
 
-  for (const s of [...sessions.values()]) {
-    if (s.state === "compacting" && t - s.compactSince > COMPACT_MAX_MS) s.state = afterCompact(s);
-    if (s.state !== "idle" && t - s.t > STALE_BUSY_MS) s.state = "idle";
-    if (s.state === "idle" && t - s.t > FORGET_IDLE_MS) sessions.delete(s.id);
-  }
+  tidySessions(t);
 
   // A coffee break now and then during long tasks.
   const lead = leader();
@@ -1034,15 +745,7 @@ function tick() {
     playOnce(pick(ANIMS.longTask), { force: true, minMs: 3000 });
   }
 
-  // Left open with nothing going on, the chat would keep bubbles and reminders away
-  // for good.
-  if (chat) {
-    // An open box counts only while something is typed in it or the pet has focus:
-    // opened and then clicked away from, it would hold the chat open forever.
-    const composing = chat.stack.some((m) => m.kind === "compose" && (m.input?.value.trim() || document.hasFocus()));
-    if (chat.phase !== "idle" || composing) chat.quietSince = t;
-    else if (t - chat.quietSince >= CHAT_IDLE_MS) closeChat();
-  }
+  tidyChat(t);
 
   const calm = !lead && !perms.length && !oneShot && !dragging && !chat;
   if (!calm) nextSceneAt = Math.max(nextSceneAt, t + CALM_AFTER_MS);
@@ -1204,35 +907,6 @@ function onBack() {
 }
 
 // ---------------------------------------------------------------- labels
-
-/** Sessions in the Claude desktop app, which all end when it quits. */
-const fromDesktop = (s) => s.entry === "claude-desktop";
-
-function entryLabel(entry) {
-  if (!entry) return "Claude Code";
-  if (entry === "cli") return "终端";
-  if (entry === "claude-desktop") return "Desktop";
-  if (entry === "claude-vscode") return "VS Code";
-  if (entry.startsWith("sdk")) return "SDK";
-  return entry;
-}
-
-function projectName(s) {
-  const parts = (s.cwd || "").split(/[\\/]/).filter(Boolean);
-  // Worktree sessions run in <project>/.claude/worktrees/<name>.
-  const wt = parts.findIndex((x, i) => x === ".claude" && parts[i + 1] === "worktrees");
-  if (wt > 0) return parts[wt - 1];
-  return parts[parts.length - 1] || "会话";
-}
-
-/** Whether the session works in a folder of the user's: the desktop app runs one
- *  started without a folder in <data dir>\scratch-workspaces\...\scratch-<date>-<id>. */
-const inFolder = (s) => Boolean(s.cwd) && !/[\\/]scratch-workspaces[\\/]/i.test(s.cwd);
-
-/** The session's title (as in the Desktop app's sidebar, or set by /rename), else where it runs. */
-function sessionName(s) {
-  return s.title || `${entryLabel(s.entry)} · ${projectName(s)}`;
-}
 
 function stateText(s) {
   if (s.state === "waiting") return perms.some((x) => x.ask && x.payload.session_id === s.id) ? "等你回答" : "等你确认";
@@ -1675,13 +1349,6 @@ function weeklyCardEl(card) {
   foot.append(el("span", "", card.sub), el("span", "more", "看看 ›"));
   box.append(head, big, bars, foot);
   return box;
-}
-
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
 }
 
 function button(text, cls, onClick) {
@@ -2378,761 +2045,48 @@ function playRandom() {
   playOnce(pick(funSlugs), { force: true, minMs: 2500 });
 }
 
-// ---------------------------------------------------------------- AI chat
+// ---------------------------------------------------------------- sessions.js, chat.js
 
-// With the AI chat on, a double click opens a box above the pet for talking to a model
-// (src-tauri/src/ai.rs); while the chat is open a single click opens it again. The
-// bubbles stack up from the pet, two at most: the user's message on the right, the
-// reply on the left. A sent message floats off once its reply is in, and the last
-// reply once the next message goes out. The conversation lives here only until the
-// chat is closed.
-//
-// Every bubble moves on springs rather than CSS transitions, so that a bubble pushed
-// again mid-flight carries on smoothly from wherever it is.
-const CHAT_GAP = 10;
-/** The card's border (style.css) goes around the body, so a card is this much bigger
- *  than its body on each side. A card any smaller could be scrolled, by the caret say,
- *  and stay that way with its colour no longer reaching its bottom. */
-const CARD_BORDER = 2;
-/** Room past the bubble furthest from the pet for its close button. */
-const CHAT_TOP_ROOM = 12;
-/** Messages sent along as context, counting both sides. */
-const CHAT_HISTORY = 24;
-/** How soon after a box pops up from blind typing an Enter is ignored rather than sending. */
-const WOKE_ENTER_MS = 500;
-/** The chat closes itself after this long with no box open and no reply coming. */
-const CHAT_IDLE_MS = 4 * MIN;
-/** How far either side of the pet the tails are: the reply's on its left, the user's on its right. */
-const TAIL_REACH = 48;
-/** How far in from its outer end a bubble's tail sits, while the window leaves room for that. */
-const TAIL_INSET = 30;
-/** How far a bubble may reach across the pet's middle; one wider grows out on its own side. */
-const CHAT_REACH = 70;
-let chat = null; // { seq, req, history: [{ role, text }], stack: [msg] top to bottom, phase, reply, quietSince }
-let chatReq = 0;
-/** Numbers the chats, for the pages the backend lets each one open. From the time, so
- * that a reloaded page doesn't count from 1 again into a chat the backend still keeps. */
-let chatSeq = Date.now();
-/** Bubbles on screen, those on their way out included: { kind, el, card, body, sp, gone, ... }. */
-const msgs = new Set();
-
-/** A damped spring (unit mass) heading for `to`. */
-class Spring {
-  constructor(v, [stiffness, damping, eps]) {
-    this.v = this.to = v;
-    this.vel = 0;
-    this.k = stiffness;
-    this.c = damping;
-    this.eps = eps;
-  }
-  step(dt) {
-    this.vel += (-this.k * (this.v - this.to) - this.c * this.vel) * dt;
-    this.v += this.vel * dt;
-  }
-  get still() {
-    return Math.abs(this.v - this.to) < this.eps && Math.abs(this.vel) < this.eps * 10;
-  }
-}
-// [stiffness, damping, rest threshold]; damping ratio = damping / (2 * sqrt(stiffness)).
-const MOVE = [380, 26, 0.2]; // 0.67: overshoots a little
-const SIZE = [520, 34, 0.2]; // 0.75
-const POP = [560, 21, 0.002]; // 0.44: bouncy
-const FADE = [300, 34, 0.002]; // 0.98: no overshoot
-
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-
-// Tails lean in towards the pet: the reply's, near its left end, bends right; the
-// user's, near its right end, bends left (the same drawing, mirrored by CSS). Each
-// draws its own shadow and covers the bubble's border where they join.
-const tailSvg = (side, shadowX) =>
-  `<svg class="tail ${side}" viewBox="0 0 20 18" aria-hidden="true"><path class="sh" transform="translate(${shadowX} 3)" d="M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2Z"/><path class="f" d="M5 0V2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2V0Z"/><path class="s" d="M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2"/></svg>`;
-const TAIL_LEFT = tailSvg("left", 2);
-const TAIL_RIGHT = tailSvg("right", -2);
-const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg>';
-
-/** `opener`: what the pet said to start the chat, when it brought something up. */
-function openChat(opener = "") {
-  if (chat) return chatPoke();
-  stir(AWAKE_AFTER_POKE_MS);
-  cancelLife();
-  clearTimeout(noticeTimer);
-  // looked: it has looked at the screen, so links aren't opened for the rest of the chat.
-  // log: the whole chat, which history (sent as context) is only the end of, for memory
-  // to go over when the model had no tool to note things down with; searched: it went
-  // online at some point.
-  chat = { seq: ++chatSeq, req: 0, history: [], stack: [], phase: "idle", reply: null, quietSince: now(), looked: false, opener, log: [], searched: false };
-  if (opener) addMsg("ai").body.append(el("div", "text", opener));
-  openCompose();
-}
-
-/** A click on the pet while the chat is open. */
-function chatPoke() {
-  const compose = chat.stack.find((m) => m.kind === "compose");
-  if (compose) return focusCompose(compose);
-  if (chat.phase === "waiting" || chat.phase === "typing") {
-    // Busy answering: the reply just gives a little wobble.
-    chat.reply.sp && (chat.reply.sp.s.vel += 1.6);
-    return animate();
-  }
-  if (chat.standby) {
-    const m = chat.standby;
-    wakeCompose(m);
-    return focusCompose(m);
-  }
-  openCompose();
-}
-
-/** Turns of a chat kept in its log. */
-const CHAT_LOG_MAX = 60;
-
-/** The chat is closing: what it noted down goes into memory's note. With a model that
- *  doesn't do tools memory goes over the chat itself, and decides that by itself. */
-function mergeChat() {
-  if (!memOn()) return;
-  invoke("memory_merge", {
-    // Replies may tell what was on the screen or on a page: only the user's words go then.
-    log: { turns: mergedTurns(), private: chat.looked || chat.searched, opener: chat.opener },
-    now: nowText(),
-  });
-}
-
-/** The chat's log for memory. A reply still coming leaves its question out; one that has
- *  all come in and is only being typed out goes in with it. */
-function mergedTurns() {
-  const r = chat.reply;
-  if (!r || r.finished) return chat.log;
-  if (r.ended && !r.error && !r.refused && r.full.trim()) return [...chat.log, { role: "assistant", text: r.full.trim() }];
-  return chat.log.slice(0, -1);
-}
-
-function logChat(role, text) {
-  chat.log.push({ role, text });
-  if (chat.log.length > CHAT_LOG_MAX) chat.log.splice(0, chat.log.length - CHAT_LOG_MAX);
-}
-
-function closeChat() {
-  if (!chat) return;
-  mergeChat();
-  invoke("ai_cancel");
-  for (const m of chat.stack) leave(m, "down");
-  if (chat.standby) leave(chat.standby, "down");
-  typing.clear();
-  chat = null;
-  render();
-}
-
-/** A bubble, laid out from the next frame on; a standby one stays unseen until woken. */
-function addMsg(kind, standby = false) {
-  const node = el("div", `msg ${kind}`);
-  const card = el("div", "card");
-  const body = el("div", "body");
-  card.append(body);
-  node.append(card);
-  node.insertAdjacentHTML("beforeend", kind === "ai" ? TAIL_RIGHT : TAIL_LEFT);
-  const m = { kind, el: node, card, body, sp: null, gone: false };
-  if (kind !== "me") {
-    const x = el("button", "x");
-    x.title = "关闭聊天";
-    x.onclick = (e) => {
-      e.stopPropagation();
-      closeChat();
-    };
-    node.append(x);
-  }
-  chatEl.append(node);
-  msgs.add(m);
-  if (standby) {
-    node.classList.add("standby");
-    // Tab then Enter in the unseen box shouldn't land on its × and close the chat.
-    node.querySelector(".x").tabIndex = -1;
-    m.standby = true;
-    chat.standby = m;
-  } else {
-    chat.stack.push(m);
-  }
-  return m;
-}
-
-/**
- * The box for the next message. A standby one waits unseen, focused, for the first key
- * typed after a reply, so that typing straight away carries on the chat; it is already
- * the box being typed into, so an input method composes in it from the first key.
- */
-function openCompose(standby = false) {
-  const m = addMsg("compose", standby);
-  const input = document.createElement("textarea");
-  input.rows = 1;
-  input.maxLength = 1000;
-  input.spellcheck = false;
-  input.placeholder = `说点什么${nick()}…（Enter 发送）`;
-  const send = el("button", "send");
-  send.title = "发送（Enter）";
-  send.disabled = true;
-  send.innerHTML = SEND_ICON;
-  m.body.append(input, send);
-  m.input = input;
-  input.addEventListener("input", () => {
-    wakeCompose(m);
-    send.disabled = !input.value.trim();
-    fitInput(m);
-    layoutChat();
-  });
-  // An input method starting to compose brings the box into view straight away.
-  input.addEventListener("compositionstart", () => wakeCompose(m));
-  input.addEventListener("keydown", (e) => {
-    const composing = e.isComposing || e.keyCode === 229;
-    // An empty unseen box: a space or a new line would only bring up a blank box, and
-    // Ctrl+A selects the reply, as it would without the box.
-    if (m.standby && !input.value && !composing) {
-      if (e.key === " " || (e.key === "Enter" && e.shiftKey)) return e.preventDefault();
-      if (e.key.toLowerCase() === "a" && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        return selectReply();
-      }
-    }
-    // Enter while an input method is composing picks a candidate instead.
-    if (e.key === "Enter" && !e.shiftKey && !composing) {
-      e.preventDefault();
-      // Just popped up from keys typed blind: an Enter this soon wasn't meant to send.
-      if (now() - (m.wokeAt || 0) < WOKE_ENTER_MS) return;
-      sendChat(m);
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation(); // not on to the page, where Esc closes the whole chat
-      if (m.standby) closeChat();
-      else dropCompose(m);
-    } else if (e.key === "Tab" && m.standby) {
-      e.preventDefault(); // nothing to move on to in a box nobody can see
-    }
-  });
-  send.onclick = () => sendChat(m);
-  fitInput(m);
-  if (standby) {
-    placeStandby(m);
-    input.focus({ preventScroll: true });
-    return m;
-  }
-  layoutChat();
-  focusCompose(m);
-  render();
-  return m;
-}
-
-/** Puts a standby box where it will pop up, so an input method's candidates show beside it. */
-function placeStandby(m) {
-  const w = m.body.offsetWidth + 2 * CARD_BORDER;
-  const [x] = placeX(m, w);
-  m.el.style.width = `${w}px`;
-  m.el.style.height = `${m.body.offsetHeight + 2 * CARD_BORDER}px`;
-  m.el.style.transform = `translate(${x}px, 0)`;
-}
-
-/** Selects the text of the reply on show (for Ctrl+A in the unseen box). */
-function selectReply() {
-  const r = chat.stack.find((m) => m.kind === "ai");
-  if (!r) return;
-  chat.standby?.input.blur(); // so that Ctrl+C copies the reply, not the empty box
-  const range = document.createRange();
-  range.selectNodeContents(r.body);
-  getSelection().removeAllRanges();
-  getSelection().addRange(range);
-}
-
-/** The pet lost the focus: the unseen box goes, and keys stop being carried into the
- *  chat, so that keys typed once Windows hands the focus back (after the settings
- *  window closes, or the pet is shown from the tray, say) don't end up sent to the
- *  model. A click on the pet or on a reply brings the chat back. */
-function dropStandby() {
-  if (!chat) return;
-  chat.attended = false;
-  if (!chat.standby) return;
-  leave(chat.standby, "down");
-  chat.standby = null;
-}
-
-/** The standby box comes into view, popping up like any new bubble. */
-function wakeCompose(m) {
-  if (!m.standby || !chat) return;
-  m.standby = false;
-  m.wokeAt = now();
-  chat.standby = null;
-  m.el.classList.remove("standby");
-  m.el.querySelector(".x")?.removeAttribute("tabindex");
-  m.el.style.opacity = 0;
-  chat.stack.push(m);
-  layoutChat();
-  render();
-}
-
-/** The text box grows with what is typed, up to four lines. */
-function fitInput(m) {
-  m.input.style.height = "auto";
-  m.input.style.height = `${Math.min(m.input.scrollHeight, 78)}px`;
-}
-
-async function focusCompose(m) {
-  await invoke("chat_focus");
-  m.input?.focus();
-}
-
-/** Esc in the box: just the box goes, or the whole chat if nothing else is up. */
-function dropCompose(m) {
-  if (chat.stack.length <= 1) return closeChat();
-  leave(m, "down");
-  chat.stack = chat.stack.filter((x) => x !== m);
-  layoutChat();
-  render();
-}
-
-function sendChat(m) {
-  // Moved aside for a permission request: the box may still have focus, but Enter
-  // shouldn't send what nobody can see.
-  if (chatEl.classList.contains("away")) return;
-  const text = m.input.value.trim();
-  if (!text || chat.phase === "waiting" || chat.phase === "typing") return;
-  // Sent with the pet in front: typing on after the reply carries on the chat, as long
-  // as the focus stays.
-  chat.attended = true;
-  // The last reply floats off...
-  for (const x of chat.stack) if (x !== m) leave(x, "up");
-  chat.stack = [m];
-  // ...the box turns into the message, moving over to the right...
-  m.kind = "me";
-  m.el.className = "msg me";
-  m.el.querySelector(".x")?.remove();
-  m.input = null;
-  m.body.replaceChildren(el("div", "text", text));
-  // ...and the reply comes up from below, pushing it up.
-  const r = addMsg("ai");
-  Object.assign(r, { full: "", shown: "", buffer: "", chip: null, text: null, looked: false, blind: false, web: [], remembered: false, ended: false, error: null });
-  r.body.append(dots());
-  chat.reply = r;
-  // Once a chat, even if its first question goes unanswered and out of the log.
-  if (!chat.counted) remember("chat");
-  chat.counted = true;
-  logChat("user", text);
-  chat.history.push({ role: "user", text });
-  chat.history = chat.history.slice(-CHAT_HISTORY);
-  while (chat.history[0]?.role !== "user") chat.history.shift();
-  chat.phase = "waiting";
-  chat.req = ++chatReq;
-  invoke("ai_chat", { id: chat.req, chat: chat.seq, history: chat.history, now: nowText(), day: memDay(), looked: chat.looked, opener: chat.opener || null });
-  layoutChat();
-  render();
-}
-
-function dots() {
-  const d = el("div", "dots");
-  d.append(el("i"), el("i"), el("i"));
-  return d;
-}
-
-/** A small note above the reply: that it looked at the screen (or couldn't), or went online. */
-function setChip(r, text) {
-  if (!r.chip) {
-    r.chip = el("div", "chip");
-    r.body.prepend(r.chip);
-  }
-  r.chip.textContent = text;
-  layoutChat();
-}
-
-/** What the reply went and did on the way. The screenshot is under way until its text
- *  comes in, or it ends; going online, each time, from "web-start" to its end. */
-function chipFor(r) {
-  const done = Boolean(r.text) || r.ended;
-  const sight = r.blind ? "🙈 这个模型看不了图" : r.looked && (done ? "👀 看了一眼屏幕" : "👀 瞄一眼屏幕…");
-  const web = ["search", "link", "read"].map((how) => webWords(r, how));
-  const memo = r.remembered && "📝 记下了";
-  const set = r.set && "⚙️ 改了设置";
-  return [sight, ...web, memo, set].filter(Boolean).join(" · ");
-}
-
-/** One way of going online ("search", "link", "read") in a few words: which time it is
- *  while one is under way, then how many came back, or that none did. */
-function webWords(r, how) {
-  const all = r.web.filter((w) => w.how === how);
-  const n = all.length;
-  const got = all.filter((w) => w.state === "done").length;
-  if (!n) return "";
-  if (all.some((w) => w.state === "busy")) {
-    return { search: n > 1 ? `🔎 搜第 ${n} 次…` : "🔎 搜一下…", link: "🔗 打开链接…", read: n > 1 ? "📖 接着读网页…" : "📖 读网页…" }[how];
-  }
-  if (!got) return { search: "🔎 没搜成", link: "🔗 没打开链接", read: "📖 没读成" }[how];
-  if (got === 1) return { search: "🔎 搜了一下", link: "🔗 看了链接", read: "📖 读了网页" }[how];
-  return { search: `🔎 搜了 ${got} 次`, link: `🔗 看了 ${got} 个链接`, read: `📖 读了 ${got} 次网页` }[how];
-}
-
-function onAi({ id, kind, text }) {
-  if (!chat || id !== chat.req) return; // from a chat closed since, or an earlier message
-  const r = chat.reply;
-  if (kind === "text") {
-    if (!r.text) {
-      r.text = el("div", "text md");
-      r.body.querySelector(".dots")?.remove();
-      r.body.append(r.text);
-      chat.phase = "typing";
-      render();
-    }
-    if (r.chip) setChip(r, chipFor(r));
-    r.full += text;
-    r.buffer += text;
-    typing.add(r);
-    typeOn();
-  } else if (kind === "unsay") {
-    // What came last was the model thinking, unmarked until it ended: back to `text`,
-    // which is what came before it.
-    if (!r.text) return;
-    r.full = text;
-    if (!text) {
-      // Nothing said yet after all: thinking dots again, till the answer comes.
-      r.text.remove();
-      r.text = null;
-      r.shown = r.buffer = "";
-      r.body.append(dots());
-      chat.phase = "waiting";
-      layoutChat();
-      render();
-      return;
-    }
-    r.shown = r.shown.slice(0, Math.min(r.shown.length, text.length));
-    r.buffer = text.slice(r.shown.length);
-    showReply(r);
-    if (r.buffer) {
-      typing.add(r);
-      typeOn();
-    }
-    layoutChat();
-  } else if (kind === "look") {
-    r.looked = true;
-    chat.looked = true;
-    setChip(r, chipFor(r));
-    playOnce(ANIMS.chatSnap[0], { force: true, minMs: 0 });
-  } else if (kind === "blind") {
-    r.blind = true;
-    setChip(r, chipFor(r));
-  } else if (kind === "web-start") {
-    // What it asked went out, whether or not anything comes back. The pet looks it up
-    // meanwhile (chatSlug).
-    r.web.push({ how: text, state: "busy" });
-    chat.searched = true;
-    setChip(r, chipFor(r));
-    render();
-  } else if (kind === "web-done" || kind === "web-fail") {
-    const w = r.web.find((x) => x.how === text && x.state === "busy");
-    if (w) w.state = kind === "web-done" ? "done" : "fail";
-    setChip(r, chipFor(r));
-    render();
-  } else if (kind === "remember") {
-    r.remembered = true;
-    setChip(r, chipFor(r));
-  } else if (kind === "setting") {
-    r.set = true;
-    setChip(r, chipFor(r));
-  } else if (kind === "done" || kind === "error") {
-    r.ended = true;
-    // Cut off on the way: nothing came of it.
-    for (const w of r.web) if (w.state === "busy") w.state = "fail";
-    r.error = kind === "error" ? text : null;
-    r.refused = kind === "done" && text === "refused";
-    if (r.chip) setChip(r, chipFor(r));
-    finishReply(r);
-  }
-}
-
-// The reply is typed out at a steady pace, however the text arrives: faster when it
-// has fallen behind.
-const typing = new Set();
-let typeFrame = 0;
-
-function typeOn() {
-  if (!typeFrame) typeFrame = requestAnimationFrame(typeStep);
-}
-
-function typeStep() {
-  typeFrame = 0;
-  for (const r of typing) {
-    if (!r.buffer) {
-      typing.delete(r);
-      finishReply(r);
-      continue;
-    }
-    let n = Math.max(1, Math.ceil(r.buffer.length / 12));
-    if (/[\uD800-\uDBFF]/.test(r.buffer[n - 1] || "")) n++; // never half an emoji
-    r.shown += r.buffer.slice(0, n);
-    r.buffer = r.buffer.slice(n);
-    showReply(r);
-  }
-  layoutChat();
-  if (typing.size) typeOn();
-}
-
-/** What of the reply is typed out so far, with its Markdown drawn. Formulas show as
- *  source until KaTeX has loaded, then the reply is drawn again. */
-function showReply(r) {
-  // One per reply, so that KaTeX coming in draws it once, however many frames waited.
-  r.redraw ||= () => {
-    if (!r.text?.isConnected) return;
-    showReply(r);
-    layoutChat();
-  };
-  try {
-    drawBlocks(r.text, renderMarkdown(r.shown, r.redraw));
-  } catch {
-    r.text.textContent = r.shown; // whatever trips the renderer, the reply still shows
-  }
-}
-
-/** Puts html into box, keeping the blocks at the start that are the same as before, so
- *  that while a reply types out, a table's or formula's scroll and a link being pressed
- *  are not lost to every frame. Only the blocks from the first one that changed on are
- *  replaced, which is usually the last. */
-function drawBlocks(box, html) {
-  const t = document.createElement("template");
-  t.innerHTML = html;
-  const fresh = [...t.content.childNodes];
-  const old = [...box.childNodes];
-  let same = 0;
-  while (same < fresh.length && same < old.length && old[same].isEqualNode(fresh[same])) same++;
-  for (const n of old.slice(same)) n.remove();
-  box.append(...fresh.slice(same));
-}
-
-/** Once the reply has come in and been typed out: the message it answers floats off. */
-function finishReply(r) {
-  if (!r.ended || r.buffer || r.finished || chat?.reply !== r) return;
-  r.finished = true;
-  if (r.error || !r.full.trim()) {
-    chat.history.pop(); // the question goes unanswered
-    chat.log.pop(); // nor is it gone over for memory
-    const err = el("div", "err", r.error || "唔…一时不知道说啥了");
-    if (r.error) {
-      const fix = el("a", "", "去设置看看");
-      fix.onclick = () => invoke("open_settings");
-      err.append(fix);
-      playOnce(pick(ANIMS.toolError), { force: true, minMs: 1500 });
-    }
-    r.body.replaceChildren(err);
-  } else if (r.refused) {
-    chat.history.pop(); // declined: neither the question nor what it said goes on as context
-    chat.log.pop();
-  } else {
-    chat.history.push({ role: "assistant", text: r.full.trim() });
-    logChat("assistant", r.full.trim());
-  }
-  chat.phase = "idle";
-  // Typing straight away carries on the chat, unless the focus went elsewhere at any
-  // point since the message was sent, or text in the reply is being selected.
-  if (chat.attended && document.hasFocus() && getSelection().isCollapsed && !chat.standby) openCompose(true);
-  const asked = chat.stack.find((m) => m.kind === "me");
-  setTimeout(() => {
-    if (!chat || !chat.stack.includes(asked)) return;
-    leave(asked, "up");
-    chat.stack = chat.stack.filter((m) => m !== asked);
-    layoutChat();
-  }, 450);
-  render();
-}
-
-/** Off it goes: floating up, or back down into the pet. */
-function leave(m, way) {
-  m.gone = true;
-  m.el.classList.add("gone");
-  if (!m.sp) {
-    m.el.remove();
-    msgs.delete(m);
-    return;
-  }
-  if (way === "up") {
-    m.sp.y.to += 24;
-    m.sp.s.to = 0.92;
-  } else {
-    m.sp.y.to = -20;
-    m.sp.s.to = 0.4;
-  }
-  m.sp.o.to = 0;
-  animate();
-}
-
-/** The column the bubbles stack up in: up to 300 px wide, over the pet, inside the part
- *  of the window on screen. */
-function fitChat() {
-  const lo = 8 + edges.left;
-  const hi = innerWidth - 8 - edges.right;
-  const width = Math.min(300, hi - lo);
-  const left = clamp(innerWidth / 2 - width / 2, lo, hi - width);
-  chatEl.style.left = `${left}px`;
-  chatEl.style.width = `${width}px`;
-  chatEl.style.setProperty("--chat-w", `${width}px`);
-  petX = innerWidth / 2 - left;
-  layoutChat();
-}
-
-/** Where each bubble should be, from the bottom up, given what is in it now. */
-function layoutChat() {
-  if (!chat) return;
-  for (const m of chat.stack) {
-    m.nw = Math.ceil(m.body.offsetWidth) + 2 * CARD_BORDER;
-    m.nh = Math.ceil(m.body.offsetHeight) + 2 * CARD_BORDER;
-  }
-  const total = chat.stack.reduce((sum, m) => sum + m.nh + CHAT_GAP, -CHAT_GAP);
-  pickSide(chatEl, total + CHAT_TOP_ROOM);
-  const width = chatEl.clientWidth;
-  const height = chatEl.clientHeight;
-  chatWidth = width;
-  // One close button, on the top bubble that has one; one tail, on the bubble next to the pet.
-  const closer = chat.stack.find((m) => m.kind !== "me");
-  for (const m of chat.stack) {
-    m.el.classList.toggle("nox", m !== closer);
-    m.el.classList.toggle("tailless", m !== chat.stack.at(-1));
-  }
-  let y = 0;
-  for (const m of [...chat.stack].reverse()) {
-    // A long reply scrolls rather than pushing the rest out of the window.
-    const h = m.kind === "ai" ? clamp(height - CHAT_TOP_ROOM - (total - m.nh), 56, m.nh) : m.nh;
-    const scroll = h < m.nh;
-    m.card.classList.toggle("scroll", scroll);
-    // Scrolled while the card was catching up with what is in it. Up and down the
-    // browser brings it back itself as the card grows: with its border counted it has
-    // nothing left to scroll at rest, and setting it here would jump to the top.
-    m.card.scrollLeft = 0;
-    const w = m.nw + (scroll ? 8 : 0);
-    const to = { y, w, h, s: 1, o: 1 };
-    // A new bubble pops up from just below where it belongs.
-    if (!m.sp) m.sp = { y: new Spring(y - 18, MOVE), w: new Spring(w, SIZE), h: new Spring(h, SIZE), s: new Spring(0.5, POP), o: new Spring(0, FADE) };
-    for (const k in to) m.sp[k].to = to[k];
-    if (scroll && m === chat.reply && chat.phase === "typing") m.card.scrollTop = m.card.scrollHeight;
-    y += h + CHAT_GAP;
-  }
-  animate();
-}
-
-/**
- * A bubble's left edge, and its tail's place across from that. A short bubble grows from
- * its tail beside the pet across towards the other side, the reply rightwards and the
- * user's side leftwards; once it reaches CHAT_REACH past the middle it grows out on its
- * own side instead, so long replies stay on the left and long messages on the right.
- * The middle is the pet's (`petX`), which near a side of the screen isn't the column's.
- * The tail stays put, sliding along the bubble (clear of the rounded corners) only
- * when the bubble can't move any further.
- */
-function placeX(m, w) {
-  const mid = petX;
-  const room = Math.max(0, chatWidth - w);
-  if (m.kind === "ai") {
-    const tail = mid - TAIL_REACH;
-    const x = clamp(Math.min(tail - TAIL_INSET, mid + CHAT_REACH - w), 0, room);
-    return [x, clamp(tail - x, 21, Math.max(21, w - 17))];
-  }
-  const tail = mid + TAIL_REACH;
-  const x = clamp(Math.max(tail + TAIL_INSET - w, mid - CHAT_REACH), 0, room);
-  return [x, clamp(tail - x, 17, Math.max(17, w - 21))];
-}
-
-let animating = false;
-let lastFrame = 0;
-let chatWidth = 0;
-/** The pet's middle across the chat's column. */
-let petX = 150;
-let lastHits = 0;
-
-function animate() {
-  if (animating) return;
-  animating = true;
-  lastFrame = performance.now();
-  requestAnimationFrame(frame);
-}
-
-function frame(t) {
-  const dt = Math.min(0.05, (t - lastFrame) / 1000);
-  lastFrame = t;
-  let moving = false;
-  const below = chatEl.classList.contains("below");
-  for (const m of msgs) {
-    if (!m.sp) continue; // not laid out yet
-    const sp = Object.values(m.sp);
-    // Small fixed steps keep the stiff springs stable whatever the frame rate.
-    for (let left = dt; left > 1e-6; left -= 1 / 240) for (const s of sp) s.step(Math.min(left, 1 / 240));
-    for (const s of sp) {
-      if (s.still) {
-        s.v = s.to;
-        s.vel = 0;
-      } else moving = true;
-    }
-    if (m.gone && m.sp.o.v < 0.03) {
-      m.el.remove();
-      msgs.delete(m);
-      if (!msgs.size) renderBubble(); // whatever the chat kept out of the way comes back
-      continue;
-    }
-    const { y, w, h, s, o } = m.sp;
-    const [width, height] = [Math.max(0, w.v), Math.max(0, h.v)];
-    const [x, tail] = placeX(m, width);
-    m.el.style.width = `${width}px`;
-    m.el.style.height = `${height}px`;
-    m.el.style.setProperty("--tail-x", `${tail}px`);
-    // Grows out of, and shrinks back into, the tip of its tail; stacked up away from the
-    // pet, or, below it, down.
-    m.el.style.transformOrigin = below ? `${tail}px -14px` : `${tail}px ${height + 14}px`;
-    m.el.style.transform = `translate(${x}px, ${below ? y.v : -y.v}px) scale(${s.v})`;
-    m.el.style.opacity = clamp(o.v, 0, 1);
-  }
-  if (t - lastHits > 120 || !moving) {
-    lastHits = t;
-    queueHitRects();
-  }
-  animating = moving;
-  if (moving) requestAnimationFrame(frame);
-}
-
-/** What the pet does while chatting, all at one desk. */
-function chatSlug() {
-  if (chat.stack.some((m) => m.kind === "compose")) return ANIMS.chatListen[0];
-  const web = chat.reply?.web.find((w) => w.state === "busy");
-  if (web) return (web.how === "read" ? ANIMS.chatRead : ANIMS.chatSearch)[0];
-  if (chat.phase === "waiting") return ANIMS.chatPonder[0];
-  if (chat.phase === "typing") return ANIMS.chatTyping[0];
-  return ANIMS.chatIdle[0];
-}
-
-document.addEventListener("keydown", (e) => {
-  if (!chat || chat.stack.some((m) => m.kind === "compose")) return;
-  if (e.key === "Escape") return closeChat();
-  // A key typed with the reply up but the box not focused: into the box it goes, input
-  // methods' keys included. Only while the pet has kept the focus since the message was
-  // sent; not a key meant for a focused button or link, nor while the chat is moved aside.
-  const ime = e.key === "Process" || e.keyCode === 229;
-  const typed = (ime || (e.key.length === 1 && e.key !== " ")) && !e.ctrlKey && !e.metaKey && !e.altKey;
-  if (!typed || !chat.attended || e.target.closest?.("button, a")) return;
-  if (chat.phase === "idle" && !chatEl.classList.contains("away")) focusStandby();
-});
-/** Focuses the unseen box for the next message, opening one if need be. */
-function focusStandby() {
-  (chat.standby || openCompose(true)).input.focus({ preventScroll: true });
-}
-// A click on a reply takes the focus from the unseen box: it goes straight back, so that
-// an input method composes in the box from the first key. Not while text is selected.
-chatEl.addEventListener("pointerup", (e) => {
-  if (!chat || chat.phase !== "idle" || chatEl.classList.contains("away") || !document.hasFocus()) return;
-  if (chat.stack.some((m) => m.kind === "compose") || e.target.closest("button, a") || !getSelection().isCollapsed) return;
-  chat.attended = true; // clicked on, so being looked at
-  focusStandby();
-});
-// Links in a reply open in the browser, not in the pet's page.
-chatEl.addEventListener("click", (e) => {
-  const a = e.target.closest("a[href]");
-  if (!a) return;
-  e.preventDefault();
-  invoke("open_link", { url: a.getAttribute("href") });
-});
-window.addEventListener("blur", dropStandby);
-window.addEventListener("resize", fitChat);
-// The bubbles ride along when the drawing under them changes height, and a long reply
-// is fitted to the room it has then.
-chatEl.addEventListener("transitionend", (e) => {
-  if (e.target === chatEl) layoutChat();
-  queueHitRects();
-});
+/** What they do things with here. */
+const pet = {
+  get config() {
+    return config;
+  },
+  get speech() {
+    return speech;
+  },
+  get edges() {
+    return edges;
+  },
+  perms,
+  quiet,
+  sleepWindowAt,
+  stir,
+  playOnce,
+  toast,
+  say,
+  hush,
+  goTo,
+  feel,
+  remember,
+  memOn,
+  memDay,
+  nowText,
+  nick,
+  recap,
+  recapSession,
+  render,
+  renderBubble,
+  queueHitRects,
+  pickSide,
+  /** A chat opens: it is up, and leaves what it was doing. */
+  attend() {
+    stir(AWAKE_AFTER_POKE_MS);
+    cancelLife();
+    clearTimeout(noticeTimer);
+  },
+};
+startChat(pet);
 
 // ---------------------------------------------------------------- boot
 
@@ -3159,7 +2113,7 @@ async function boot() {
 
   await listen("hook-event", (e) => {
     heardClaude();
-    onHook(e.payload);
+    onHook(e.payload, pet);
   });
   await listen("permission-request", (e) => {
     heardClaude();

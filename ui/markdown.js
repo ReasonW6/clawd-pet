@@ -1,4 +1,4 @@
-// Markdown in the chat's replies (pet.js), for what a model puts in a short reply
+// Markdown in the chat's replies (chat.js), for what a model puts in a short reply
 // rather than all of CommonMark: paragraphs, headings, lists, quotes, code, tables,
 // links, bold / italic / struck text and formulas. Everything is escaped first and only
 // the tags made here come out, since a reply may echo what a web page said; links go

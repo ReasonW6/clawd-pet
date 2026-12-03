@@ -1074,7 +1074,7 @@ function showWeb() {
 
 /** The reasoning levels the model takes: those of the first rule its name starts with.
  *  `generic`: the provider says nothing about this model, so these are a guess
- *  (`GENERIC` in ai.rs). */
+ *  (`GENERIC` in ai/providers.rs). */
 const modelInUse = () => (profile().model || provider().model).toLowerCase();
 
 function levels() {
@@ -1096,7 +1096,7 @@ function levelTip(value) {
 function showReasoning() {
   const [p, mine, { list, generic }] = [provider(), profile(), levels()];
   // A level the model doesn't take is never sent, so it shows as the default; so does
-  // one picked for another model when this one's levels are a guess (`target` in ai.rs).
+  // one picked for another model when this one's levels are a guess (`target` in ai/target.rs).
   const mineHere = !generic || (mine.reasoningModel || "").trim().toLowerCase() === modelInUse();
   const level = list.includes(mine.reasoning) && mineHere ? mine.reasoning : "";
   const box = $("ai-reasoning");
