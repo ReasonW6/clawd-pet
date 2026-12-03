@@ -1,6 +1,6 @@
 //! The two wire formats: OpenAI's chat completions and Anthropic's messages, streamed.
 
-use super::fail::{clip, error_message, net, Fail};
+use super::fail::{clip, net, status, Fail};
 use super::prompts::tool_part;
 use super::providers::Reasoning::{Anthropic as Claude, Budget, Effort, OpenRouter as Router, Thinking};
 use super::providers::{Search, Wire};
@@ -26,10 +26,8 @@ async fn post(t: &Target, path: &str, body: &Value, beta: Option<&str>) -> Resul
         rb = rb.header("anthropic-beta", beta);
     }
     let resp = rb.body(body.to_string()).send().await.map_err(net)?;
-    let status = resp.status();
-    if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
-        return Err(Fail::Status(status.as_u16(), error_message(&text)));
+    if !resp.status().is_success() {
+        return Err(status(&url, resp).await);
     }
     Ok(resp)
 }

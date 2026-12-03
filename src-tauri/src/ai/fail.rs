@@ -82,6 +82,27 @@ pub fn clip(s: &str, n: usize) -> String {
     }
 }
 
+/// A response from `url` that isn't a success: what it says, or for a redirect, which isn't
+/// followed (the key would go along), where it points.
+pub async fn status(url: &str, resp: reqwest::Response) -> Fail {
+    let code = resp.status();
+    let moved = code.is_redirection().then(|| moved_to(url, resp.headers())).flatten();
+    let body = resp.text().await.unwrap_or_default();
+    Fail::Status(code.as_u16(), moved.map_or_else(|| error_message(&body), |to| format!("跳转到 {to}")))
+}
+
+/// Where a redirect from `url` points: its scheme, host and path, without whatever else
+/// (a query, a user name) may be in it.
+fn moved_to(url: &str, headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let to = headers.get(reqwest::header::LOCATION)?.to_str().ok()?;
+    let mut to = reqwest::Url::parse(url).ok()?.join(to).ok()?;
+    to.set_query(None);
+    to.set_fragment(None);
+    to.set_username("").ok()?;
+    to.set_password(None).ok()?;
+    Some(clip(to.as_str(), 160))
+}
+
 /// The message in an error response, whichever shape the provider gives it.
 pub fn error_message(body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -210,6 +231,18 @@ pub fn rejects_images(f: &Fail) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_redirect_says_where_to_and_no_more() {
+        let to = |loc: &str| {
+            let mut h = reqwest::header::HeaderMap::new();
+            h.insert(reqwest::header::LOCATION, loc.parse().unwrap());
+            moved_to("https://api.example.com/v1/chat/completions", &h)
+        };
+        assert_eq!(to("https://user:pw@new.example.com/v1/chat?key=x#a").as_deref(), Some("https://new.example.com/v1/chat"));
+        assert_eq!(to("/v2/chat").as_deref(), Some("https://api.example.com/v2/chat"));
+        assert!(moved_to("https://api.example.com/", &reqwest::header::HeaderMap::new()).is_none());
+    }
 
     fn status(msg: &str) -> Fail {
         Fail::Status(400, msg.into())

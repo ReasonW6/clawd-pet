@@ -102,6 +102,10 @@ jobs:
         with:
           node-version: 22
 
+      # serve.py builds config-dump with cargo: the toolchain rust-toolchain.toml names,
+      # installed here rather than left to rustup to fetch.
+      - uses: dtolnay/rust-toolchain@1.100
+
       - name: Install WebKitGTK WebDriver
         # man-db rebuilds its index after every install, which takes minutes on the runner.
         run: |

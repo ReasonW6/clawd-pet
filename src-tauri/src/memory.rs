@@ -163,6 +163,16 @@ struct Store {
     /// Something changed since it was last written; with `note_dirty`, the note too.
     dirty: bool,
     note_dirty: bool,
+    /// What went into the note in memory and isn't in the one on disk yet: written into
+    /// the state on disk until the note is, so that a note that can't be written loses
+    /// none of it (the next rewrite takes it in again).
+    unwritten: Unwritten,
+}
+
+#[derive(Default)]
+struct Unwritten {
+    memos: Vec<Memo>,
+    days: BTreeMap<String, Day>,
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
@@ -233,17 +243,39 @@ pub fn load(dir: PathBuf, config: Arc<Mutex<Config>>) {
     for (day, d) in std::mem::take(&mut state.dreaming) {
         state.pending.entry(day).or_default().absorb(d);
     }
-    *STORE.locked() = Some(Store { dir, state, note, dirty, note_dirty: false });
+    *STORE.locked() = Some(Store { dir, state, note, dirty, note_dirty: false, unwritten: Unwritten::default() });
 }
 
 impl Store {
     /// Kept dirty if it doesn't go through (a virus scanner holding the file): the next
     /// flush tries again.
     fn save(&mut self) {
-        let Ok(text) = serde_json::to_string_pretty(&self.state) else { return };
-        // The note first: the state no longer has the memos and days that went into it.
-        self.note_dirty = self.note_dirty && store::write(&self.dir.join("note.md"), &self.note).is_err();
-        self.dirty = self.note_dirty || store::write(&self.dir.join("state.json"), &text).is_err();
+        if self.note_dirty && store::write(&self.dir.join("note.md"), &self.note).is_ok() {
+            self.note_dirty = false;
+        }
+        if !self.note_dirty {
+            self.unwritten = Unwritten::default();
+        }
+        // While the note can't be written, the state on disk keeps what went into it.
+        let on_disk = (!self.unwritten.memos.is_empty() || !self.unwritten.days.is_empty()).then(|| {
+            let mut st = self.state.clone();
+            let mut memos = self.unwritten.memos.clone();
+            memos.append(&mut st.memos);
+            st.memos = memos;
+            for (day, d) in &self.unwritten.days {
+                st.pending.entry(day.clone()).or_default().absorb(d.clone());
+            }
+            st
+        });
+        let Ok(text) = serde_json::to_string_pretty(on_disk.as_ref().unwrap_or(&self.state)) else { return };
+        self.dirty = store::write(&self.dir.join("state.json"), &text).is_err() || self.note_dirty;
+    }
+
+    /// The note rewritten from the first `taken` memos (and, for a dream, days).
+    fn rewritten(&mut self, note: String, taken: usize) {
+        let memos: Vec<Memo> = self.state.memos.drain(..taken).collect();
+        self.unwritten.memos.extend(memos);
+        self.save_note(note);
     }
 
     fn save_note(&mut self, note: String) {
@@ -256,7 +288,17 @@ impl Store {
     /// The version carries on, so that a rewrite under way doesn't bring the old note back.
     fn forget(&mut self) {
         self.state = State { version: self.state.version, ..State::default() };
+        self.unwritten = Unwritten::default();
         self.save_note(String::new());
+        // A note that can't be emptied goes, or it would be back at the next start.
+        if self.note_dirty {
+            let note = self.dir.join("note.md");
+            store::remove(&note);
+            if !note.exists() {
+                self.note_dirty = false;
+                self.save();
+            }
+        }
         for name in ["note.md", "state.json"] {
             store::set_aside(&self.dir.join(name)).iter().for_each(|p| store::remove(p));
         }
@@ -642,9 +684,8 @@ async fn rewrite(app: &AppHandle, system: &str, memos: usize, forgets: u64, ask:
             }
             let taken = memos.min(s.state.memos.len());
             if let Some(n) = note {
-                s.state.memos.drain(..taken);
                 s.state.unmerged = 0;
-                s.save_note(n);
+                s.rewritten(n, taken);
             } else if taken > 0 {
                 s.state.unmerged += 1;
                 if s.state.unmerged >= MAX_UNMERGED {
@@ -722,7 +763,27 @@ pub async fn merge(app: AppHandle, log: Option<ChatLog>, now: String) {
     }
 }
 
-/// A chat in lines: the user's words whole, the pet's cut short (or left out, `private`).
+/// What of one message of the user's goes into tidying the note, in characters: its start
+/// and its end, where what it is about is said. A long text pasted in is material, not
+/// something to remember word for word.
+const SAID_HEAD: usize = 1000;
+const SAID_TAIL: usize = 300;
+/// All of a chat that goes, in characters: the latest of it.
+const CHAT_CHARS: usize = 12_000;
+
+/// `text`, its middle left out if it is long.
+fn ends_of(text: &str) -> String {
+    let n = text.chars().count();
+    if n <= SAID_HEAD + SAID_TAIL {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(SAID_HEAD).collect();
+    let tail: String = text.chars().skip(n - SAID_TAIL).collect();
+    format!("{head}……（中间略去 {} 字）……{tail}", n - SAID_HEAD - SAID_TAIL)
+}
+
+/// A chat in lines: the user's words (the ends of long ones), the pet's cut short (or left
+/// out, `private`); the latest `CHAT_CHARS` of it.
 fn chat_text(log: &ChatLog) -> String {
     let mut lines: Vec<String> = Vec::new();
     if !log.opener.trim().is_empty() {
@@ -734,14 +795,22 @@ fn chat_text(log: &ChatLog) -> String {
             continue;
         }
         if t.role == "user" {
-            lines.push(format!("用户：{text}"));
+            lines.push(format!("用户：{}", ends_of(text)));
         } else if !log.private {
             // Only enough of it to tell what the user was answering.
             let short: String = text.chars().take(100).collect();
             lines.push(format!("你：{short}{}", if short.len() < text.len() { "…" } else { "" }));
         }
     }
-    lines.join("\n")
+    // From the last line back, the first that no longer fits and all before it go.
+    let mut room = CHAT_CHARS;
+    let too_much = lines.iter().rposition(|l| {
+        let n = l.chars().count() + 1;
+        let over = n > room;
+        room = room.saturating_sub(n);
+        over
+    });
+    lines[too_much.map_or(0, |i| i + 1)..].join("\n")
 }
 
 /// Memos left behind by quitting before the chat closed.
@@ -867,10 +936,16 @@ pub async fn dream(app: AppHandle, today: String, why: Why, now: String) {
         if FORGETS.load(Ordering::SeqCst) != forgets {
             return;
         }
-        let st = &mut s.state;
         match &result {
             Ok(v) => {
-                st.dreaming.clear();
+                let days = std::mem::take(&mut s.state.dreaming);
+                // In the note, which may not be on disk yet.
+                if s.note_dirty {
+                    for (day, d) in days {
+                        s.unwritten.days.entry(day).or_default().absorb(d);
+                    }
+                }
+                let st = &mut s.state;
                 // Unless they were all said meanwhile.
                 let keep = keep && !st.topics.is_empty();
                 st.last_dream = today.clone();
@@ -900,6 +975,7 @@ pub async fn dream(app: AppHandle, today: String, why: Why, now: String) {
                 }
             }
             Err(_) => {
+                let st = &mut s.state;
                 for (day, d) in std::mem::take(&mut st.dreaming) {
                     st.pending.entry(day).or_default().absorb(d);
                 }
@@ -1012,28 +1088,60 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("clawd-pet-memory-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Store { dir, state: State::default(), note: String::new(), dirty: false, note_dirty: false }
+        Store { dir, state: State::default(), note: String::new(), dirty: false, note_dirty: false, unwritten: Unwritten::default() }
+    }
+
+    #[test]
+    fn a_long_text_goes_into_tidying_by_its_ends() {
+        let turn = |role: &str, text: String| ai::Turn { role: role.into(), text, short: false };
+        let log = |turns| ChatLog { turns, private: false, opener: String::new() };
+        let long = format!("帮我看看这段日志：{}最后报错了", "行".repeat(50_000));
+        let text = chat_text(&log(vec![turn("user", long), turn("assistant", "好".into()), turn("user", "谢谢".into())]));
+        assert!(text.starts_with("用户：帮我看看这段日志") && text.contains("最后报错了") && text.ends_with("用户：谢谢"));
+        assert!(text.chars().count() < SAID_HEAD + SAID_TAIL + 100);
+        // A long chat: its latest part.
+        let text = chat_text(&log((0..60).map(|i| turn("user", format!("{i}{}", "话".repeat(1000)))).collect()));
+        assert!(text.chars().count() <= CHAT_CHARS);
+        assert!(text.lines().last().unwrap().starts_with("用户：59话") && !text.contains("用户：0话"));
+    }
+
+    fn memo(text: &str) -> Memo {
+        Memo { action: "add".into(), text: text.into() }
     }
 
     #[test]
     fn memos_are_not_gone_before_the_note_has_them() {
         let mut s = store_in("order");
-        s.state.memos.push(Memo { action: "add".into(), text: "养了一只猫".into() });
+        s.state.memos.extend([memo("养了一只猫"), memo("叫小白")]);
         s.save();
         // A folder of that name is in the way of the note.
         let note = s.dir.join("note.md");
         std::fs::create_dir(&note).unwrap();
-        s.state.memos.clear();
-        s.save_note("养了一只猫".into());
+        s.rewritten("养了一只猫".into(), 1);
         assert!(s.dirty);
         let on_disk = || std::fs::read_to_string(s.dir.join("state.json")).unwrap();
-        assert!(on_disk().contains("养了一只猫"));
+        assert!(on_disk().contains("养了一只猫") && on_disk().contains("叫小白"));
+        // What comes after is written all the same.
+        s.state.memos.push(memo("爱吃鱼"));
+        s.save();
+        assert!(on_disk().contains("养了一只猫") && on_disk().contains("爱吃鱼"));
         // Out of the way: the next flush writes both.
         std::fs::remove_dir(&note).unwrap();
         s.save();
         assert!(!s.dirty);
-        assert!(!std::fs::read_to_string(s.dir.join("state.json")).unwrap().contains("养了一只猫"));
+        assert!(!on_disk().contains("养了一只猫") && on_disk().contains("叫小白"));
         assert_eq!(std::fs::read_to_string(&note).unwrap(), "养了一只猫");
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn forgetting_empties_the_state_even_if_the_note_is_stuck() {
+        let mut s = store_in("stuck");
+        s.state.memos.push(memo("养了一只猫"));
+        s.save();
+        std::fs::create_dir(s.dir.join("note.md")).unwrap();
+        s.forget();
+        assert!(!std::fs::read_to_string(s.dir.join("state.json")).unwrap().contains('猫'));
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 

@@ -36,7 +36,7 @@ use exa::{
     exa_fetch, exa_search, links_in, norm, seen_add, seen_any, seen_has, seen_open, Ask, ENOUGH, EXA_CALLS_FREE, EXA_CALLS_KEY,
     EXA_KEY_URL, MAX_DEEP, MAX_PAGES, PAGE_CHARS, SEARCH_CHARS, TURN_CHARS, TURN_FLOOR,
 };
-use fail::{describe, error_message, explain, net, refuses_tools, rejects_images, rejects_search, too_long, Fail};
+use fail::{describe, explain, net, refuses_tools, rejects_images, rejects_search, status, too_long, Fail};
 pub use prompts::{fill, part, persona_prompt, Persona, PromptPart, IDENTITY, PERSONAS, PROMPTS};
 use prompts::{system_prompt, Sight, Web};
 pub use providers::{Provider, PROVIDERS};
@@ -135,6 +135,41 @@ async fn look(eye: &Eye) -> Result<String, String> {
 
 const SHOT_SENT: &str = "截好了，图在下一条消息里。";
 const BLIND: &str = "截图发不过去：当前模型不支持看图。告诉用户你看不了屏幕，换个能看图的模型才行。";
+/// In place of a screenshot when the turn is too long for the model with it in.
+const TOO_BIG: &str = "截图加上前面的内容太多，模型装不下，这次没看成。用已经知道的回答。";
+/// A turn too long for the model once its tools have run (see `converse`).
+const TOO_MUCH: &str = "聊天加上这一轮工具拿到的东西太多了，模型装不下。开个新聊天再问，或者换个上下文更长的模型";
+
+/// Takes the screenshots out of `msgs` (where `push_results` noted them), saying `instead`
+/// where each was. In place: what the tools gave stays as it was put shorter.
+fn drop_shots(slots: &mut Vec<Slot>, msgs: &mut Vec<Value>, instead: &str) {
+    // From the back, so that a dropped message doesn't move the rest.
+    slots.sort_by_key(|s| s.at);
+    for slot in slots.drain(..).rev() {
+        if !slot.keep {
+            msgs.remove(slot.at);
+            continue;
+        }
+        let m = &mut msgs[slot.at];
+        if m["role"] == "tool" {
+            m["content"] = instead.into();
+        }
+        // An Anthropic shot is a result with blocks in it; the rest are text.
+        for b in m["content"].as_array_mut().into_iter().flatten().filter(|b| b["type"] == "tool_result" && b["content"].is_array()) {
+            b["content"] = instead.into();
+            b["is_error"] = true.into();
+        }
+    }
+}
+
+/// What ends a turn too long once tools have run: not a chat to put shorter.
+fn no_restart(f: Fail) -> Fail {
+    if too_long(&f) {
+        Fail::Other(TOO_MUCH.into())
+    } else {
+        f
+    }
+}
 
 /// What a tool gave back.
 enum Output {
@@ -144,10 +179,16 @@ enum Output {
     Text(String),
 }
 
-/// Adds the results of a round's tool calls. Returns where screenshots went, with
-/// what to put there instead if the model turns out not to take images (None: drop
-/// that message).
-fn push_results(wire: Wire, msgs: &mut Vec<Value>, results: Vec<(String, Result<Output, String>)>) -> Vec<(usize, Option<Value>)> {
+/// Where a screenshot went in the messages (see `drop_shots`).
+struct Slot {
+    at: usize,
+    /// The message has more in it than the shot: what the shot was gets words instead.
+    /// Otherwise the message is only the shot, and goes.
+    keep: bool,
+}
+
+/// Adds the results of a round's tool calls. Returns where screenshots went.
+fn push_results(wire: Wire, msgs: &mut Vec<Value>, results: Vec<(String, Result<Output, String>)>) -> Vec<Slot> {
     let mut slots = Vec::new();
     let shot = |r: &Result<Output, String>| matches!(r, Ok(Output::Shot(_)));
     match wire {
@@ -160,7 +201,7 @@ fn push_results(wire: Wire, msgs: &mut Vec<Value>, results: Vec<(String, Result<
                 let content = match r {
                     Ok(Output::Shot(b64)) => {
                         image = Some(b64);
-                        slots.push((msgs.len(), Some(json!({ "role": "tool", "tool_call_id": id, "content": BLIND }))));
+                        slots.push(Slot { at: msgs.len(), keep: true });
                         SHOT_SENT.to_owned()
                     }
                     Ok(Output::Text(s)) | Err(s) => s,
@@ -168,7 +209,7 @@ fn push_results(wire: Wire, msgs: &mut Vec<Value>, results: Vec<(String, Result<
                 msgs.push(json!({ "role": "tool", "tool_call_id": id, "content": content }));
             }
             if let Some(b64) = image {
-                slots.push((msgs.len(), None));
+                slots.push(Slot { at: msgs.len(), keep: false });
                 msgs.push(json!({ "role": "user", "content": [
                     { "type": "text", "text": "（刚截的屏幕）" },
                     { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{b64}") } },
@@ -176,20 +217,18 @@ fn push_results(wire: Wire, msgs: &mut Vec<Value>, results: Vec<(String, Result<
             }
         }
         Wire::Anthropic => {
-            let result = |id: &str, r: &Result<Output, String>, blind: bool| match r {
-                Ok(Output::Shot(_)) if blind => json!({ "type": "tool_result", "tool_use_id": id, "content": BLIND, "is_error": true }),
+            let result = |id: &str, r: &Result<Output, String>| match r {
                 Ok(Output::Shot(b64)) => json!({ "type": "tool_result", "tool_use_id": id, "content": [
                     { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": b64 } },
                 ] }),
                 Ok(Output::Text(s)) => json!({ "type": "tool_result", "tool_use_id": id, "content": s }),
                 Err(e) => json!({ "type": "tool_result", "tool_use_id": id, "content": e, "is_error": true }),
             };
-            let seeing: Vec<Value> = results.iter().map(|(id, r)| result(id, r, false)).collect();
             if results.iter().any(|(_, r)| shot(r)) {
-                let blind: Vec<Value> = results.iter().map(|(id, r)| result(id, r, true)).collect();
-                slots.push((msgs.len(), Some(json!({ "role": "user", "content": blind }))));
+                slots.push(Slot { at: msgs.len(), keep: true });
             }
-            msgs.push(json!({ "role": "user", "content": seeing }));
+            let content: Vec<Value> = results.iter().map(|(id, r)| result(id, r)).collect();
+            msgs.push(json!({ "role": "user", "content": content }));
         }
     }
     slots
@@ -224,7 +263,7 @@ async fn converse(
         .map(|h| json!({ "role": if h.role == "user" { "user" } else { "assistant" }, "content": h.text }))
         .collect();
     let chat_len = msgs.len();
-    let mut slots: Vec<(usize, Option<Value>)> = Vec::new();
+    let mut slots: Vec<Slot> = Vec::new();
     let mut shots = 0;
     // The web tools this turn: searches and pages read together, deep searches, pages,
     // and the characters they gave the model.
@@ -268,6 +307,19 @@ async fn converse(
             out.unsay();
             sent = send(t, system, &msgs, kit, last, &mut out).await;
         }
+        // Still too long after tools ran: starting the turn over with the chat put shorter
+        // (`start`) would run them again (another screenshot, the same memos once more, the
+        // searches counted afresh), and wouldn't help a gateway that turns the request down
+        // for its size. So it ends here: without the screenshots, and no more tools.
+        if n > 0 && sent.as_ref().is_err_and(too_long) {
+            out.unsay();
+            if !slots.is_empty() {
+                drop_shots(&mut slots, &mut msgs, TOO_BIG);
+                // No more of them this turn.
+                shots = MAX_SHOTS;
+            }
+            sent = send(t, system, &msgs, kit, true, &mut out).await.map_err(no_restart);
+        }
         let round = match sent {
             // Turned down with the search on: that goes first, the screenshot tool after.
             Err(f)
@@ -304,18 +356,10 @@ async fn converse(
             Err(f) if kit.own() && n == 0 && refuses_tools(&f, &t.model) => return Err(Fail::NoTools),
             // A model that doesn't take images, by what it says: tell it so and try again.
             Err(f) if !slots.is_empty() && !seen && rejects_images(&f) => {
-                // From the back, so that a dropped message doesn't move the rest.
-                slots.sort_by_key(|(i, _)| *i);
-                for (i, blind) in slots.drain(..).rev() {
-                    match blind {
-                        Some(v) => msgs[i] = v,
-                        None => {
-                            msgs.remove(i);
-                        }
-                    }
-                }
+                drop_shots(&mut slots, &mut msgs, BLIND);
                 emit(app, id, "blind", "");
-                let round = send(t, system, &msgs, kit, last, &mut out).await?;
+                // Tools have run (there was a screenshot): not to be started over.
+                let round = send(t, system, &msgs, kit, last, &mut out).await.map_err(no_restart)?;
                 // That was it: no more screenshots for this model.
                 remember(&NO_IMAGES, t.key());
                 blind = true;
@@ -575,7 +619,8 @@ pub fn start(
                                 web = Web::NoTools;
                             }
                         }
-                        // Too long for the model: from the start of the turn with less of it.
+                        // Too long for the model before any tool ran (`converse` ends a turn
+                        // that is too long after): from the start of the turn with less of it.
                         Err(f) if too_long(&f) && shortened < MAX_SHORTENED => {
                             shortened += 1;
                             emit(&app, id, "unsay", "");
@@ -667,11 +712,10 @@ pub async fn models(ai: AiConfig, provider: String) -> Result<Vec<String>, Strin
         Wire::Anthropic => t.url("models?limit=1000"),
     };
     let resp = t.authed(client(&url).get(&url)).send().await.map_err(|e| describe(net(e)))?;
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| describe(net(e)))?;
-    if !status.is_success() {
-        return Err(describe(Fail::Status(status.as_u16(), error_message(&text))));
+    if !resp.status().is_success() {
+        return Err(describe(status(&url, resp).await));
     }
+    let text = resp.text().await.map_err(|e| describe(net(e)))?;
     let v: Value = serde_json::from_str(&text).map_err(|_| "看不懂服务商返回的模型列表".to_string())?;
     let mut ids: Vec<String> = Vec::new();
     for m in v["data"].as_array().or(v["models"].as_array()).into_iter().flatten() {
@@ -778,6 +822,9 @@ mod tests {
         let resp =
             tauri::async_runtime::block_on(async { client(&url).post(&url).header("x-api-key", "k").body("{}").send().await }).unwrap();
         assert_eq!(resp.status().as_u16(), 307);
+        // The settings page says where it points.
+        let err = tauri::async_runtime::block_on(models(at(port, ""), "test-local".into())).unwrap_err();
+        assert!(err.contains("跳转到 http://127.0.0.1:1/"), "{err}");
     }
 
     /// A model that takes `room` bytes, and puts whatever it is given shorter as "要点".

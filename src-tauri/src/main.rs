@@ -139,9 +139,11 @@ fn get_config(state: State<AppState>) -> Config {
     secrets::hide(state.config.locked().clone())
 }
 
-#[tauri::command]
-fn set_config(config: Config, app: AppHandle, state: State<AppState>) {
+/// Off the main thread, as the other commands that write a file: it waits for the disk.
+#[tauri::command(async)]
+fn set_config(config: Config, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     apply_config(&app, &state, config, false);
+    Ok(())
 }
 
 /// Puts a new config in place: the settings page's, or one the chat changed. The page
@@ -582,7 +584,7 @@ fn memory_get(day: String) -> serde_json::Value {
 }
 
 /// From the settings page: "save" the user's own `note`, or "forget" everything.
-#[tauri::command]
+#[tauri::command(async)]
 fn memory_edit(op: String, note: Option<String>, app: AppHandle) {
     match op.as_str() {
         "save" => memory::set_note(&app, note.as_deref().unwrap_or("")),
@@ -647,8 +649,8 @@ fn ai_keys(state: State<AppState>) -> serde_json::Value {
 
 /// Saves the API key for `which` (a provider id, or "exa") in the Credential Manager;
 /// an empty one removes it. Gives back the keys there are then.
-#[tauri::command]
-fn ai_key_set(which: String, key: String, state: State<AppState>) -> Result<serde_json::Value, String> {
+#[tauri::command(async)]
+fn ai_key_set(which: String, key: String, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let mut cfg = state.config.locked();
     // The key goes only to the address set when it was filled in (the Exa key has no
     // address to set). Without one there's nothing to tie it to.
@@ -672,8 +674,8 @@ fn ai_key_set(which: String, key: String, state: State<AppState>) -> Result<serd
 }
 
 /// Moves the API key of provider `from` to provider `to` (`secrets::rename`).
-#[tauri::command]
-fn ai_key_move(from: String, to: String, state: State<AppState>) -> Result<(), String> {
+#[tauri::command(async)]
+fn ai_key_move(from: String, to: String, state: State<'_, AppState>) -> Result<(), String> {
     let changed = secrets::rename(&mut state.config.locked().ai, &from, &to)?;
     if changed {
         state.save();
@@ -1115,9 +1117,7 @@ fn main() {
     // Before there is a window, whose page would go on without the rest, or a port for Claude
     // Code's hooks to wait on.
     while let Some(file) = std::env::home_dir().and_then(|home| store::held(&home.join(".clawd-pet"))) {
-        let text =
-            format!("读不到 {}，可能正被杀毒或同步软件占着。\n为了不丢里面的东西，桌宠先不启动。\n\n点「确定」再试一次。", file.display());
-        let dialog = rfd::MessageDialog::new().set_title("Clawd Pet").set_description(text);
+        let dialog = rfd::MessageDialog::new().set_title("Clawd Pet").set_description(store::unreadable(&file));
         if dialog.set_buttons(rfd::MessageButtons::OkCancel).show() != rfd::MessageDialogResult::Ok {
             return;
         }

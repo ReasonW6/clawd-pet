@@ -47,38 +47,85 @@ pub fn read_text(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+/// The UTF-8 byte order mark, which Windows PowerShell 5's `Set-Content -Encoding UTF8` and
+/// older Notepads put at the start of a file, and serde_json doesn't take.
+const BOM: &[u8] = "\u{FEFF}".as_bytes();
+
+fn json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    serde_json::from_slice(bytes.strip_prefix(BOM).unwrap_or(bytes)).map_err(|e| e.to_string())
+}
+
 /// The JSON in `path`, if there is such a file.
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     let text = read_text(path)?;
-    text.map(|t| serde_json::from_str(&t).map_err(|e| e.to_string())).transpose()
+    text.map(|t| json(t.as_bytes())).transpose()
 }
 
 /// At start: the JSON in `path`; the default when there is no such file, or it doesn't
 /// parse.
 pub fn load<T: Default + DeserializeOwned>(path: &Path) -> T {
-    load_as(path, |bytes| serde_json::from_slice(bytes).map_err(|e| e.to_string()))
+    load_as(path, json)
 }
 
 /// The text in `path`, as `load`.
 pub fn load_text(path: &Path) -> String {
-    load_as(path, |bytes| std::str::from_utf8(bytes).map(str::to_owned).map_err(|e| e.to_string()))
+    load_as(path, |bytes| std::str::from_utf8(bytes.strip_prefix(BOM).unwrap_or(bytes)).map(str::to_owned).map_err(|e| e.to_string()))
 }
 
 fn load_as<T: Default>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, String>) -> T {
-    let loaded = match read_patiently(path) {
-        Ok(bytes) => parse(&bytes).or_else(|e| {
-            crate::log::error(format_args!("{} doesn't parse, set aside as .bad: {e}", path.display()));
-            let aside = (1..).map(|n| aside(path, n)).find(|p| !p.exists()).unwrap_or_else(|| aside(path, 1));
-            std::fs::rename(path, &aside).or_else(|_| std::fs::write(&aside, &bytes)).map(|()| T::default())
-        }),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(T::default()),
-        Err(e) => Err(e),
-    };
-    loaded.unwrap_or_else(|e| {
-        // `held` found it readable just now. Better no pet than one that writes over it.
-        crate::log::error(format_args!("{} can't be read, the pet quits: {e}", path.display()));
-        std::process::exit(1)
-    })
+    loop {
+        let bytes = match read_patiently(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => return T::default(),
+            // `held` found it readable just now. Better no pet than one that writes over it.
+            Err(e) => {
+                crate::log::error(format_args!("{} can't be read: {e}", path.display()));
+                if ask(unreadable(path), true) {
+                    continue;
+                }
+                quit(path)
+            }
+        };
+        let e = match parse(&bytes) {
+            Ok(v) => return v,
+            Err(e) => e,
+        };
+        crate::log::error(format_args!("{} doesn't parse: {e}", path.display()));
+        let aside = (1..).map(|n| aside(path, n)).find(|p| !p.exists()).unwrap_or_else(|| aside(path, 1));
+        match std::fs::rename(path, &aside).or_else(|_| std::fs::write(&aside, &bytes)) {
+            Ok(()) => return T::default(),
+            Err(e) => {
+                crate::log::error(format_args!("{} doesn't parse, and can't be set aside as {}: {e}", path.display(), aside.display()));
+                let text = format!(
+                    "{} 坏了，读不出来。本想另存一份 {} 再从头开始，可是存不下（可能是没有写入权限，或者磁盘满了）。\n为了不丢里面的东西，桌宠先不启动。",
+                    path.display(),
+                    aside.display()
+                );
+                ask(text, false);
+                quit(path)
+            }
+        }
+    }
+}
+
+/// What the pet says of a file it needs and can't read, before it starts.
+pub fn unreadable(path: &Path) -> String {
+    format!("读不到 {}，可能正被杀毒或同步软件占着。\n为了不丢里面的东西，桌宠先不启动。\n\n点「确定」再试一次。", path.display())
+}
+
+/// Shows `text` before the pet quits for a file; with `again`, it may try once more
+/// (gives back whether the user wants that).
+fn ask(text: String, again: bool) -> bool {
+    let dialog = rfd::MessageDialog::new().set_title("Clawd Pet").set_description(text).set_level(rfd::MessageLevel::Error);
+    let buttons = if again { rfd::MessageButtons::OkCancel } else { rfd::MessageButtons::Ok };
+    let answer = dialog.set_buttons(buttons).show();
+    again && answer == rfd::MessageDialogResult::Ok
+}
+
+fn quit(path: &Path) -> ! {
+    crate::log::error(format_args!("the pet quits for {}", path.display()));
+    crate::log::flush();
+    std::process::exit(1)
 }
 
 /// Where the `n`th file at `path` that didn't parse goes: `config.json.bad`, `.bad2`, ...
@@ -165,6 +212,19 @@ mod tests {
         }
         assert_eq!(["config.json.bad", "config.json.bad2"].map(|n| std::fs::read_to_string(dir.join(n)).unwrap()), texts);
         assert_eq!(set_aside(&path).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_no_reason_to_start_afresh() {
+        let dir = dir("bom");
+        let path = dir.join("config.json");
+        std::fs::write(&path, "\u{FEFF}{ \"nickname\": \"小王\" }").unwrap();
+        assert_eq!(load::<Config>(&path).nickname, "小王");
+        assert_eq!(read::<Config>(&path).unwrap().unwrap().nickname, "小王");
+        std::fs::write(&path, "\u{FEFF}笔记").unwrap();
+        assert_eq!(load_text(&path), "笔记");
+        assert!(set_aside(&path).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

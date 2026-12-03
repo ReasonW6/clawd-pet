@@ -395,6 +395,8 @@ export function onAi({ id, kind, text }) {
       chat.phase = "typing";
       pet.render();
     }
+    // Put shorter, the answer is coming: no longer "shortening".
+    if (r.short === "busy") r.short = "done";
     if (r.chip) setChip(r, chipFor(r));
     r.full += text;
     r.buffer += text;
@@ -464,6 +466,8 @@ export function onAi({ id, kind, text }) {
     for (const w of r.web) if (w.state === "busy") w.state = "fail";
     r.error = kind === "error" ? text : null;
     r.refused = kind === "done" && text === "refused";
+    // Shortening that came to nothing: the error says why.
+    if (r.short === "busy") r.short = kind === "error" ? null : "done";
     if (r.chip) setChip(r, chipFor(r));
     finishReply(r);
   }

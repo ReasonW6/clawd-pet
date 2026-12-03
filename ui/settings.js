@@ -27,8 +27,16 @@ function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = 0;
-    saving = write();
+    saving = after(saving);
   }, 150);
+}
+
+/** A write once the one before it is through: the backend takes them on threads of its
+ *  own, where a later one could otherwise land first and be overwritten. */
+function after(previous) {
+  return Promise.resolve(previous)
+    .catch(() => {})
+    .then(write);
 }
 
 async function write() {
@@ -44,7 +52,7 @@ async function saveNow() {
   if (saveTimer) {
     clearTimeout(saveTimer);
     saveTimer = 0;
-    saving = write();
+    saving = after(saving);
   }
   await saving;
 }
