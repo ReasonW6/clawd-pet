@@ -249,6 +249,8 @@ Claude 没活给它的时候，它一段一段地演小场景（戴厨师帽 →
 
 `~/.claude/settings.json` 的 hook、状态栏和全局 git 配置，只在你点开关时才改，关掉开关就恢复原样；改 `settings.json` 之前会先备份。唯一的例外是旧版本装的 hook 在启动时补上口令（只改桌宠自己的条目）。
 
+卸载时会把桌宠加进 Claude Code 的 hook、状态栏和全局 git 配置里的东西拿掉，原来的状态栏换回去。`%USERPROFILE%\.clawd-pet` 和凭据管理器里的密钥会留着，重装后接着用；不想留就自己删掉。
+
 ## 修改动画
 
 400 个动画都是 Clawd 400 用代码画出来的：每个动画是 `scenes/<主题>.py` 里的一个函数。改完重新渲染就能修改现有动画，或者做新的（需要 Python 3 和 Pillow）。
@@ -298,22 +300,24 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 | 路径 | 内容 |
 |---|---|
 | [`ui/anims.js`](ui/anims.js) | 「剧本」：每种状态、场景、作息、情绪、节日、系统事件播哪些动画 |
-| [`ui/pet.js`](ui/pet.js) | 状态机：会话、场景调度、情绪、睡眠、互动、气泡、额度 |
+| [`ui/pet.js`](ui/pet.js) | 桌宠自己：场景调度、情绪、睡眠、互动、气泡、额度 |
+| [`ui/sessions.js`](ui/sessions.js) | Claude Code 的会话，和每个 hook 事件让桌宠做什么 |
+| [`ui/chat.js`](ui/chat.js) · [`markdown.js`](ui/markdown.js) | AI 聊天的气泡，把回复的 Markdown 和公式画成 HTML |
 | [`ui/settings.html`](ui/settings.html) | 设置窗口 |
-| [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) | 不碰页面的纯函数（时间工具、挑动画、额度计算），`npm test` 测它们 |
-| [`ui/markdown.js`](ui/markdown.js) | 把聊天回复的 Markdown 和公式画成 HTML |
+| [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) | 时间等小工具、挑动画、额度计算 |
 | [`src-tauri/src/main.rs`](src-tauri/src/main.rs) | 窗口、托盘、鼠标穿透、配置 |
 | [`src-tauri/src/server.rs`](src-tauri/src/server.rs) | 接收 hook 的本地 HTTP 服务，挂起权限请求 |
 | [`src-tauri/src/hooks.rs`](src-tauri/src/hooks.rs) · [`transcript.rs`](src-tauri/src/transcript.rs) · [`hotkeys.rs`](src-tauri/src/hotkeys.rs) | 安装 hook、读会话记录、审批快捷键 |
 | [`src-tauri/src/desktop_sessions.rs`](src-tauri/src/desktop_sessions.rs) · [`claude_app.rs`](src-tauri/src/claude_app.rs) | 桌面版的分支会话、切到会话 |
 | [`src-tauri/src/quota.rs`](src-tauri/src/quota.rs) | Claude 额度和状态栏中继 |
-| [`src-tauri/src/ai.rs`](src-tauri/src/ai.rs) · [`secrets.rs`](src-tauri/src/secrets.rs) · [`screen.rs`](src-tauri/src/screen.rs) | AI 聊天、密钥、截屏 |
+| [`src-tauri/src/ai.rs`](src-tauri/src/ai.rs) · [`ai/`](src-tauri/src/ai) · [`secrets.rs`](src-tauri/src/secrets.rs) · [`screen.rs`](src-tauri/src/screen.rs) | AI 聊天、密钥、截屏 |
 | [`src-tauri/src/memory.rs`](src-tauri/src/memory.rs) · [`recap.rs`](src-tauri/src/recap.rs) · [`collection.rs`](src-tauri/src/collection.rs) | 记忆、回顾、动画图鉴 |
 | [`src-tauri/src/sysmon.rs`](src-tauri/src/sysmon.rs) · [`git.rs`](src-tauri/src/git.rs) | 系统联动、Git 感知 |
 | [`src-tauri/src/edges.rs`](src-tauri/src/edges.rs) · [`gaze.rs`](src-tauri/src/gaze.rs) · [`autostart.rs`](src-tauri/src/autostart.rs) | 屏幕边缘和躲边、眼睛跟着鼠标、开机自启 |
-| [`src-tauri/src/update.rs`](src-tauri/src/update.rs) | 检查、下载、安装更新 |
+| [`src-tauri/src/update.rs`](src-tauri/src/update.rs) · [`store.rs`](src-tauri/src/store.rs) | 检查、下载、安装更新；读写桌宠自己的文件 |
 | [`scenes/`](scenes) | 桌宠自己的动画（用 Clawd 400 的引擎渲染） |
 | [`scripts/`](scripts) · [`docs/`](docs) | 导入素材、生成触发一览和 README 配图 |
+| [`docs/dev/`](docs/dev) | 各部分为什么这样做，改代码前看 |
 
 ## 许可证
 

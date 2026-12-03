@@ -1,0 +1,46 @@
+# 系统联动、日志、更新、配置
+
+## 系统联动（`sysmon.rs`、`git.rs`）
+
+原则是事件驱动，尽量不轮询；之前每 3 秒调一次 `SHQueryRecycleBinW` 就是 CPU 占用的大头。
+
+| 什么 | 怎么来的 |
+|---|---|
+| 前台窗口切换、进出全屏 | `SetWinEventHook`，再把一个隐形窗口注册成 appbar，接收 `ABN_FULLSCREENAPP`；150 ms 去抖 |
+| 文件夹、回收站 | `notify` 文件监听；回收站看各盘 `$Recycle.Bin\<SID>` 里 `$I*` 文件的增减 |
+| Git | 设置里的开关在**全局 git 配置**里写入 `trace2.eventTarget` 等 4 项，git 把每条命令写成一个文件放进 `%USERPROFILE%\.clawd-pet\git-trace`（不放在 AppData 里，见 `tooling.md` 的 MSIX 容器那条；配置还指向旧位置 `%APPDATA%\dev.clawd.pet\git-trace` 时，打开开关会把它改过来）；`git::read` 读完即删，只认用户直接执行且成功的命令 |
+| 键鼠空闲、剪贴板序号、网络、电量 | 1 秒一次的轮询线程，只做读一个数的廉价调用 |
+| Claude 桌面版启动、退出 | 启动时用进程快照找已经开着的主进程（不算启动）；之后前台窗口属于一个没在跟踪的桌面版主进程（路径在 `WindowsApps\Claude_` 或 `AnthropicClaude` 下，不是 Claude Code 的 `claude.exe`）就是 `claude-open`。跟踪靠一个线程 `WaitForSingleObject` 等进程结束，结束发 `claude-quit`，前端顺带清掉 `claude-desktop` 的会话。会话的 `SessionStart` / `SessionEnd` 本身不播动画（桌面版会自己随时启停会话进程） |
+
+## 错误日志和锁（`log.rs`、`lock.rs`）
+
+- `~/.clawd-pet/clawd-pet.log` 只记错误和 panic，一条一行，时间是 UTC（没有 chrono，`stamp` 自己算日期）。满 512 KB 改名成 `clawd-pet.log.old`（换掉前一个），两个加起来不超过 1 MiB。同一句话 60 秒内再来只计数（最近 32 句各记各的，几样东西轮流出错也一样），它下次再写进去、被挤出这张表或退出时（`log::flush`）补一行「又来了几次」，时间是最后那次，免得每 2 秒重试一次的东西把别的挤掉。panic 也进这张表计数（异步命令里的 panic 会被运行时接住，前端每调一次就再来一次），但只 `try_lock`、不等：表正被占着（panic 出在 `log::error` 里，或出在拿着表的线程上）就直接追加进文件；只留代码名（反引号里只有字母、数字、`:`、`()`、`_` 的，比如 `Option::unwrap()`、`None`），别的反引号段换成 `` `…` ``，带引号的单个字符换成 `'…'`，`value:` 之后的都不要，最多 120 个字（Rust 的 panic 信息会引用出事的值，可能是用户的话）；服务商的报错原文用 `log::outside` 截到 60 个字再记。
+- `log::init` 在单实例检查之后、建好数据目录就调，同时装 panic hook（接在默认 hook 前面）。在那之前的错误只进 stderr。
+- 失败了就算了的调用（发给窗口的事件、监听文件夹、开关 hook / 状态栏 / git / 自启动、凭据管理器、聊天和记忆整理出错）不再 `let _ =`，改用 `.or_log("做什么")`（`log::OrLog`）或 `log::error`。`store` 自己记失败，走它的调用方只管要不要重试。只记哪一步、什么错误，不记 prompt、回复、笔记内容和密钥。
+- std 的 `Mutex` 一律用 `.locked()`（`lock::Locked`），不用 `lock().unwrap()`：一个线程拿着锁 panic 了，锁就中毒，`unwrap` 会让之后每个碰它的线程跟着 panic，一个后台线程的 bug 就能拖垮整只桌宠。`#[cfg(windows)] mod imp` 这类子模块要自己 `use crate::lock::Locked;`。
+
+## 文件读写（`store.rs`）
+
+桌宠自己的文件（配置、记忆、回顾、图鉴、额度、口令、密钥的地址）和它改的 `settings.json` 都经 `store` 读写。
+
+- `load` / `load_text`：没有文件就给默认值。解析不了的先改名成 `<文件名>.bad` 再给默认值；读不了的（被杀毒、同步盘占着，隔 100 ms 试 5 次）也给默认值，但记下来，到下次启动之前 `write` 不写它。所以坏掉、读不到的文件不会被默认值盖掉。
+- `write`：先写 `<文件名>.clawd-pet.tmp`，落盘（`sync_all`）后再 rename，断电也不会留下一半或全是零的文件。失败由它自己记日志。
+
+## 卸载（`main.rs` 的 `clean_up`、`installer/hooks.nsh`）
+
+- 卸载程序先运行 `clawd-pet.exe --uninstall`：拿掉 settings.json 里桌宠的 hook 和状态栏中继（原来的状态栏换回去）、全局 git 配置里的 4 项，不建窗口、不占端口，做完就退出；再删掉自启动的注册表值。`~/.clawd-pet` 和凭据管理器里的密钥留着。
+- 更新也会跑卸载程序，那时不能拿掉：`$UpdateMode` 是 1 的不清理；安装包先卸旧版本时是在安装目录里直接运行卸载程序（`$EXEDIR` 就是 `$INSTDIR`，用户自己卸载时 NSIS 会先把它复制到临时目录），也不清理。
+
+## 更新（`update.rs`）
+
+- 用 `tauri-plugin-updater`（只在 Rust 这边用，不给页面权限），清单是 GitHub Releases 的 `releases/latest/download/latest.json`，安装包下载后先验签。只在 Windows 正式版可用（`available`），开发版不检查。
+- 状态（`Phase`：`idle` / `checking` / `latest` / `downloading` / `ready` / `failed`）在 `STATE` 里，每变一次发 `update` 给所有窗口；`check` 发现新版本就接着下载，安装包写进 `~/.clawd-pet/update.bin` 等安装（写不进去才留在内存里；启动时删掉上次留下的），`ready` 之后不再检查。安装时读回来先 `verify`，读不出来或验签不过（文件被截断、被改过）就删掉文件、回到 `idle`，下一次检查重新下载；插件装之前也会再验一次。`autoUpdate` 开着时启动 1 分钟后检查一次，之后每 6 小时一次，在设置里从关打开时（`apply_config`）也马上检查一次；关于页的按钮随时检查、安装。
+- 安装：插件运行 NSIS 安装包（`passive`，带 `/UPDATE`）后直接 `std::process::exit`，不走正常退出，所以 `on_before_exit` 调 `save_all`（和托盘的「退出」同一套）先存盘；Tauri 的安装包带 `/R` 才在装完后重新启动程序，插件在 passive 模式下自己会带上（`restart_after_install` 默认开着），不要再用 `installer_arg` 加：自己加的参数排在 `/ARGS` 后面，会变成传给重新启动的程序的参数。安装包装回上次的安装目录（`RestorePreviousInstallLocation` 读注册表）。
+- 前端：`pet.js` 收到 `ready` 后，在 `tick` 里看 `updateCalm`（没有忙的会话、请求、单次动画、拖动、聊天，没有气泡，窗口显示着，不在安静中，`autoUpdate` 开着），再问后端 `update_idle`（`update::idle`：记忆没有在合并、做梦或排队等着做，`memory::busy`；设置窗口没开着），都满足才说一句，3 秒后再看一遍 `updateCalm`，变了就不装、等下次；还满足才调 `update_install { auto: true }`，后端再查一遍 `idle`，不空闲回 `"busy"`，前端一分钟后再试；别的失败先 `update_get` 看还是不是这个版本的 `ready`，是才一小时后再试，不是就等下一次检查下载好。关于页的「立即安装」带 `auto: false`，不看这些。隐藏时 `tick` 不跑，所以全屏游戏里不会弹出安装进度条。
+
+## 配置（`config.rs`）
+
+- 结构体带 `#[serde(default, rename_all = "camelCase")]`：新增字段会自动取默认值，改名时用 `#[serde(alias = ...)]` 兼容旧配置。
+- 改默认值不会影响已经存在的配置文件。
+- `tools/preview/config-dump` 用 `#[path]` 单独编译 `config.rs`，它往外引用的 `crate::` 模块（现在是 `edges::Side`，`store` 的 `load` 和 `write`）要在那边垫上，否则预览和 Self-check 的页面截图都跑不起来。
+- `set_config` 是设置页的唯一写入口；它会按需重设窗口大小、重建文件监听（`rewatch`），并重新判断全屏让开。
