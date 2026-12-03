@@ -126,8 +126,8 @@ function mergedTurns() {
   return chat.log.slice(0, -1);
 }
 
-function logChat(turn) {
-  chat.log.push(turn);
+function logChat(role, text) {
+  chat.log.push({ role, text });
   if (chat.log.length > CHAT_LOG_MAX) chat.log.splice(0, chat.log.length - CHAT_LOG_MAX);
 }
 
@@ -330,9 +330,8 @@ function sendChat(m) {
   // Once a chat, even if its first question goes unanswered and out of the log.
   if (!chat.counted) pet.remember("chat");
   chat.counted = true;
-  const turn = { role: "user", text };
-  logChat(turn);
-  chat.history.push(turn);
+  logChat("user", text);
+  chat.history.push({ role: "user", text });
   chat.history = chat.history.slice(-CHAT_HISTORY);
   while (chat.history[0]?.role !== "user") chat.history.shift();
   chat.phase = "waiting";
@@ -455,8 +454,8 @@ export function onAi({ id, kind, text }) {
     r.short = "busy";
     setChip(r, chipFor(r));
   } else if (kind === "short") {
-    // Too long for the model, so the chat goes on with these, and memory goes over them.
-    for (const [i, short] of text) Object.assign(chat.history[i], { text: short, short: true });
+    // What was said was too long for the model, so the chat goes on with this instead.
+    chat.history = text;
     r.short = "done";
     setChip(r, chipFor(r));
   } else if (kind === "done" || kind === "error") {
@@ -547,9 +546,8 @@ function finishReply(r) {
     chat.history.pop(); // declined: neither the question nor what it said goes on as context
     chat.log.pop();
   } else {
-    const turn = { role: "assistant", text: r.full.trim() };
-    chat.history.push(turn);
-    logChat(turn);
+    chat.history.push({ role: "assistant", text: r.full.trim() });
+    logChat("assistant", r.full.trim());
   }
   chat.phase = "idle";
   // Typing straight away carries on the chat, unless the focus went elsewhere at any

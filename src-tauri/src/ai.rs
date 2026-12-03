@@ -7,9 +7,9 @@
 //! screenshot), "web-start" then "web-done" or "web-fail" for each time it goes online
 //! (text "search", "link" for reading a link the user sent, or "read" for pages read
 //! through Exa; `Speaker::web`), "remember", "setting", "blind" (the model can't take
-//! images), "shorten" then "short" (the chat is too long for the model: text is a list of
-//! messages by their place in what was sent, with their new text; shorten.rs), "done"
-//! (text "refused" when the model declined) or "error".
+//! images), "shorten" (the chat is too long for the model; shorten.rs) then, once that got
+//! an answer, "short" (text is the chat to go on with), "done" (text "refused" when the
+//! model declined) or "error".
 //!
 //! Two wire formats cover the providers: OpenAI's chat completions, which most of them
 //! speak, and Anthropic's messages. When the user allows it, the model gets a tool that
@@ -36,14 +36,14 @@ use exa::{
     exa_fetch, exa_search, links_in, norm, seen_add, seen_any, seen_has, seen_open, Ask, ENOUGH, EXA_CALLS_FREE, EXA_CALLS_KEY,
     EXA_KEY_URL, MAX_DEEP, MAX_PAGES, PAGE_CHARS, SEARCH_CHARS, TURN_CHARS, TURN_FLOOR,
 };
-use fail::{describe, error_message, explain, net, refuses_tools, rejects_images, rejects_search, Fail};
+use fail::{describe, error_message, explain, net, refuses_tools, rejects_images, rejects_search, too_long, Fail};
 pub use prompts::{fill, part, persona_prompt, Persona, PromptPart, IDENTITY, PERSONAS, PROMPTS};
 use prompts::{system_prompt, Sight, Web};
 pub use providers::{Provider, PROVIDERS};
 use providers::{Search, Wire};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use shorten::send_fitting;
+use shorten::{halve_results, shorten};
 use speaker::Speaker;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -60,16 +60,19 @@ const MAX_MEMOS: usize = 3;
 /// Settings one turn may change.
 const MAX_SETTINGS: usize = 3;
 
+/// Times a chat is put shorter for one turn.
+const MAX_SHORTENED: usize = 3;
+
 /// Rounds of tool calls in one turn, and screenshots among them.
 const MAX_ROUNDS: usize = 8;
 const MAX_SHOTS: usize = 2;
 
 /// One message of the conversation so far.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Turn {
     pub(crate) role: String,
     pub(crate) text: String,
-    /// Put shorter by the model (shorten.rs): not all of it is in the words it was said in.
+    /// Put shorter by the model (shorten.rs): not all of it is in the user's words.
     #[serde(default)]
     pub(crate) short: bool,
 }
@@ -215,8 +218,12 @@ async fn converse(
     memo: bool,
     setting: bool,
 ) -> Result<bool, Fail> {
-    let mut msgs: Vec<Value> =
-        history.iter().map(|h| json!({ "role": if h.role == "user" { "user" } else { "assistant" }, "content": h.text })).collect();
+    let mut msgs: Vec<Value> = history
+        .iter()
+        .filter(|h| !h.text.trim().is_empty())
+        .map(|h| json!({ "role": if h.role == "user" { "user" } else { "assistant" }, "content": h.text }))
+        .collect();
+    let chat_len = msgs.len();
     let mut slots: Vec<(usize, Option<Value>)> = Vec::new();
     let mut shots = 0;
     // The web tools this turn: searches and pages read together, deep searches, pages,
@@ -254,7 +261,14 @@ async fn converse(
         // stays listed even if a screenshot leaves nothing it may open: the history has its
         // calls in it.
         kit.fetch = kit.fetch || (kit.exa && seen_any(chat, looked || shots > 0));
-        let round = match send_fitting(t, system, &mut msgs, history.len(), kit, last, &mut out).await {
+        let mut sent = send(t, system, &msgs, kit, last, &mut out).await;
+        // Too much for the model with what its tools gave it: less of that. The chat itself
+        // being too long is up to `start`.
+        while sent.as_ref().is_err_and(too_long) && halve_results(&mut msgs[chat_len..]) {
+            out.unsay();
+            sent = send(t, system, &msgs, kit, last, &mut out).await;
+        }
+        let round = match sent {
             // Turned down with the search on: that goes first, the screenshot tool after.
             Err(f)
                 if search
@@ -523,6 +537,8 @@ pub fn start(
                 let mut memo = !memory.trim().is_empty() && !knows(&NO_TOOLS, &model);
                 // The settings tool, with a model that does tools.
                 let mut setting = !knows(&NO_TOOLS, &model);
+                let mut history = history;
+                let mut shortened = 0;
                 loop {
                     let memory = if memo { format!("{memory}\n{}", part(&ai.prompts, "memo")) } else { memory.clone() };
                     let tool_eye = if let Sight::Tool = sight { eye.as_ref() } else { None };
@@ -559,7 +575,24 @@ pub fn start(
                                 web = Web::NoTools;
                             }
                         }
-                        r => break r.map_err(|f| explain(f, &t)),
+                        // Too long for the model: from the start of the turn with less of it.
+                        Err(f) if too_long(&f) && shortened < MAX_SHORTENED => {
+                            shortened += 1;
+                            emit(&app, id, "unsay", "");
+                            emit(&app, id, "shorten", "");
+                            match shorten(&t, &history).await {
+                                Ok(Some(short)) => history = short,
+                                Ok(None) => break Err(explain(f, &t)),
+                                Err(f) => break Err(explain(f, &t)),
+                            }
+                        }
+                        r => {
+                            // Only now does it take the place of what was said.
+                            if r.is_ok() && shortened > 0 {
+                                emit(&app, id, "short", &history);
+                            }
+                            break r.map_err(|f| explain(f, &t));
+                        }
                     }
                 }
             }
@@ -747,58 +780,95 @@ mod tests {
         assert_eq!(resp.status().as_u16(), 307);
     }
 
-    const KIT: Kit = Kit { shot: false, exa: false, deep: false, fetch: false, search: false, links: false, memo: false, setting: true };
-
-    /// Sends a chat of these messages to a model that takes `room` bytes and puts whatever
-    /// it is given shorter as "要点". Gives back what it said and the messages as they are then.
-    fn chat_with(room: usize, refusal: fn() -> String, texts: &[&str]) -> (Result<String, String>, Vec<String>) {
-        let (port, _rx) = answer(move |got| match got {
+    /// A model that takes `room` bytes, and puts whatever it is given shorter as "要点".
+    fn small_model(room: usize, refusal: fn() -> String) -> AiConfig {
+        let (port, _) = answer(move |got| match got {
             _ if got.len() > room => refusal(),
             _ if got.contains("压缩成简短的版本") => says("要点"),
             _ => says("好的"),
         });
-        let t = target(&at(port, ""), "test-local", true).unwrap();
-        let mut msgs: Vec<Value> = texts.iter().map(|s| json!({ "role": "user", "content": s })).collect();
-        let mut out = Speaker::default();
-        let sent = tauri::async_runtime::block_on(send_fitting(&t, "s", &mut msgs, texts.len(), KIT, false, &mut out));
-        let msgs = msgs.iter().map(|m| m["content"].as_str().unwrap().to_owned()).collect();
-        (sent.map(|_| out.said).map_err(describe), msgs)
+        at(port, "")
+    }
+
+    fn too_much() -> String {
+        http(
+            "400 Bad Request",
+            r#"{"error":{"message":"This model's maximum context length is 9 tokens (8 in the messages, 1 in the functions)."}}"#,
+        )
+    }
+
+    fn turns(texts: &[&str]) -> Vec<Turn> {
+        let role = |i| if i % 2 == 0 { "user" } else { "assistant" };
+        texts.iter().enumerate().map(|(i, s)| Turn { role: role(i).into(), text: s.to_string(), short: false }).collect()
     }
 
     #[test]
-    fn a_chat_too_long_for_the_model_is_put_shorter() {
-        let refusal = || {
-            http(
-                "400 Bad Request",
-                r#"{"error":{"message":"This model's maximum context length is 9 tokens (8 in the messages, 1 in the functions)."}}"#,
-            )
-        };
+    fn a_long_chat_is_put_shorter() {
+        let t = target(&small_model(100_000, too_much), "test-local", true).unwrap();
+        let shorten = |texts: &[&str]| tauri::async_runtime::block_on(shorten(&t, &turns(texts)));
+        let texts = |chat: &[Turn]| chat.iter().map(|h| h.text.clone()).collect::<Vec<_>>();
+        // One message is most of it: in parts, as the whole doesn't fit either, and with what
+        // was asked still there.
         let long = format!("帮我总结：{}就这些，谢谢", "很长的文章。".repeat(20_000));
-        let (said, msgs) = chat_with(100_000, refusal, &["你好", &long, "第二段讲了什么？"]);
-        assert_eq!(said.unwrap(), "好的");
-        assert_eq!((msgs[0].as_str(), msgs[2].as_str()), ("你好", "第二段讲了什么？"));
-        // In parts, as the whole didn't fit either; what was asked is still there.
-        assert!(msgs[1].starts_with("帮我总结：") && msgs[1].ends_with("就这些，谢谢") && msgs[1].matches("要点").count() > 2);
-        assert!(msgs[1].chars().count() < 2000);
-        // Nothing long to blame.
-        let (said, msgs) = chat_with(10, refusal, &["你好"]);
-        assert!(said.unwrap_err().contains("maximum context length"));
-        assert_eq!(msgs, ["你好"]);
+        let short = texts(&shorten(&[&long, "讲了螃蟹。", "第二段讲了什么？"]).ok().flatten().unwrap());
+        assert_eq!(short[1..], ["讲了螃蟹。", "第二段讲了什么？"]);
+        assert!(short[0].starts_with("帮我总结：") && short[0].ends_with("就这些，谢谢"));
+        assert!(short[0].matches("要点").count() > 2 && short[0].chars().count() < 2000);
+        // Many of them: what came before the question.
+        let some = "平常的一句话。".repeat(100);
+        let short = shorten(&[&some, &some, &some, &some, "你说呢？"]).ok().flatten().unwrap();
+        assert_eq!(texts(&short)[1..], ["要点", "你说呢？"]);
+        // Nothing to put shorter.
+        assert!(shorten(&["你好", "在呢", "你说呢？"]).ok().flatten().is_none());
+        // Far too much for it: that shows before it has been asked a hundred times.
+        let t = target(&small_model(8000, too_much), "test-local", true).unwrap();
+        assert!(tauri::async_runtime::block_on(super::shorten(&t, &turns(&[&long]))).is_err());
     }
 
+    /// A turn from start to end, with an app that has no window. Gives back the events.
+    #[cfg(windows)]
+    fn turn(app: &AppHandle, ai: AiConfig, id: u64, texts: &[&str]) -> Vec<Value> {
+        use tauri::Listener;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let heard = app.listen_any("ai", move |e| tx.send(serde_json::from_str::<Value>(e.payload()).unwrap()).unwrap());
+        let none = String::new;
+        start(app.clone(), ai, none(), none(), none(), id, id, turns(texts), None, false, none(), none());
+        let mut events: Vec<Value> = Vec::new();
+        while !events.last().is_some_and(|e| e["kind"] == "done" || e["kind"] == "error") {
+            events.push(rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap());
+        }
+        app.unlisten(heard);
+        events
+    }
+
+    #[cfg(windows)]
     #[test]
-    fn a_reply_with_no_room_left_counts_as_too_long() {
-        let cut = || {
-            let delta = json!({ "choices": [{ "delta": { "content": "我觉" }, "finish_reason": "length" }] });
-            http("200 OK", &format!("data: {delta}\n\ndata: [DONE]\n\n"))
-        };
+    fn a_turn_too_long_for_the_model_gets_its_answer() {
+        let mut context = crate::context();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = app.handle();
+        let kinds = |events: &[Value]| events.iter().map(|e| e["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         let long = "很长的文章。".repeat(20_000);
-        let (said, msgs) = chat_with(100_000, cut, &[&long, "讲了什么？"]);
-        // What it had said before it was cut off is gone.
-        assert_eq!(said.unwrap(), "好的");
-        assert!(msgs[0].contains("要点"));
-        // In a short chat the model wrote all it may.
-        let (said, _) = chat_with(10, cut, &[&long[..15_000]]);
-        assert_eq!(said.unwrap_err(), describe(Fail::Cut));
+
+        let events = turn(app, small_model(100_000, too_much), 1, &[&long, "讲了螃蟹。", "第二段讲了什么？"]);
+        assert_eq!(kinds(&events), ["unsay", "shorten", "text", "short", "done"]);
+        assert!(events[3]["text"][0]["text"].as_str().unwrap().contains("要点"));
+        assert_eq!(events[3]["text"][2]["text"], "第二段讲了什么？");
+
+        // Too long and not to be helped: what was said stays.
+        let events = turn(app, small_model(100, too_much), 2, &["你好"]);
+        assert_eq!(kinds(&events), ["unsay", "shorten", "error"]);
+        assert!(events[2]["text"].as_str().unwrap().contains("maximum context length"));
+
+        // Cut off after a word, with a long chat: no room. After a long reply: its limit.
+        fn cut(text: String) -> String {
+            let delta = json!({ "choices": [{ "delta": { "content": text }, "finish_reason": "length" }] });
+            http("200 OK", &format!("data: {delta}\n\ndata: [DONE]\n\n"))
+        }
+        let events = turn(app, small_model(100_000, || cut("我觉".into())), 3, &[&long, "讲了螃蟹。", "第二段讲了什么？"]);
+        assert_eq!(kinds(&events), ["text", "unsay", "shorten", "text", "short", "done"]);
+        let events = turn(app, small_model(100_000, || cut("译文。".repeat(2000))), 4, &[&long]);
+        assert_eq!(kinds(&events), ["text", "error"]);
     }
 }

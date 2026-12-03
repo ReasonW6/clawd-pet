@@ -10,8 +10,9 @@ pub enum Fail {
     NoTools,
     /// The model doesn't do the provider's web search, so that has to go.
     NoSearch,
-    /// The reply was cut off: the model wrote all it may, or the chat left no more room.
-    Cut,
+    /// The reply was cut off: by the limit on what the model writes or (true) as the chat
+    /// left no room for it.
+    Cut(bool),
     Status(u16, String),
     Other(String),
 }
@@ -31,7 +32,8 @@ pub fn describe(f: Fail) -> String {
         Fail::Stopped => String::new(),
         Fail::NoTools => "这个模型用不了工具".into(),
         Fail::NoSearch => "这个模型用不了联网搜索".into(),
-        Fail::Cut => TRUNCATED.into(),
+        Fail::Cut(false) => TRUNCATED.into(),
+        Fail::Cut(true) => "聊天太长，没给回复留下地方".into(),
         Fail::Other(m) => m,
         Fail::Status(code, msg) => {
             let hint = match code {
@@ -57,8 +59,11 @@ pub fn describe(f: Fail) -> String {
 pub fn explain(f: Fail, t: &Target) -> String {
     let pair = matches!(&f, Fail::Status(_, m) if m.contains("client tools") && m.contains("thinking mode"));
     let reasoning = !t.level.is_empty() && about_reasoning(&f, &t.model);
+    let long = too_long(&f);
     let mut s = describe(f);
-    if pair {
+    if long {
+        s += "。内容超过了这个模型的上下文：少发一点，或者换个上下文更长的模型";
+    } else if pair {
         s += "。DeepSeek 关掉思考时不让看屏幕和它自带的搜索同时用：在设置的「AI 聊天 › 服务商与模型」里给推理换一档，或者在「AI 聊天」里改用 Exa 搜索";
     } else if reasoning {
         s += "。可能是这个模型不支持这档推理：在设置的「AI 聊天 › 服务商与模型」里换一档，或者选「默认」";
@@ -93,33 +98,40 @@ fn turned_down(code: u16) -> bool {
     (400..500).contains(&code) && !matches!(code, 401 | 402 | 403 | 429)
 }
 
-/// A request turned down as it is more than the model takes, the way the providers put it.
+/// A request that is more than the model takes, turned down in the words of the providers
+/// (any of which may also come as an error in the stream) or leaving no room for the reply.
 pub fn too_long(f: &Fail) -> bool {
     const SIGNS: &[&str] = &[
-        "too long",              // Anthropic, Qianfan, Ollama
-        "context length",        // OpenAI, DeepSeek, Mistral, OpenRouter, LM Studio
-        "context window",        // OpenAI, MiniMax
-        "context size",          // llama.cpp
-        "context_length",        // codes given as the message
-        "tokens exceed",         // OpenAI
-        "input token count",     // Gemini
-        "maximum prompt length", // xAI
-        "reduce the length",     // Groq
-        "model token limit",     // Kimi
-        "input length",          // Qwen, Doubao
-        "token length exceed",   // Qwen
-        "seq_len",               // Qwen, SiliconFlow
-        "max message tokens",    // Doubao
-        "max input characters",  // Qianfan
-        "超长",                  // Zhipu
+        "prompt is too long",     // Anthropic
+        "input is too long",      // Bedrock
+        "prompt tokens too long", // Qianfan
+        "prompt too long",        // Ollama
+        "context length",         // OpenAI, DeepSeek, Mistral, OpenRouter, LM Studio
+        "context window",         // OpenAI, MiniMax
+        "context size",           // llama.cpp
+        "context_length",         // codes given as the message
+        "tokens exceed",          // OpenAI
+        "input token count",      // Gemini
+        "maximum prompt length",  // xAI
+        "maximum model length",   // vLLM
+        "`inputs` tokens",        // TGI
+        "reduce the length",      // Groq
+        "model token limit",      // Kimi
+        "input length",           // Qwen, Doubao
+        "token length exceed",    // Qwen
+        "seq_len",                // Qwen, SiliconFlow
+        "max message tokens",     // Doubao
+        "max input characters",   // Qianfan
+        "超长",                   // Zhipu
     ];
     let says = |msg: &str| {
         let m = msg.to_lowercase();
         SIGNS.iter().any(|w| m.contains(w))
     };
     match f {
+        Fail::Cut(full) => *full,
         Fail::Status(413, _) => true,
-        Fail::Status(code, msg) => !matches!(code, 401 | 402 | 403 | 429) && says(msg),
+        Fail::Status(code, msg) => turned_down(*code) && says(msg),
         Fail::Other(msg) => says(msg),
         _ => false,
     }
@@ -183,10 +195,11 @@ pub fn rejects_search(f: &Fail, model: &str) -> bool {
     }
 }
 
-/// A model that doesn't take images turns down a request carrying one, and says so.
+/// A model that doesn't take images turns down a request carrying one, and says so. One
+/// too long for the model may count the images in.
 pub fn rejects_images(f: &Fail) -> bool {
     match f {
-        Fail::Status(code, msg) if turned_down(*code) => {
+        Fail::Status(code, msg) if turned_down(*code) && !too_long(f) => {
             let m = msg.to_lowercase();
             ["image", "vision", "multimodal", "multi-modal", "图片", "图像"].iter().any(|w| m.contains(w))
         }
@@ -225,18 +238,24 @@ mod tests {
             "This model's maximum context length is 128000 tokens. However, your messages resulted in 150032 tokens (149500 in the messages, 532 in the functions).",
             "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
             "Range of input length should be [1, 129024]",
+            "The decoder prompt (length 17772) is longer than the maximum model length of 16384.",
             "Total tokens of image and text exceed max message tokens.",
             "Prompt 超长",
         ] {
             assert!(too_long(&status(msg)), "{msg}");
-            assert!(!refuses_tools(&status(msg), "m"), "{msg}");
+            assert!(!refuses_tools(&status(msg), "m") && !rejects_images(&status(msg)), "{msg}");
         }
         assert!(too_long(&Fail::Status(413, String::new())));
         for msg in ["max_tokens must be at most 8192", "this model does not support tools", "Invalid effort level"] {
             assert!(!too_long(&status(msg)), "{msg}");
         }
-        // The rate: waiting helps, not a shorter chat.
-        assert!(!too_long(&Fail::Status(429, "too long a queue".into())));
+        // A tool's description, which the user may have written.
+        let f = status("Invalid 'tools[0].function.description': string too long. Expected a string with maximum length 1024");
+        assert!(!too_long(&f) && refuses_tools(&f, "m"));
+        // Waiting helps, not a shorter chat.
+        for (code, msg) in [(429, "context length"), (503, "the queue is too long"), (504, "the request took too long")] {
+            assert!(!too_long(&Fail::Status(code, msg.into())), "{msg}");
+        }
     }
 
     #[test]

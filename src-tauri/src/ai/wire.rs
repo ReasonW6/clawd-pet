@@ -1,6 +1,6 @@
 //! The two wire formats: OpenAI's chat completions and Anthropic's messages, streamed.
 
-use super::fail::{clip, error_message, net, Fail, TRUNCATED};
+use super::fail::{clip, error_message, net, Fail};
 use super::prompts::tool_part;
 use super::providers::Reasoning::{Anthropic as Claude, Budget, Effort, OpenRouter as Router, Thinking};
 use super::providers::{Search, Wire};
@@ -10,6 +10,11 @@ use super::tools::{exa_tools, memo_input, reads_links, setting_input, Kit, MEMO_
 use serde_json::{json, Value};
 
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+
+/// OpenAI's format doesn't tell why a reply was cut off. After this little of it, in a chat
+/// this long (both in characters), the chat left no room; otherwise the model wrote all it may.
+const BRIEF: usize = 1000;
+const FULL: usize = 30_000;
 
 /// Searches a model may make in one request, where the provider takes a limit.
 const MAX_SEARCHES: u32 = 3;
@@ -154,15 +159,18 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
     let mut calls: Vec<Value> = Vec::new();
     // DeepSeek's searches, sent once at the end: they go back with a tool call.
     let mut server_calls = Value::Null;
-    let mut truncated = false;
+    // Whether the reply was cut off, and (true) it is known that the chat left no room.
+    let mut cut = None;
     each_event(out.live(), resp, |data| {
         if data == "[DONE]" {
             return Ok(true);
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
-        // Zhipu has a reason of its own for a chat that leaves no room.
-        if ["length", "model_context_window_exceeded"].iter().any(|r| v["choices"][0]["finish_reason"] == *r) {
-            truncated = true;
+        match v["choices"][0]["finish_reason"].as_str() {
+            Some("length") => cut = Some(false),
+            // Zhipu's.
+            Some("model_context_window_exceeded") => cut = Some(true),
+            _ => {}
         }
         if let Some(e) = v.get("error") {
             return Err(Fail::Other(clip(e["message"].as_str().unwrap_or(&e.to_string()), 160)));
@@ -198,8 +206,10 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
         Ok(false)
     })
     .await?;
-    if truncated {
-        return Err(Fail::Cut);
+    if let Some(full) = cut {
+        let wrote = text.chars().count() + reasoning.chars().count();
+        let chat: usize = msgs.iter().filter_map(|m| m["content"].as_str()).map(|s| s.chars().count()).sum();
+        return Err(Fail::Cut(full || (wrote < BRIEF && chat > FULL)));
     }
 
     for (i, c) in calls.iter_mut().enumerate() {
@@ -393,11 +403,8 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
     })
     .await?;
 
-    if stop == "max_tokens" {
-        return Err(Fail::Other(TRUNCATED.into()));
-    }
-    if stop == "model_context_window_exceeded" {
-        return Err(Fail::Cut);
+    if stop == "max_tokens" || stop == "model_context_window_exceeded" {
+        return Err(Fail::Cut(stop != "max_tokens"));
     }
     blocks.retain(|b| !b.is_null());
     let refused = stop == "refusal";

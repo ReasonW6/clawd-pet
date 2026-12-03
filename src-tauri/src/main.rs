@@ -385,12 +385,12 @@ fn show_menu(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     window.popup_menu(&menu).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn hooks_installed() -> bool {
     hooks::is_installed()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn hooks_set(install: bool) -> Result<bool, String> {
     if install { hooks::install() } else { hooks::uninstall() }.inspect_err(|e| log::error(format_args!("change the hooks: {e}")))?;
     Ok(hooks::is_installed())
@@ -1103,6 +1103,11 @@ fn clean_up() {
     }
 }
 
+/// Has the pages in it, so there is one of it only.
+fn context() -> tauri::Context {
+    tauri::generate_context!()
+}
+
 fn main() {
     if std::env::args().any(|a| a == "--uninstall") {
         return clean_up();
@@ -1312,6 +1317,6 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
+        .run(context())
         .expect("error while running clawd-pet");
 }

@@ -136,6 +136,9 @@ fn trim_link(mut link: &str) -> &str {
     link
 }
 
+/// As far (in bytes) as a link is read on into text that isn't ASCII.
+const MAX_LINK: usize = 1000;
+
 /// The links written out in `s`. Where one runs on into text that isn't ASCII, that may
 /// be part of the link (a Chinese page name) or not (Chinese right after it); and what
 /// it ends in may be punctuation after it or part of it (`.../Yahoo!`). So every way of
@@ -158,7 +161,9 @@ pub fn links_in(s: &str) -> Vec<String> {
             continue;
         }
         let ascii = s[at..].find(|c: char| stop(c) || !c.is_ascii()).map_or(s.len(), |e| at + e);
-        let full = s[at..].find(|c: char| stop(c) || cjk_punct(c)).map_or(s.len(), |e| at + e);
+        // Not all through a long text that has none of these.
+        let end = s.floor_char_boundary(at + MAX_LINK).max(ascii);
+        let full = s[at..end].find(|c: char| stop(c) || cjk_punct(c)).map_or(end, |e| at + e);
         for run in [&s[at..full], &s[at..ascii]] {
             for link in [trim_link(run), run] {
                 if let Some(link) = norm(link).filter(|l| had.insert(l.clone())) {
@@ -522,6 +527,9 @@ mod tests {
         assert!(links_in("今天大阪天气怎么样").is_empty());
         let many: String = (0..20_000).map(|n| format!("第 {n} 个 https://a.com/{n} 。")).collect();
         assert_eq!(links_in(&many).len(), 20_000);
+        // With nothing between them but Chinese, each also reads on into what follows.
+        let many: String = (0..20_000).map(|n| format!("第{n}个https://a.com/{n}")).collect();
+        assert!(links_in(&many).len() >= 20_000);
         assert_eq!(norm("HTTPS://A.COM/Path?Q=X").as_deref(), Some("https://a.com/Path?Q=X"));
         assert_eq!(norm("ftp://a.com"), None);
         assert_eq!(norm("https:///a"), None);
