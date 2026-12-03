@@ -908,7 +908,12 @@ mod tests {
     /// A turn from start to end, with an app that has no window. Gives back the events.
     #[cfg(windows)]
     fn turn(app: &AppHandle, ai: AiConfig, id: u64, texts: &[&str]) -> Vec<Value> {
+        use crate::lock::Locked;
         use tauri::Listener;
+        // One chat answers at a time (`CURRENT`): a turn started by another test would
+        // stop this one.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _alone = ONE_AT_A_TIME.locked();
         let (tx, rx) = std::sync::mpsc::channel();
         let heard = app.listen_any("ai", move |e| tx.send(serde_json::from_str::<Value>(e.payload()).unwrap()).unwrap());
         let none = String::new;
