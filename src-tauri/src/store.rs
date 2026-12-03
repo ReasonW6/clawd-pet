@@ -1,70 +1,88 @@
 //! The pet's files on disk: read without ever losing what is there, and written whole or
 //! not at all.
 //!
-//! A file that can't be used starts the pet afresh, and the next save would then put the
-//! defaults over it. So one that doesn't parse is set aside first (`config.json.bad`), and
-//! one that can't be read (held by a virus scan or a sync) isn't written until the next
-//! start.
+//! A file that can't be used would start the pet afresh, and the next save would then put
+//! the defaults over it. So one that doesn't parse is set aside first (`config.json.bad`),
+//! and while one can't be read (held by a virus scan or a sync), the pet doesn't start
+//! (`held`).
 
-use crate::lock::Locked;
 use serde::de::DeserializeOwned;
-use std::collections::HashSet;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
-
-/// Files that couldn't be read, left as they are till the next start.
-static HANDS_OFF: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
 /// Whatever holds a file is usually done with it in a moment: tried again this often, this
 /// far apart.
-const TRIES: u32 = 5;
+const TRIES: u32 = 20;
 const TRY_EVERY: Duration = Duration::from_millis(100);
 
-/// The JSON in `path`; the default when there is no such file, or none that can be used.
+/// A file in the pet's folder that is there but can't be read, even after a moment.
+pub fn held(dir: &Path) -> Option<PathBuf> {
+    let folders = [dir.to_owned(), dir.join("memory")];
+    let mut files = folders.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).filter(|p| !p.is_dir());
+    files.find(|path| {
+        (0..TRIES).all(|tried| {
+            if tried > 0 {
+                std::thread::sleep(TRY_EVERY);
+            }
+            std::fs::read(path).is_err_and(|e| e.kind() != ErrorKind::NotFound)
+        })
+    })
+}
+
+/// The JSON in `path`, if there is such a file.
+pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// At start: the JSON in `path`; the default when there is no such file, or it doesn't
+/// parse.
 pub fn load<T: Default + DeserializeOwned>(path: &Path) -> T {
-    read(path, |bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+    load_as(path, |bytes| serde_json::from_slice(bytes).map_err(|e| e.to_string()))
 }
 
 /// The text in `path`, as `load`.
 pub fn load_text(path: &Path) -> String {
-    read(path, |bytes| String::from_utf8(bytes).map_err(|e| e.utf8_error().to_string()))
+    load_as(path, |bytes| std::str::from_utf8(bytes).map(str::to_owned).map_err(|e| e.to_string()))
 }
 
-fn read<T: Default>(path: &Path, parse: impl Fn(Vec<u8>) -> Result<T, String>) -> T {
-    let mut tried = 1;
-    let bytes = loop {
-        match std::fs::read(path) {
-            Ok(bytes) => break bytes,
-            Err(e) if e.kind() == ErrorKind::NotFound => return T::default(),
-            Err(_) if tried < TRIES => {
-                tried += 1;
-                std::thread::sleep(TRY_EVERY);
-            }
-            Err(e) => {
-                crate::log::error(format_args!("{} can't be read, left alone until the next start: {e}", path.display()));
-                HANDS_OFF.locked().insert(path.to_owned());
-                return T::default();
-            }
-        }
+fn load_as<T: Default>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, String>) -> T {
+    let loaded = match std::fs::read(path) {
+        Ok(bytes) => parse(&bytes).or_else(|e| {
+            crate::log::error(format_args!("{} doesn't parse, set aside as .bad: {e}", path.display()));
+            let aside = (1..).map(|n| aside(path, n)).find(|p| !p.exists()).unwrap_or_else(|| aside(path, 1));
+            std::fs::rename(path, aside).map(|()| T::default())
+        }),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e),
     };
-    parse(bytes).unwrap_or_else(|e| {
-        crate::log::error(format_args!("{} doesn't parse, set aside as .bad: {e}", path.display()));
-        if std::fs::rename(path, path.with_added_extension("bad")).is_err() {
-            HANDS_OFF.locked().insert(path.to_owned());
-        }
-        T::default()
+    loaded.unwrap_or_else(|e| {
+        // `held` found it readable just now. Better no pet than one that writes over it.
+        crate::log::error(format_args!("{} can't be read, the pet quits: {e}", path.display()));
+        std::process::exit(1)
     })
+}
+
+/// Where the `n`th file at `path` that didn't parse goes: `config.json.bad`, `.bad2`, ...
+fn aside(path: &Path, n: u32) -> PathBuf {
+    path.with_added_extension(if n == 1 { "bad".to_owned() } else { format!("bad{n}") })
+}
+
+/// The files once at `path` that were set aside and are still there.
+pub fn set_aside(path: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return Vec::new() };
+    let bad = format!("{name}.bad");
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.filter(|e| e.file_name().to_string_lossy().starts_with(&bad)).map(|e| e.path()).collect()
 }
 
 /// Writes `text` to `path` whole or not at all. A failure is logged here, so callers only
 /// decide whether to try again.
 pub fn write(path: &Path, text: &str) -> std::io::Result<()> {
-    if HANDS_OFF.locked().contains(path) {
-        // Said once, as it was read.
-        return Err(std::io::Error::other("it couldn't be read, so it isn't written over"));
-    }
     let result = (|| {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -82,6 +100,15 @@ pub fn write(path: &Path, text: &str) -> std::io::Result<()> {
         crate::log::error(format_args!("write {}: {e}", path.display()));
     }
     result
+}
+
+/// Deletes `path`, if it is there. A failure is logged here.
+pub fn remove(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path) {
+        if e.kind() != ErrorKind::NotFound {
+            crate::log::error(format_args!("delete {}: {e}", path.display()));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -109,31 +136,38 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_does_not_parse_is_kept() {
+    fn files_that_do_not_parse_are_all_kept() {
         let dir = dir("bad");
         let path = dir.join("config.json");
-        let text = r#"{ "nickname": "小王", "size": 200.5 }"#;
-        std::fs::write(&path, text).unwrap();
-        let cfg = load::<Config>(&path);
-        assert_eq!(cfg.nickname, "");
-        // The defaults are saved; what the user had is beside them.
-        cfg.save(&path);
-        assert!(path.exists());
-        assert_eq!(std::fs::read_to_string(dir.join("config.json.bad")).unwrap(), text);
+        assert!(set_aside(&path).is_empty());
+        let texts = [r#"{ "nickname": "小王", "size": 200.5 }"#, "\0\0\0\0"];
+        for text in texts {
+            std::fs::write(&path, text).unwrap();
+            let cfg = load::<Config>(&path);
+            assert_eq!(cfg.nickname, "");
+            // The defaults are saved; what the user had is beside them.
+            cfg.save(&path);
+            assert!(path.exists());
+        }
+        assert_eq!(["config.json.bad", "config.json.bad2"].map(|n| std::fs::read_to_string(dir.join(n)).unwrap()), texts);
+        assert_eq!(set_aside(&path).len(), 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
-    fn a_file_that_cannot_be_read_is_not_written_over() {
+    fn a_file_another_program_holds_is_found() {
+        use std::os::windows::fs::OpenOptionsExt;
         let dir = dir("held");
-        // A folder of that name can't be read as a file, whoever runs the test.
-        let path = dir.join("note.md");
-        std::fs::create_dir(&path).unwrap();
-        assert_eq!(load_text(&path), "");
-        std::fs::remove_dir(&path).unwrap();
+        std::fs::create_dir(dir.join("memory")).unwrap();
+        let path = dir.join("memory").join("note.md");
         std::fs::write(&path, "笔记").unwrap();
-        assert!(write(&path, "").is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "笔记");
+        assert_eq!(held(&dir), None);
+        let alone = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        assert_eq!(held(&dir), Some(path.clone()));
+        assert!(read::<String>(&path).is_err());
+        drop(alone);
+        assert_eq!(held(&dir), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -236,8 +236,12 @@ fn change_bindings(f: impl FnOnce(&mut Map<String, Value>)) {
 /// At start: keys saved before keys had an address get the one their provider has
 /// now (`ai::key_address`), before anything can change it. A key whose provider has no
 /// address, or isn't in the config at all, stays unbound and isn't sent until it's typed
-/// in again.
+/// in again. Nor do keys whose address was lost with a file that didn't parse: their
+/// provider's may have changed since.
 pub fn bind_unbound(ai: &AiConfig, address_of: impl Fn(&str) -> Option<String>) {
+    if BOUND.locked().as_ref().is_some_and(|(path, _)| !crate::store::set_aside(path).is_empty()) {
+        return;
+    }
     let vault = cred::list(PREFIX).unwrap_or_default().into_iter().map(|(which, _)| which);
     let plain = ai.profiles.iter().filter(|(_, p)| !p.api_key.trim().is_empty()).map(|(id, _)| id.clone());
     for which in vault.chain(plain) {

@@ -72,8 +72,13 @@ struct AppState {
 }
 
 impl AppState {
+    /// Not under the config's lock: the window's moves wait for that one, and a write
+    /// waits for the disk. One at a time, so that the newest comes last.
     fn save(&self) {
-        self.config.locked().save(&self.config_path);
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _saving = SAVING.locked();
+        let config = self.config.locked().clone();
+        config.save(&self.config_path);
     }
 
     fn rewatch(&self) {
@@ -649,24 +654,26 @@ fn ai_key_set(which: String, key: String, state: State<AppState>) -> Result<serd
         return Err("先填上 API 地址，再存密钥吧～".into());
     }
     let (changed, done) = secrets::set(&mut cfg.ai, &which, &key);
-    if changed {
-        cfg.save(&state.config_path);
-    }
     if done.is_ok() {
         match address.flatten() {
             Some(address) if !key.trim().is_empty() => secrets::bind(&which, &address),
             _ => secrets::unbind(&which),
         }
     }
-    done.map(|()| secrets::status(&cfg.ai))
+    let keys = done.map(|()| secrets::status(&cfg.ai));
+    drop(cfg);
+    if changed {
+        state.save();
+    }
+    keys
 }
 
 /// Moves the API key of provider `from` to provider `to` (`secrets::rename`).
 #[tauri::command]
 fn ai_key_move(from: String, to: String, state: State<AppState>) -> Result<(), String> {
-    let mut cfg = state.config.locked();
-    if secrets::rename(&mut cfg.ai, &from, &to)? {
-        cfg.save(&state.config_path);
+    let changed = secrets::rename(&mut state.config.locked().ai, &from, &to)?;
+    if changed {
+        state.save();
     }
     Ok(())
 }
@@ -1087,6 +1094,10 @@ fn clean_up() {
         hooks::uninstall().or_log("take out the hooks");
     }
     git::uninstall(&dir.join("git-trace")).or_log("take out the git settings");
+    // Where early versions had it.
+    if let Some(data) = std::env::var_os("APPDATA") {
+        git::uninstall(&std::path::Path::new(&data).join("dev.clawd.pet").join("git-trace")).or_log("take out the old git settings");
+    }
 }
 
 fn main() {
@@ -1157,17 +1168,32 @@ fn main() {
             collection::collection_visit
         ])
         .setup(|app| {
+            // Our files live under the user profile, not AppData: Claude Desktop runs Claude
+            // Code in an MSIX container that redirects AppData writes, so a pet started from
+            // there (`npm run dev`) would get a config of its own, and git run from there
+            // would report to a folder the pet never sees. The user profile itself is shared.
+            let data_dir = app.path().home_dir()?.join(".clawd-pet");
+            // Before the port is taken: Claude Code's hooks would wait on one nobody answers.
+            while let Some(file) = store::held(&data_dir) {
+                let text = format!(
+                    "读不到 {}，可能正被杀毒或同步软件占着。\n为了不丢里面的东西，桌宠先不启动。\n\n点「确定」再试一次。",
+                    file.display()
+                );
+                let again = rfd::MessageDialog::new()
+                    .set_title("Clawd Pet")
+                    .set_description(text)
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show();
+                if again != rfd::MessageDialogResult::Ok {
+                    std::process::exit(1);
+                }
+            }
             // The port doubles as a single-instance lock.
             let Ok(listener) = server::bind() else {
                 eprintln!("clawd-pet: port {} busy, another instance is probably running", server::PORT);
                 std::process::exit(0);
             };
             let handle = app.handle().clone();
-            // Our files live under the user profile, not AppData: Claude Desktop runs Claude
-            // Code in an MSIX container that redirects AppData writes, so a pet started from
-            // there (`npm run dev`) would get a config of its own, and git run from there
-            // would report to a folder the pet never sees. The user profile itself is shared.
-            let data_dir = app.path().home_dir()?.join(".clawd-pet");
             let old_dir = app.path().app_config_dir()?;
             std::fs::create_dir_all(&data_dir).or_log("create the data folder");
             log::init(&data_dir);
@@ -1182,10 +1208,11 @@ fn main() {
             if secrets::migrate(&mut cfg.ai) {
                 cfg.save(&config_path);
             }
-            // The old location's copy would keep them in plain text: once the vault has
-            // them all, they go from there too.
+            // The old location's copy, and one that didn't parse, would keep them in plain
+            // text: once the vault has them all, they go from there too.
             if !secrets::any_plain(&cfg.ai) {
                 secrets::strip_file(&old_dir.join("config.json"));
+                store::set_aside(&config_path).iter().for_each(|p| secrets::strip_file(p));
             }
             secrets::bind_unbound(&cfg.ai, |which| ai::key_address(&cfg.ai, which));
             if cfg.sys.folders.is_none() {

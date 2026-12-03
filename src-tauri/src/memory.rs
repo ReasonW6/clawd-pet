@@ -160,8 +160,9 @@ struct Store {
     dir: PathBuf,
     state: State,
     note: String,
-    /// `state` changed since it was last written.
+    /// Something changed since it was last written; with `note_dirty`, the note too.
     dirty: bool,
+    note_dirty: bool,
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
@@ -232,24 +233,33 @@ pub fn load(dir: PathBuf, config: Arc<Mutex<Config>>) {
     for (day, d) in std::mem::take(&mut state.dreaming) {
         state.pending.entry(day).or_default().absorb(d);
     }
-    *STORE.locked() = Some(Store { dir, state, note, dirty });
+    *STORE.locked() = Some(Store { dir, state, note, dirty, note_dirty: false });
 }
 
 impl Store {
-    fn save_state(&mut self) {
+    /// Kept dirty if it doesn't go through (a virus scanner holding the file): the next
+    /// flush tries again.
+    fn save(&mut self) {
         let Ok(text) = serde_json::to_string_pretty(&self.state) else { return };
-        // Kept dirty if it doesn't go through (a virus scanner holding the file): the
-        // next flush tries again.
-        self.dirty = store::write(&self.dir.join("state.json"), &text).is_err();
+        // The note first: the state no longer has the memos and days that went into it.
+        self.note_dirty = self.note_dirty && store::write(&self.dir.join("note.md"), &self.note).is_err();
+        self.dirty = self.note_dirty || store::write(&self.dir.join("state.json"), &text).is_err();
     }
 
     fn save_note(&mut self, note: String) {
         self.note = note;
+        self.note_dirty = true;
         self.state.version += 1;
-        // Logged in `store::write`; the note in memory is still the new one, and the next
-        // rewrite writes it again.
-        let _ = store::write(&self.dir.join("note.md"), &self.note);
-        self.save_state();
+        self.save();
+    }
+
+    /// The version carries on, so that a rewrite under way doesn't bring the old note back.
+    fn forget(&mut self) {
+        self.state = State { version: self.state.version, ..State::default() };
+        self.save_note(String::new());
+        for name in ["note.md", "state.json"] {
+            store::set_aside(&self.dir.join(name)).iter().for_each(|p| store::remove(p));
+        }
     }
 }
 
@@ -257,7 +267,7 @@ impl Store {
 pub fn flush() {
     with(|s| {
         if s.dirty {
-            s.save_state();
+            s.save();
         }
     });
 }
@@ -514,7 +524,7 @@ pub fn memo(app: &AppHandle, action: &str, text: &str) -> Result<String, String>
         s.state.memos.push(Memo { action: action.to_owned(), text });
         // Something new to merge: the memos get their tries afresh.
         s.state.unmerged = 0;
-        s.save_state();
+        s.save();
     });
     changed(app);
     Ok("记下了".into())
@@ -816,7 +826,7 @@ pub async fn dream(app: AppHandle, today: String, why: Why, now: String) {
         // asked for more. Older topics don't, nor a nap's or the button's.
         let last_night = day_number(&st.last_night).zip(day_number(&today)).is_some_and(|(l, t)| l + 1 == t);
         let keep = why == Why::CatchUp && last_night && !st.topics.is_empty();
-        s.save_state();
+        s.save();
         Some((taken, s.state.bond.clone(), memos, FORGETS.load(Ordering::SeqCst), keep))
     })
     .flatten();
@@ -895,7 +905,7 @@ pub async fn dream(app: AppHandle, today: String, why: Why, now: String) {
                 }
             }
         }
-        s.save_state();
+        s.save();
     });
     dreaming(&app, false);
     // Before the page hears of it.
@@ -985,16 +995,11 @@ pub fn set_note(app: &AppHandle, note: &str) {
     changed(app);
 }
 
-/// Forgets everything: the note, the bond, the days, the topics. The version carries
-/// on, so that a rewrite under way doesn't bring the old note back.
+/// Forgets everything: the note, the bond, the days, the topics.
 pub fn forget(app: &AppHandle) {
     with(|s| {
         FORGETS.fetch_add(1, Ordering::SeqCst);
-        let _ = std::fs::remove_file(s.dir.join("note.md"));
-        let version = s.state.version + 1;
-        s.state = State { version, ..State::default() };
-        s.note.clear();
-        s.save_state();
+        s.forget();
     });
     changed(app);
 }
@@ -1002,6 +1007,51 @@ pub fn forget(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn store_in(name: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!("clawd-pet-memory-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Store { dir, state: State::default(), note: String::new(), dirty: false, note_dirty: false }
+    }
+
+    #[test]
+    fn memos_are_not_gone_before_the_note_has_them() {
+        let mut s = store_in("order");
+        s.state.memos.push(Memo { action: "add".into(), text: "养了一只猫".into() });
+        s.save();
+        // A folder of that name is in the way of the note.
+        let note = s.dir.join("note.md");
+        std::fs::create_dir(&note).unwrap();
+        s.state.memos.clear();
+        s.save_note("养了一只猫".into());
+        assert!(s.dirty);
+        let on_disk = || std::fs::read_to_string(s.dir.join("state.json")).unwrap();
+        assert!(on_disk().contains("养了一只猫"));
+        // Out of the way: the next flush writes both.
+        std::fs::remove_dir(&note).unwrap();
+        s.save();
+        assert!(!s.dirty);
+        assert!(!std::fs::read_to_string(s.dir.join("state.json")).unwrap().contains("养了一只猫"));
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "养了一只猫");
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn forgetting_leaves_no_copy() {
+        let mut s = store_in("forget");
+        s.save_note("养了一只猫".into());
+        for name in ["note.md.bad", "state.json.bad", "state.json.bad2"] {
+            std::fs::write(s.dir.join(name), "养了一只猫").unwrap();
+        }
+        let version = s.state.version;
+        s.forget();
+        assert!(s.state.version > version);
+        let left: Vec<String> = std::fs::read_dir(&s.dir).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+        assert_eq!(left.len(), 2);
+        assert!(left.iter().all(|t| !t.contains('猫')));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
 
     #[test]
     fn day_numbers() {

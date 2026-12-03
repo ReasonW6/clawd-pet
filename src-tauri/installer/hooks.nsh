@@ -5,6 +5,8 @@
 !macro NSIS_HOOK_PREUNINSTALL
   ${If} $UpdateMode <> 1
   ${AndIf} $EXEDIR != $INSTDIR
+    ; Asks to close the pet, which the uninstaller only does after this: it may be called off.
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall'
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ClawdPet"
   ${EndIf}

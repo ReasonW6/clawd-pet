@@ -326,6 +326,13 @@ fn relay_command(relay: &Path) -> String {
     format!("bash {}", sh_quote(&relay.to_string_lossy().replace('\\', "/")))
 }
 
+/// The status line there was before ours; null when there was none.
+fn original(relay: &Path) -> Result<Value, String> {
+    let saved = relay.with_file_name(ORIGINAL);
+    let v = crate::store::read(&saved).map_err(|e| format!("原来的状态栏（{}）读不出来，先不动它：{e}", saved.display()))?;
+    Ok(v.unwrap_or(Value::Null))
+}
+
 pub fn install() -> Result<(), String> {
     let relay = relay_path().ok_or("还没准备好")?;
     if git_bash().is_none() {
@@ -337,7 +344,7 @@ pub fn install() -> Result<(), String> {
     let saved = relay.with_file_name(ORIGINAL);
     // Already ours: what was there before ours is what we saved then.
     let original = match root.get("statusLine") {
-        Some(s) if is_ours(s) => std::fs::read(&saved).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null),
+        Some(s) if is_ours(s) => original(&relay)?,
         Some(s) => s.clone(),
         None => Value::Null,
     };
@@ -369,8 +376,10 @@ pub fn refresh_relay() {
     if token.is_empty() || script.contains(token) {
         return;
     }
-    let saved = relay.with_file_name(ORIGINAL);
-    let original = std::fs::read(&saved).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+    let original = match original(&relay) {
+        Ok(original) => original,
+        Err(e) => return crate::log::error(format_args!("write the relay anew: {e}")),
+    };
     let command = original.get("command").and_then(Value::as_str).unwrap_or_default();
     // Whole or not at all: Claude Code may be running the script just then.
     // A failure is logged there.
@@ -382,24 +391,22 @@ pub fn uninstall() -> Result<(), String> {
 }
 
 /// Puts back the status line there was before the one that runs `relay`, and removes the
-/// files kept for it.
+/// files kept for it. When that one can't be read, all of it stays: ours shows it too.
 fn uninstall_from(relay: &Path) -> Result<(), String> {
-    let saved = relay.with_file_name(ORIGINAL);
     let _lock = hooks::lock_settings();
     let mut v = hooks::read_settings()?;
     if let Some(root) = v.as_object_mut() {
         // Someone else's status line since: theirs stays.
         if root.get("statusLine").is_some_and(is_ours) {
-            let original = std::fs::read(&saved).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-            match original {
-                Some(o) if !o.is_null() => root.insert("statusLine".into(), o),
-                _ => root.remove("statusLine"),
+            match original(relay)? {
+                Value::Null => root.remove("statusLine"),
+                original => root.insert("statusLine".into(), original),
             };
             hooks::write_settings(&v)?;
         }
     }
-    let _ = std::fs::remove_file(relay);
-    let _ = std::fs::remove_file(&saved);
+    crate::store::remove(relay);
+    crate::store::remove(&relay.with_file_name(ORIGINAL));
     Ok(())
 }
 
