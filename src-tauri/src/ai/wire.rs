@@ -1,0 +1,445 @@
+//! The two wire formats: OpenAI's chat completions and Anthropic's messages, streamed.
+
+use super::fail::{clip, net, status, Fail};
+use super::prompts::tool_part;
+use super::providers::Reasoning::{Anthropic as Claude, Budget, Effort, OpenRouter as Router, Thinking};
+use super::providers::{Search, Wire};
+use super::speaker::Speaker;
+use super::target::{client, Target};
+use super::tools::{exa_tools, memo_input, reads_links, setting_input, Kit, MEMO_TOOL, SETTING_TOOL, TOOL};
+use serde_json::{json, Value};
+
+const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+
+/// OpenAI's format doesn't tell why a reply was cut off. After this little of it, in a chat
+/// this long (both in characters), the chat left no room; otherwise the model wrote all it may.
+const BRIEF: usize = 1000;
+const FULL: usize = 30_000;
+
+/// Searches a model may make in one request, where the provider takes a limit.
+const MAX_SEARCHES: u32 = 3;
+
+async fn post(t: &Target, path: &str, body: &Value, beta: Option<&str>) -> Result<reqwest::Response, Fail> {
+    let url = t.url(path);
+    let mut rb = t.authed(client(&url).post(&url)).header("content-type", "application/json");
+    if let Some(beta) = beta {
+        rb = rb.header("anthropic-beta", beta);
+    }
+    let resp = rb.body(body.to_string()).send().await.map_err(net)?;
+    if !resp.status().is_success() {
+        return Err(status(&url, resp).await);
+    }
+    Ok(resp)
+}
+
+/// Hands each server-sent event's data to `on_data` until it returns true or the
+/// stream ends.
+/// `live` tells whether anyone still wants the answer.
+async fn each_event(
+    live: impl Fn() -> bool,
+    mut resp: reqwest::Response,
+    mut on_data: impl FnMut(&str) -> Result<bool, Fail>,
+) -> Result<(), Fail> {
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(net)? {
+        if !live() {
+            return Err(Fail::Stopped);
+        }
+        buf.extend_from_slice(&chunk);
+        while let Some(end) = buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line);
+            if let Some(data) = line.trim_end().strip_prefix("data:") {
+                if on_data(data.trim_start())? {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A call of one of the pet's tools.
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    /// The arguments, Null when there are none or they don't parse.
+    pub input: Value,
+}
+
+/// What one request gave back.
+pub struct Round {
+    /// Tool calls of the pet's own tools.
+    pub calls: Vec<Call>,
+    /// The model's message, to send back along with the tool results.
+    pub assistant: Value,
+    pub wrote: bool,
+    pub refused: bool,
+    /// The provider's own tools ran out of steps: sending the reply back so far carries on.
+    pub paused: bool,
+}
+
+/// Merges JSON given as text into `body`.
+fn merge(body: &mut Value, json: &str) {
+    if let Ok(Value::Object(m)) = serde_json::from_str::<Value>(json) {
+        for (k, v) in m {
+            body[k] = v;
+        }
+    }
+}
+
+/// Puts the user's reasoning setting into an OpenAI-style request, the way the provider
+/// takes it. Left to the model, nothing goes in.
+fn reasoning(t: &Target, body: &mut Value) {
+    let level = t.level.as_str();
+    if level.is_empty() {
+        return;
+    }
+    let off = level == "off";
+    let effort = if off { "none" } else { level };
+    match t.reasoning {
+        Claude => {}
+        Effort => body["reasoning_effort"] = effort.into(),
+        Router => body["reasoning"] = json!({ "effort": effort }),
+        Thinking if off => body["thinking"] = json!({ "type": "disabled" }),
+        Thinking => body["reasoning_effort"] = level.into(),
+        Budget if off => body["enable_thinking"] = false.into(),
+        Budget => match level.strip_suffix('k').and_then(|n| n.parse::<u32>().ok()) {
+            Some(k) => {
+                body["enable_thinking"] = true.into();
+                body["thinking_budget"] = (k * 1000).into();
+            }
+            None => body["reasoning_effort"] = level.into(),
+        },
+    }
+}
+
+async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
+    let search = kit.search;
+    let mut all = vec![json!({ "role": "system", "content": system })];
+    all.extend_from_slice(msgs);
+    let mut body = json!({ "model": t.model, "stream": true, "messages": all });
+    let mut list: Vec<Value> = Vec::new();
+    for (name, description, parameters) in exa_tools(t, kit) {
+        list.push(json!({ "type": "function", "function": { "name": name, "description": description, "parameters": parameters } }));
+    }
+    if kit.shot {
+        list.push(json!({
+            "type": "function",
+            "function": { "name": TOOL, "description": tool_part(&t.edits, "toolLook"), "parameters": { "type": "object", "properties": {} } },
+        }));
+    }
+    if kit.memo {
+        list.push(json!({ "type": "function", "function": { "name": MEMO_TOOL, "description": tool_part(&t.edits, "toolMemo"), "parameters": memo_input() } }));
+    }
+    if kit.setting {
+        list.push(json!({ "type": "function", "function": { "name": SETTING_TOOL, "description": tool_part(&t.edits, "toolSetting"), "parameters": setting_input() } }));
+    }
+    if search {
+        match t.search {
+            Search::Tools(json) => list
+                .extend(serde_json::from_str::<Vec<Value>>(json).unwrap_or_default().into_iter().filter(|x| kit.links || !reads_links(x))),
+            Search::Body(json) => merge(&mut body, json),
+            _ => {}
+        }
+    }
+    if !list.is_empty() {
+        body["tools"] = Value::Array(list);
+        if last {
+            body["tool_choice"] = "none".into();
+        }
+    }
+    reasoning(t, &mut body);
+    let resp = post(t, "chat/completions", &body, None).await?;
+
+    let mut text = String::new();
+    let mut reasoning = String::new();
+    let mut calls: Vec<Value> = Vec::new();
+    // DeepSeek's searches, sent once at the end: they go back with a tool call.
+    let mut server_calls = Value::Null;
+    // Whether the reply was cut off, and (true) it is known that the chat left no room.
+    let mut cut = None;
+    each_event(out.live(), resp, |data| {
+        if data == "[DONE]" {
+            return Ok(true);
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
+        match v["choices"][0]["finish_reason"].as_str() {
+            Some("length") => cut = Some(false),
+            // Zhipu's.
+            Some("model_context_window_exceeded") => cut = Some(true),
+            _ => {}
+        }
+        if let Some(e) = v.get("error") {
+            return Err(Fail::Other(clip(e["message"].as_str().unwrap_or(&e.to_string()), 160)));
+        }
+        let delta = &v["choices"][0]["delta"];
+        if let Some(s) = delta["content"].as_str() {
+            text.push_str(s);
+            out.say(s);
+        }
+        if let Some(s) = delta["reasoning_content"].as_str() {
+            reasoning.push_str(s);
+        }
+        for tc in delta["tool_calls"].as_array().into_iter().flatten() {
+            merge_call(&mut calls, tc);
+        }
+        // DeepSeek tells of each search as it starts; the full steps come at the end.
+        let event = &v["choices"][0]["server_tool_event"];
+        if event["type"] == "call_started" {
+            out.searching(if event["call"]["kind"] == "read_link" { "link" } else { "search" });
+        }
+        // What a search left behind, whichever way the provider tells it: DeepSeek's
+        // steps, the sources Zhipu adds, citations.
+        if let Some(steps) = delta["server_tool_calls"].as_array().filter(|a| !a.is_empty()) {
+            let kinds: Vec<&str> =
+                steps.iter().flat_map(|s| s["calls"].as_array().into_iter().flatten()).filter_map(|c| c["kind"].as_str()).collect();
+            out.searched(if !kinds.is_empty() && kinds.iter().all(|k| *k == "read_link") { "link" } else { "search" });
+            server_calls = Value::Array(steps.clone());
+        }
+        let found = |x: &Value| x.as_array().is_some_and(|a| !a.is_empty());
+        if found(&v["web_search"]) || found(&delta["annotations"]) {
+            out.searched("search");
+        }
+        Ok(false)
+    })
+    .await?;
+    if let Some(full) = cut {
+        let wrote = text.chars().count() + reasoning.chars().count();
+        let chat: usize = msgs.iter().filter_map(|m| m["content"].as_str()).map(|s| s.chars().count()).sum();
+        return Err(Fail::Cut(full || (wrote < BRIEF && chat > FULL)));
+    }
+
+    for (i, c) in calls.iter_mut().enumerate() {
+        if c["id"].as_str().unwrap_or("").is_empty() {
+            c["id"] = format!("call_{i}").into();
+        }
+    }
+    let content = if text.is_empty() { Value::Null } else { Value::String(text) };
+    let mut assistant = json!({ "role": "assistant", "content": content });
+    if !calls.is_empty() {
+        assistant["tool_calls"] = Value::Array(calls.clone());
+    }
+    // Models that think aloud want their thinking back within the turn.
+    if !reasoning.is_empty() {
+        assistant["reasoning_content"] = reasoning.into();
+    }
+    if !server_calls.is_null() {
+        assistant["server_tool_calls"] = server_calls;
+    }
+    Ok(Round {
+        calls: calls
+            .iter()
+            .map(|c| Call {
+                id: c["id"].as_str().unwrap_or("").to_owned(),
+                name: c["function"]["name"].as_str().unwrap_or("").to_owned(),
+                input: serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("")).unwrap_or(Value::Null),
+            })
+            .collect(),
+        assistant,
+        wrote: out.wrote,
+        refused: false,
+        paused: false,
+    })
+}
+
+/// Pieces a streamed tool call together. Anything a provider adds to it (Gemini's
+/// thought signatures) is kept, to be sent back as it came.
+fn merge_call(calls: &mut Vec<Value>, tc: &Value) {
+    let i = tc["index"].as_u64().unwrap_or(0) as usize;
+    while calls.len() <= i {
+        calls.push(json!({ "id": "", "type": "function", "function": { "name": "", "arguments": "" } }));
+    }
+    let c = &mut calls[i];
+    for (k, v) in tc.as_object().into_iter().flatten() {
+        match k.as_str() {
+            "index" | "type" => {}
+            "id" => {
+                if v.as_str().is_some_and(|s| !s.is_empty()) {
+                    c["id"] = v.clone();
+                }
+            }
+            "function" => {
+                if let Some(name) = v["name"].as_str().filter(|s| !s.is_empty()) {
+                    c["function"]["name"] = name.into();
+                }
+                if let Some(args) = v["arguments"].as_str() {
+                    let all = c["function"]["arguments"].as_str().unwrap_or("").to_owned() + args;
+                    c["function"]["arguments"] = all.into();
+                }
+            }
+            _ => c[k] = v.clone(),
+        }
+    }
+}
+
+fn append(block: &mut Value, field: &str, s: &str) {
+    let all = block[field].as_str().unwrap_or("").to_owned() + s;
+    block[field] = all.into();
+}
+
+async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
+    let mut body = json!({
+        "model": t.model,
+        // Thinking counts toward it, and a high reasoning level can think long before a
+        // short reply. 32000 is as much as Opus 4 / 4.1 take; others' Claude models may
+        // take less, so they keep a common limit.
+        "max_tokens": if t.official { 32000 } else { 8192 },
+        "stream": true,
+        "system": system,
+        "messages": msgs,
+    });
+    let mut list: Vec<Value> = Vec::new();
+    for (name, description, input_schema) in exa_tools(t, kit) {
+        list.push(json!({ "name": name, "description": description, "input_schema": input_schema }));
+    }
+    if kit.shot {
+        list.push(
+            json!({ "name": TOOL, "description": tool_part(&t.edits, "toolLook"), "input_schema": { "type": "object", "properties": {} } }),
+        );
+    }
+    if kit.memo {
+        list.push(json!({ "name": MEMO_TOOL, "description": tool_part(&t.edits, "toolMemo"), "input_schema": memo_input() }));
+    }
+    if kit.setting {
+        list.push(json!({ "name": SETTING_TOOL, "description": tool_part(&t.edits, "toolSetting"), "input_schema": setting_input() }));
+    }
+    if kit.search && t.search == Search::Anthropic {
+        // The plain version: the newer one filters results with code first, which takes
+        // longer than a short chat reply is worth, and isn't there for every model.
+        list.push(json!({ "type": "web_search_20250305", "name": "web_search", "max_uses": MAX_SEARCHES }));
+    }
+    if !list.is_empty() {
+        body["tools"] = Value::Array(list);
+        // The tools stay listed even then: the history has tool_use blocks in it.
+        if last {
+            body["tool_choice"] = json!({ "type": "none" });
+        }
+    }
+    // The user's reasoning level, where the model takes it (`offered`); left to the
+    // model, nothing goes in.
+    match t.level.as_str() {
+        "" => {}
+        // Its way of turning thinking off: "disabled" is turned down. By the model's name
+        // wherever it's served (proxies may put a vendor prefix or a date on it).
+        "off" if t.model.to_ascii_lowercase().contains("claude-sonnet-5-5") => body["thinking"] = json!({ "type": "between_tools" }),
+        "off" => body["thinking"] = json!({ "type": "disabled" }),
+        level => {
+            body["output_config"] = json!({ "effort": level });
+            // These think only when asked to: effort alone leaves thinking off.
+            let model = t.model.to_ascii_lowercase();
+            if ["claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6"].iter().any(|m| model.contains(m)) {
+                body["thinking"] = json!({ "type": "adaptive" });
+            }
+        }
+    }
+    let beta = t.fallbacks().then(|| {
+        body["fallbacks"] = "default".into();
+        FALLBACK_BETA
+    });
+    let resp = post(t, "messages", &body, beta).await?;
+
+    // Every block as it came, thinking and signatures included: a turn that goes on
+    // after a tool call has to send them back unchanged.
+    let mut blocks: Vec<Value> = Vec::new();
+    let mut partial: Vec<String> = Vec::new();
+    let mut stop = String::new();
+    each_event(out.live(), resp, |data| {
+        let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
+        let i = v["index"].as_u64().unwrap_or(0) as usize;
+        if blocks.len() <= i {
+            blocks.resize(i + 1, Value::Null);
+            partial.resize(i + 1, String::new());
+        }
+        match v["type"].as_str().unwrap_or("") {
+            "content_block_start" => {
+                blocks[i] = v["content_block"].clone();
+                // Each search as it goes out, and its results as they come.
+                if blocks[i]["type"] == "server_tool_use" {
+                    out.searching("search");
+                } else if blocks[i]["type"] == "web_search_tool_result" {
+                    // Its content is the results, or an error (out of searches, say).
+                    if blocks[i]["content"]["type"] == "web_search_tool_result_error" {
+                        out.search_failed("search");
+                    } else {
+                        out.searched("search");
+                    }
+                }
+            }
+            "content_block_delta" => {
+                let d = &v["delta"];
+                match d["type"].as_str().unwrap_or("") {
+                    "text_delta" => {
+                        let s = d["text"].as_str().unwrap_or("");
+                        append(&mut blocks[i], "text", s);
+                        out.say(s);
+                    }
+                    "thinking_delta" => append(&mut blocks[i], "thinking", d["thinking"].as_str().unwrap_or("")),
+                    "signature_delta" => blocks[i]["signature"] = d["signature"].clone(),
+                    "input_json_delta" => partial[i].push_str(d["partial_json"].as_str().unwrap_or("")),
+                    _ => {}
+                }
+            }
+            "content_block_stop" => {
+                if !partial[i].is_empty() {
+                    blocks[i]["input"] = serde_json::from_str(&partial[i]).unwrap_or_else(|_| json!({}));
+                }
+            }
+            "message_delta" => {
+                if let Some(s) = v["delta"]["stop_reason"].as_str() {
+                    stop = s.to_owned();
+                }
+            }
+            "message_stop" => return Ok(true),
+            "error" => {
+                let e = &v["error"];
+                return Err(Fail::Other(clip(e["message"].as_str().unwrap_or(&e.to_string()), 160)));
+            }
+            _ => {}
+        }
+        Ok(false)
+    })
+    .await?;
+
+    if stop == "max_tokens" || stop == "model_context_window_exceeded" {
+        return Err(Fail::Cut(stop != "max_tokens"));
+    }
+    blocks.retain(|b| !b.is_null());
+    let refused = stop == "refusal";
+    if let Some(at) = blocks.iter().rposition(|b| b["type"] == "fallback") {
+        // The model before the fallback declined: its thinking and tool calls don't go
+        // back (nor run), only what it said and the fallback block itself.
+        let mut i = 0;
+        blocks.retain(|b| {
+            i += 1;
+            i > at || !matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking" | "tool_use"))
+        });
+    } else if refused {
+        // A refusal cuts the reply off; what came before it isn't kept as said.
+        blocks.retain(|b| b["type"] != "text");
+    }
+    let calls = blocks
+        .iter()
+        .filter(|b| b["type"] == "tool_use")
+        .map(|b| Call {
+            id: b["id"].as_str().unwrap_or("").to_owned(),
+            name: b["name"].as_str().unwrap_or("").to_owned(),
+            input: b["input"].clone(),
+        })
+        .collect();
+    let paused = stop == "pause_turn";
+    Ok(Round { calls, assistant: json!({ "role": "assistant", "content": blocks }), wrote: out.wrote, refused, paused })
+}
+
+/// On the `last` round the model may not call a tool any more, so that the turn ends
+/// with an answer instead of a call nobody will run.
+pub async fn send(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
+    out.begin();
+    let mut round = match t.wire {
+        Wire::OpenAi => openai_round(t, system, msgs, kit, last, out).await,
+        Wire::Anthropic => anthropic_round(t, system, msgs, kit, last, out).await,
+    }?;
+    out.end();
+    round.wrote = out.wrote;
+    Ok(round)
+}

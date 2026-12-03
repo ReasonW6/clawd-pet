@@ -81,7 +81,7 @@ static STATE: OnceLock<State> = OnceLock::new();
 /// Loads what is known and starts watching the desktop app's file. `dir` is the pet's
 /// own folder (`~/.clawd-pet`).
 pub fn init(app: AppHandle, dir: PathBuf) {
-    let cli: Option<Cli> = std::fs::read(dir.join(CLI_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let cli: Option<Cli> = crate::store::load(&dir.join(CLI_FILE));
     let saved_t = cli.as_ref().map_or(0, |c| c.t);
     let quota = Quota { desktop: read_desktop(), cli, saved_t };
     let watcher = notify::recommended_watcher(|res: notify::Result<notify::Event>| {
@@ -198,7 +198,7 @@ fn now_ms() -> i64 {
 /// Writes `cli` to `path` whole or not at all; gives back whether it went through.
 fn save(path: &Path, cli: &Cli) -> bool {
     let Ok(s) = serde_json::to_string(cli) else { return false };
-    crate::memory::write(path, &s).is_ok()
+    crate::store::write(path, &s).is_ok()
 }
 
 /// `rate_limits` from Claude Code's status line input. None when it has none (before the
@@ -326,6 +326,26 @@ fn relay_command(relay: &Path) -> String {
     format!("bash {}", sh_quote(&relay.to_string_lossy().replace('\\', "/")))
 }
 
+/// The status line there was before ours; null when there was none. What was kept of it
+/// can't be read: made anew from its command, which the relay runs.
+fn original(relay: &Path) -> Result<Value, String> {
+    let saved = relay.with_file_name(ORIGINAL);
+    crate::store::read(&saved).map(Option::unwrap_or_default).or_else(|e| {
+        match crate::store::read_text(relay).ok().flatten().and_then(|script| relayed(&script)) {
+            Some(command) if command.is_empty() => Ok(Value::Null),
+            Some(command) => Ok(json!({ "type": "command", "command": command })),
+            None => Err(format!("原来的状态栏（{}）读不出来，先不动它：{e}", saved.display())),
+        }
+    })
+}
+
+/// The command a relay script (`relay_script`) runs after its own part.
+fn relayed(script: &str) -> Option<String> {
+    let (_, rest) = script.split_once("\ncmd='")?;
+    let (quoted, _) = rest.rsplit_once("'\n[ -n \"$cmd\" ]")?;
+    Some(quoted.replace(r"'\''", "'"))
+}
+
 pub fn install() -> Result<(), String> {
     let relay = relay_path().ok_or("还没准备好")?;
     if git_bash().is_none() {
@@ -337,7 +357,7 @@ pub fn install() -> Result<(), String> {
     let saved = relay.with_file_name(ORIGINAL);
     // Already ours: what was there before ours is what we saved then.
     let original = match root.get("statusLine") {
-        Some(s) if is_ours(s) => std::fs::read(&saved).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null),
+        Some(s) if is_ours(s) => original(&relay)?,
         Some(s) => s.clone(),
         None => Value::Null,
     };
@@ -345,8 +365,8 @@ pub fn install() -> Result<(), String> {
     if let Some(dir) = relay.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    crate::memory::write(&relay, &relay_script(command, crate::token::get())).map_err(|e| format!("写入中继脚本失败：{e}"))?;
-    std::fs::write(&saved, serde_json::to_string_pretty(&original).unwrap_or_default())
+    crate::store::write(&relay, &relay_script(command, crate::token::get())).map_err(|e| format!("写入中继脚本失败：{e}"))?;
+    crate::store::write(&saved, &serde_json::to_string_pretty(&original).unwrap_or_default())
         .map_err(|e| format!("保存原来的状态栏失败：{e}"))?;
     // Its padding, refresh interval and so on stay.
     let mut ours = match original {
@@ -364,38 +384,48 @@ pub fn install() -> Result<(), String> {
 /// while it is there (the setting on); settings.json stays as it is.
 pub fn refresh_relay() {
     let Some(relay) = relay_path() else { return };
-    let Ok(script) = std::fs::read_to_string(&relay) else { return };
+    let Ok(Some(script)) = crate::store::read_text(&relay) else { return };
     let token = crate::token::get();
     if token.is_empty() || script.contains(token) {
         return;
     }
-    let saved = relay.with_file_name(ORIGINAL);
-    let original = std::fs::read(&saved).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+    let original = match original(&relay) {
+        Ok(original) => original,
+        Err(e) => return crate::log::error(format_args!("write the relay anew: {e}")),
+    };
     let command = original.get("command").and_then(Value::as_str).unwrap_or_default();
     // Whole or not at all: Claude Code may be running the script just then.
     // A failure is logged there.
-    let _ = crate::memory::write(&relay, &relay_script(command, token));
+    let _ = crate::store::write(&relay, &relay_script(command, token));
 }
 
 pub fn uninstall() -> Result<(), String> {
-    let relay = relay_path().ok_or("还没准备好")?;
-    let saved = relay.with_file_name(ORIGINAL);
+    uninstall_from(&relay_path().ok_or("还没准备好")?)
+}
+
+/// Puts back the status line there was before the one that runs `relay`, and removes the
+/// files kept for it. When that one can't be read, all of it stays: ours shows it too.
+fn uninstall_from(relay: &Path) -> Result<(), String> {
     let _lock = hooks::lock_settings();
     let mut v = hooks::read_settings()?;
     if let Some(root) = v.as_object_mut() {
         // Someone else's status line since: theirs stays.
         if root.get("statusLine").is_some_and(is_ours) {
-            let original = std::fs::read(&saved).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-            match original {
-                Some(o) if !o.is_null() => root.insert("statusLine".into(), o),
-                _ => root.remove("statusLine"),
+            match original(relay)? {
+                Value::Null => root.remove("statusLine"),
+                original => root.insert("statusLine".into(), original),
             };
             hooks::write_settings(&v)?;
         }
     }
-    let _ = std::fs::remove_file(&relay);
-    let _ = std::fs::remove_file(&saved);
+    crate::store::remove(relay);
+    crate::store::remove(&relay.with_file_name(ORIGINAL));
     Ok(())
+}
+
+/// `uninstall` without the app running, for the uninstaller. `dir` is the pet's own folder.
+pub fn clean_up(dir: &Path) -> Result<(), String> {
+    uninstall_from(&dir.join(RELAY))
 }
 
 #[cfg(test)]
@@ -449,5 +479,9 @@ mod tests {
         assert!(script.contains(&format!(r"Host: 127.0.0.1:{PORT}\r\n")));
         assert!(script.contains(r"X-Clawd-Token: abc123\r\n"));
         assert!(script.contains("cmd='echo hi'"));
+        for command in ["", "it's\n'two' lines"] {
+            assert_eq!(relayed(&relay_script(command, "abc123")).as_deref(), Some(command));
+        }
+        assert_eq!(relayed("echo hi"), None);
     }
 }

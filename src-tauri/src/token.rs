@@ -35,15 +35,14 @@ pub fn init(dir: &Path) {
 
 fn load_or_make(dir: &Path) -> String {
     let path = dir.join(FILE);
-    match std::fs::read_to_string(&path) {
-        Ok(t) if valid(t.trim()) => t.trim().to_string(),
-        _ => {
-            let t = fresh();
-            // memory::write makes the folder and logs a failure itself.
-            let _ = crate::memory::write(&path, &t);
-            t
-        }
+    let t = crate::store::load_text(&path);
+    if valid(t.trim()) {
+        return t.trim().to_string();
     }
+    let t = fresh();
+    // store::write makes the folder and logs a failure itself.
+    let _ = crate::store::write(&path, &t);
+    t
 }
 
 /// The token; empty before `init`.

@@ -19,6 +19,7 @@ mod recap;
 mod screen;
 mod secrets;
 mod server;
+mod store;
 mod sysmon;
 mod token;
 mod transcript;
@@ -71,8 +72,16 @@ struct AppState {
 }
 
 impl AppState {
+    /// Not under the config's lock: the window's moves wait for that one, and a write
+    /// waits for the disk. One at a time, so that the newest comes last.
     fn save(&self) {
-        self.config.locked().save(&self.config_path);
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _saving = SAVING.locked();
+        let config = self.config.locked().clone();
+        if !config.save(&self.config_path) {
+            // The next round of saving tries again.
+            self.dirty.store(true, Ordering::SeqCst);
+        }
     }
 
     fn rewatch(&self) {
@@ -130,9 +139,11 @@ fn get_config(state: State<AppState>) -> Config {
     secrets::hide(state.config.locked().clone())
 }
 
-#[tauri::command]
-fn set_config(config: Config, app: AppHandle, state: State<AppState>) {
+/// Off the main thread, as the other commands that write a file: it waits for the disk.
+#[tauri::command(async)]
+fn set_config(config: Config, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     apply_config(&app, &state, config, false);
+    Ok(())
 }
 
 /// Puts a new config in place: the settings page's, or one the chat changed. The page
@@ -376,12 +387,12 @@ fn show_menu(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     window.popup_menu(&menu).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn hooks_installed() -> bool {
     hooks::is_installed()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn hooks_set(install: bool) -> Result<bool, String> {
     if install { hooks::install() } else { hooks::uninstall() }.inspect_err(|e| log::error(format_args!("change the hooks: {e}")))?;
     Ok(hooks::is_installed())
@@ -573,7 +584,7 @@ fn memory_get(day: String) -> serde_json::Value {
 }
 
 /// From the settings page: "save" the user's own `note`, or "forget" everything.
-#[tauri::command]
+#[tauri::command(async)]
 fn memory_edit(op: String, note: Option<String>, app: AppHandle) {
     match op.as_str() {
         "save" => memory::set_note(&app, note.as_deref().unwrap_or("")),
@@ -638,8 +649,8 @@ fn ai_keys(state: State<AppState>) -> serde_json::Value {
 
 /// Saves the API key for `which` (a provider id, or "exa") in the Credential Manager;
 /// an empty one removes it. Gives back the keys there are then.
-#[tauri::command]
-fn ai_key_set(which: String, key: String, state: State<AppState>) -> Result<serde_json::Value, String> {
+#[tauri::command(async)]
+fn ai_key_set(which: String, key: String, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let mut cfg = state.config.locked();
     // The key goes only to the address set when it was filled in (the Exa key has no
     // address to set). Without one there's nothing to tie it to.
@@ -648,24 +659,26 @@ fn ai_key_set(which: String, key: String, state: State<AppState>) -> Result<serd
         return Err("先填上 API 地址，再存密钥吧～".into());
     }
     let (changed, done) = secrets::set(&mut cfg.ai, &which, &key);
-    if changed {
-        cfg.save(&state.config_path);
-    }
     if done.is_ok() {
         match address.flatten() {
             Some(address) if !key.trim().is_empty() => secrets::bind(&which, &address),
             _ => secrets::unbind(&which),
         }
     }
-    done.map(|()| secrets::status(&cfg.ai))
+    let keys = done.map(|()| secrets::status(&cfg.ai));
+    drop(cfg);
+    if changed {
+        state.save();
+    }
+    keys
 }
 
 /// Moves the API key of provider `from` to provider `to` (`secrets::rename`).
-#[tauri::command]
-fn ai_key_move(from: String, to: String, state: State<AppState>) -> Result<(), String> {
-    let mut cfg = state.config.locked();
-    if secrets::rename(&mut cfg.ai, &from, &to)? {
-        cfg.save(&state.config_path);
+#[tauri::command(async)]
+fn ai_key_move(from: String, to: String, state: State<'_, AppState>) -> Result<(), String> {
+    let changed = secrets::rename(&mut state.config.locked().ai, &from, &to)?;
+    if changed {
+        state.save();
     }
     Ok(())
 }
@@ -1074,7 +1087,41 @@ fn spawn_background_loop(app: AppHandle) {
     });
 }
 
+/// What the pet put into other programs' settings, taken out again: for the uninstaller
+/// (installer/hooks.nsh), which runs the exe with `--uninstall`. Its own folder, with the
+/// settings and what it remembers, stays.
+fn clean_up() {
+    let Some(dir) = std::env::home_dir().map(|h| h.join(".clawd-pet")) else { return };
+    log::init(&dir);
+    quota::clean_up(&dir).or_log("put the status line back");
+    // Only a file with our hooks in it is written.
+    if hooks::is_installed() {
+        hooks::uninstall().or_log("take out the hooks");
+    }
+    git::uninstall(&dir.join("git-trace")).or_log("take out the git settings");
+    // Where early versions had it.
+    if let Some(data) = std::env::var_os("APPDATA") {
+        git::uninstall(&std::path::Path::new(&data).join("dev.clawd.pet").join("git-trace")).or_log("take out the old git settings");
+    }
+}
+
+/// Has the pages in it, so there is one of it only.
+fn context() -> tauri::Context {
+    tauri::generate_context!()
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--uninstall") {
+        return clean_up();
+    }
+    // Before there is a window, whose page would go on without the rest, or a port for Claude
+    // Code's hooks to wait on.
+    while let Some(file) = std::env::home_dir().and_then(|home| store::held(&home.join(".clawd-pet"))) {
+        let dialog = rfd::MessageDialog::new().set_title("Clawd Pet").set_description(store::unreadable(&file));
+        if dialog.set_buttons(rfd::MessageButtons::OkCancel).show() != rfd::MessageDialogResult::Ok {
+            return;
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
@@ -1164,10 +1211,11 @@ fn main() {
             if secrets::migrate(&mut cfg.ai) {
                 cfg.save(&config_path);
             }
-            // The old location's copy would keep them in plain text: once the vault has
-            // them all, they go from there too.
+            // The old location's copy, and one that didn't parse, would keep them in plain
+            // text: once the vault has them all, they go from there too.
             if !secrets::any_plain(&cfg.ai) {
                 secrets::strip_file(&old_dir.join("config.json"));
+                store::set_aside(&config_path).iter().for_each(|p| secrets::blank_keys(p));
             }
             secrets::bind_unbound(&cfg.ai, |which| ai::key_address(&cfg.ai, which));
             if cfg.sys.folders.is_none() {
@@ -1269,6 +1317,6 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
+        .run(context())
         .expect("error while running clawd-pet");
 }

@@ -126,15 +126,32 @@ pub fn any_plain(ai: &AiConfig) -> bool {
 /// the vault holds the same go; one typed in over there since (by an older version still
 /// using that file) has no other copy and stays.
 pub fn strip_file(path: &Path) {
-    let Ok(text) = std::fs::read_to_string(path) else { return };
-    let Ok(mut cfg) = serde_json::from_str::<Value>(&text) else { return };
+    let Ok(Some(mut cfg)) = crate::store::read::<Value>(path) else { return };
     if !strip(&mut cfg, |which, plain| plain.trim().is_empty() || key("", which) == plain.trim()) {
         return;
     }
     if let Ok(text) = serde_json::to_string_pretty(&cfg) {
-        if let Err(e) = crate::memory::write(path, &text) {
+        if let Err(e) = crate::store::write(path, &text) {
             crate::log::error(format_args!("couldn't take the keys out of {}: {e}", path.display()));
         }
+    }
+}
+
+/// Takes every key the vault holds out of the file at `path`, which may not even parse: a
+/// config.json that was set aside.
+pub fn blank_keys(path: &Path) {
+    let Ok(Some(text)) = crate::store::read_text(path) else { return };
+    let mut blank = text.clone();
+    for (_, key) in cred::list(PREFIX).unwrap_or_default() {
+        // Only where a key goes: one like "ollama" is a name elsewhere in there.
+        for field in ["apiKey", "exaKey"] {
+            let entry = |key: &str| format!(r#""{field}": "{key}""#);
+            blank = blank.replace(&entry(key.trim()), &entry(""));
+        }
+    }
+    if blank != text {
+        // A failure is logged there, and the next start tries again.
+        let _ = crate::store::write(path, &blank);
     }
 }
 
@@ -183,7 +200,7 @@ pub fn rename(ai: &mut AiConfig, from: &str, to: &str) -> Result<bool, String> {
 /// address)` tells such an address, and it becomes "" as `bind` now has it.
 pub fn load_bindings(dir: &Path, builtin: impl Fn(&str, &str) -> bool) {
     let path = dir.join("key-urls.json");
-    let mut map = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Map<String, Value>>(&b).ok()).unwrap_or_default();
+    let mut map: Map<String, Value> = crate::store::load(&path);
     let old = rewrite_builtin(&mut map, builtin);
     *BOUND.locked() = Some((path, map));
     if old {
@@ -229,15 +246,19 @@ fn change_bindings(f: impl FnOnce(&mut Map<String, Value>)) {
     f(map);
     if let Ok(text) = serde_json::to_string_pretty(map) {
         // A failure is logged there; the bindings in memory still hold.
-        let _ = crate::memory::write(path, &text);
+        let _ = crate::store::write(path, &text);
     }
 }
 
 /// At start: keys saved before keys had an address get the one their provider has
 /// now (`ai::key_address`), before anything can change it. A key whose provider has no
 /// address, or isn't in the config at all, stays unbound and isn't sent until it's typed
-/// in again.
+/// in again. Nor do keys whose address was lost with a file that didn't parse: their
+/// provider's may have changed since.
 pub fn bind_unbound(ai: &AiConfig, address_of: impl Fn(&str) -> Option<String>) {
+    if BOUND.locked().as_ref().is_some_and(|(path, _)| !crate::store::set_aside(path).is_empty()) {
+        return;
+    }
     let vault = cred::list(PREFIX).unwrap_or_default().into_iter().map(|(which, _)| which);
     let plain = ai.profiles.iter().filter(|(_, p)| !p.api_key.trim().is_empty()).map(|(id, _)| id.clone());
     for which in vault.chain(plain) {
@@ -493,6 +514,12 @@ mod tests {
         // A key config.json holds goes first.
         assert_eq!(key("sk-plain", &w), "sk-plain");
         assert!(!migrate(&mut ai));
+        // Nor does one set aside as it didn't parse keep it.
+        let bad = std::env::temp_dir().join(format!("{w}.json.bad"));
+        std::fs::write(&bad, r#"{ "apiKey": "sk-abcdefghijklmnop", "model": "sk-abcdefghijklmnop", "size": "#).unwrap();
+        blank_keys(&bad);
+        assert_eq!(std::fs::read_to_string(&bad).unwrap(), r#"{ "apiKey": "", "model": "sk-abcdefghijklmnop", "size": "#);
+        std::fs::remove_file(bad).unwrap();
         let s = status(&ai);
         assert_eq!(s["keys"][&w], json!({ "tail": "mnop", "plain": false }));
     }

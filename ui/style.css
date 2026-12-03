@@ -1003,8 +1003,8 @@ body.tight #quota-card {
 /* ---------------------------------------------------------------- AI chat */
 
 /* The column the chat bubbles stack up in, from just above the drawing: over the pet,
-   inside the part of the window on screen (pet.js sets left and width, and --chat-w
-   for the bubbles). pet.js places each bubble in it on springs (translate, size,
+   inside the part of the window on screen (chat.js sets left and width, and --chat-w
+   for the bubbles). chat.js places each bubble in it on springs (translate, size,
    scale, opacity). */
 #chat {
   position: absolute;
@@ -1037,7 +1037,7 @@ body.tight #quota-card {
   pointer-events: auto;
 }
 
-/* Below the pet, the bubbles stack downwards from the top (pet.js). */
+/* Below the pet, the bubbles stack downwards from the top (chat.js). */
 #chat.below .msg {
   top: 0;
   bottom: auto;
@@ -1094,7 +1094,7 @@ body.tight #quota-card {
   opacity: 1;
 }
 
-/* Laid out at its natural size, which pet.js measures; the card follows on a spring. */
+/* Laid out at its natural size, which chat.js measures; the card follows on a spring. */
 .msg .body {
   position: relative;
   width: max-content;

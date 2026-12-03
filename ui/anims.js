@@ -571,7 +571,7 @@ window.seasonOf = (date) => ["winter", "spring", "summer", "autumn"][Math.floor(
 
 // Moods colour its idle life for a while: `rest` replaces ANIMS.idle between scenes,
 // `scenes` join the draw with the `mood` weight, and an optional `tilt` works like the
-// one in ROUTINE. What sets each mood off is in pet.js.
+// one in ROUTINE. What sets each mood off is in pet.js and sessions.js.
 window.MOODS = {
   happy: {
     label: "心情不错",

@@ -1,0 +1,4 @@
+# The version the workflows in .github use: move them together. Written out in full, as
+# dtolnay/rust-toolchain@1.100 installs it: "1.100" would be another toolchain to rustup.
+[toolchain]
+channel = "1.100.0"
