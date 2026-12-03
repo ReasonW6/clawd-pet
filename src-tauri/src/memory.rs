@@ -1119,7 +1119,8 @@ mod tests {
         std::fs::create_dir(&note).unwrap();
         s.rewritten("养了一只猫".into(), 1);
         assert!(s.dirty);
-        let on_disk = || std::fs::read_to_string(s.dir.join("state.json")).unwrap();
+        let state = s.dir.join("state.json");
+        let on_disk = || std::fs::read_to_string(&state).unwrap();
         assert!(on_disk().contains("养了一只猫") && on_disk().contains("叫小白"));
         // What comes after is written all the same.
         s.state.memos.push(memo("爱吃鱼"));
