@@ -10,6 +10,8 @@ pub enum Fail {
     NoTools,
     /// The model doesn't do the provider's web search, so that has to go.
     NoSearch,
+    /// The reply was cut off: the model wrote all it may, or the chat left no more room.
+    Cut,
     Status(u16, String),
     Other(String),
 }
@@ -29,6 +31,7 @@ pub fn describe(f: Fail) -> String {
         Fail::Stopped => String::new(),
         Fail::NoTools => "这个模型用不了工具".into(),
         Fail::NoSearch => "这个模型用不了联网搜索".into(),
+        Fail::Cut => TRUNCATED.into(),
         Fail::Other(m) => m,
         Fail::Status(code, msg) => {
             let hint = match code {
@@ -90,6 +93,38 @@ fn turned_down(code: u16) -> bool {
     (400..500).contains(&code) && !matches!(code, 401 | 402 | 403 | 429)
 }
 
+/// A request turned down as it is more than the model takes, the way the providers put it.
+pub fn too_long(f: &Fail) -> bool {
+    const SIGNS: &[&str] = &[
+        "too long",              // Anthropic, Qianfan, Ollama
+        "context length",        // OpenAI, DeepSeek, Mistral, OpenRouter, LM Studio
+        "context window",        // OpenAI, MiniMax
+        "context size",          // llama.cpp
+        "context_length",        // codes given as the message
+        "tokens exceed",         // OpenAI
+        "input token count",     // Gemini
+        "maximum prompt length", // xAI
+        "reduce the length",     // Groq
+        "model token limit",     // Kimi
+        "input length",          // Qwen, Doubao
+        "token length exceed",   // Qwen
+        "seq_len",               // Qwen, SiliconFlow
+        "max message tokens",    // Doubao
+        "max input characters",  // Qianfan
+        "超长",                  // Zhipu
+    ];
+    let says = |msg: &str| {
+        let m = msg.to_lowercase();
+        SIGNS.iter().any(|w| m.contains(w))
+    };
+    match f {
+        Fail::Status(413, _) => true,
+        Fail::Status(code, msg) => !matches!(code, 401 | 402 | 403 | 429) && says(msg),
+        Fail::Other(msg) => says(msg),
+        _ => false,
+    }
+}
+
 /// A request turned down over thinking: the reasoning setting asks for what the model
 /// can't do, or (DeepSeek) the tools it was given need thinking on. That goes to the
 /// user as it is, rather than as a reason to drop the screenshot tool or the search.
@@ -123,10 +158,10 @@ fn mentions_reasoning(msg: &str, model: &str) -> bool {
 }
 
 /// A model that doesn't do tools (many local ones) turns down any request offering
-/// them, and says so.
+/// them, and says so. One too long for the model may say how much of it was the tools.
 pub fn refuses_tools(f: &Fail, model: &str) -> bool {
     match f {
-        Fail::Status(code, msg) if turned_down(*code) && !about_reasoning(f, model) => {
+        Fail::Status(code, msg) if turned_down(*code) && !about_reasoning(f, model) && !too_long(f) => {
             let m = msg.to_lowercase();
             m.contains("tool") || m.contains("function")
         }
@@ -181,6 +216,27 @@ mod tests {
         assert!(refuses_tools(&f, "qwq"));
         let f = status("kimi-k2-thinking: search is not supported for this model");
         assert!(rejects_search(&f, "kimi-k2-thinking-turbo"));
+    }
+
+    #[test]
+    fn too_long_is_told_from_the_rest() {
+        for msg in [
+            "prompt is too long: 208310 tokens > 200000 maximum",
+            "This model's maximum context length is 128000 tokens. However, your messages resulted in 150032 tokens (149500 in the messages, 532 in the functions).",
+            "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+            "Range of input length should be [1, 129024]",
+            "Total tokens of image and text exceed max message tokens.",
+            "Prompt 超长",
+        ] {
+            assert!(too_long(&status(msg)), "{msg}");
+            assert!(!refuses_tools(&status(msg), "m"), "{msg}");
+        }
+        assert!(too_long(&Fail::Status(413, String::new())));
+        for msg in ["max_tokens must be at most 8192", "this model does not support tools", "Invalid effort level"] {
+            assert!(!too_long(&status(msg)), "{msg}");
+        }
+        // The rate: waiting helps, not a shorter chat.
+        assert!(!too_long(&Fail::Status(429, "too long a queue".into())));
     }
 
     #[test]

@@ -1083,7 +1083,8 @@ mod tests {
 
     #[test]
     fn small_talk_isnt_gone_over() {
-        let turns = |said: &[&str]| said.iter().map(|t| ai::Turn { role: "user".into(), text: t.to_string() }).collect::<Vec<_>>();
+        let turns =
+            |said: &[&str]| said.iter().map(|t| ai::Turn { role: "user".into(), text: t.to_string(), short: false }).collect::<Vec<_>>();
         assert!(!worth(&turns(&["今天好冷啊", "哈哈"])));
         assert!(!worth(&turns(&[])));
         assert!(worth(&turns(&["记住我叫小王"])));

@@ -7,7 +7,9 @@
 //! screenshot), "web-start" then "web-done" or "web-fail" for each time it goes online
 //! (text "search", "link" for reading a link the user sent, or "read" for pages read
 //! through Exa; `Speaker::web`), "remember", "setting", "blind" (the model can't take
-//! images), "done" (text "refused" when the model declined) or "error".
+//! images), "shorten" then "short" (the chat is too long for the model: text is a list of
+//! messages by their place in what was sent, with their new text; shorten.rs), "done"
+//! (text "refused" when the model declined) or "error".
 //!
 //! Two wire formats cover the providers: OpenAI's chat completions, which most of them
 //! speak, and Anthropic's messages. When the user allows it, the model gets a tool that
@@ -21,6 +23,7 @@ mod exa;
 mod fail;
 mod prompts;
 mod providers;
+mod shorten;
 mod speaker;
 mod target;
 mod tools;
@@ -38,8 +41,9 @@ pub use prompts::{fill, part, persona_prompt, Persona, PromptPart, IDENTITY, PER
 use prompts::{system_prompt, Sight, Web};
 pub use providers::{Provider, PROVIDERS};
 use providers::{Search, Wire};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use shorten::send_fitting;
 use speaker::Speaker;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,10 +65,13 @@ const MAX_ROUNDS: usize = 8;
 const MAX_SHOTS: usize = 2;
 
 /// One message of the conversation so far.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct Turn {
     pub(crate) role: String,
     pub(crate) text: String,
+    /// Put shorter by the model (shorten.rs): not all of it is in the words it was said in.
+    #[serde(default)]
+    pub(crate) short: bool,
 }
 
 /// Where the pet is, for taking a screenshot of its monitor without it.
@@ -111,7 +118,7 @@ fn stopped(id: u64) -> bool {
     CURRENT.load(Ordering::SeqCst) != id
 }
 
-fn emit(app: &AppHandle, id: u64, kind: &str, text: &str) {
+fn emit(app: &AppHandle, id: u64, kind: &str, text: impl Serialize) {
     if !stopped(id) {
         app.emit_to("main", "ai", json!({ "id": id, "kind": kind, "text": text })).or_log("emit ai");
     }
@@ -208,11 +215,8 @@ async fn converse(
     memo: bool,
     setting: bool,
 ) -> Result<bool, Fail> {
-    let mut msgs: Vec<Value> = history
-        .iter()
-        .filter(|h| !h.text.trim().is_empty())
-        .map(|h| json!({ "role": if h.role == "user" { "user" } else { "assistant" }, "content": h.text }))
-        .collect();
+    let mut msgs: Vec<Value> =
+        history.iter().map(|h| json!({ "role": if h.role == "user" { "user" } else { "assistant" }, "content": h.text })).collect();
     let mut slots: Vec<(usize, Option<Value>)> = Vec::new();
     let mut shots = 0;
     // The web tools this turn: searches and pages read together, deep searches, pages,
@@ -250,7 +254,7 @@ async fn converse(
         // stays listed even if a screenshot leaves nothing it may open: the history has its
         // calls in it.
         kit.fetch = kit.fetch || (kit.exa && seen_any(chat, looked || shots > 0));
-        let round = match send(t, system, &msgs, kit, last, &mut out).await {
+        let round = match send_fitting(t, system, &mut msgs, history.len(), kit, last, &mut out).await {
             // Turned down with the search on: that goes first, the screenshot tool after.
             Err(f)
                 if search
@@ -485,7 +489,8 @@ pub fn start(
 ) {
     CURRENT.store(id, Ordering::SeqCst);
     seen_open(chat);
-    seen_add(chat, history.iter().filter(|h| h.role == "user").flat_map(|h| links_in(&h.text)).collect(), true);
+    // The links of one put shorter were taken when it was sent; the model may have added some.
+    seen_add(chat, history.iter().filter(|h| h.role == "user" && !h.short).flat_map(|h| links_in(&h.text)).collect(), true);
     let task = tauri::async_runtime::spawn(async move {
         let result = match target(&ai, &ai.provider, true) {
             Ok(t) => {
@@ -596,18 +601,18 @@ pub fn without_tools(ai: &AiConfig) -> bool {
 /// opening and closing meanwhile leave it alone. Gives back the text of the reply.
 pub async fn complete(ai: &AiConfig, system: &str, user: &str) -> Result<String, String> {
     let t = target(ai, &ai.provider, true)?;
-    ask(&t, system, user, "模型不肯做这次整理").await
+    ask(&t, system, user, "模型不肯做这次整理").await.map_err(|f| explain(f, &t))
 }
 
 /// One message to `t` with no tools or search: what it said, with any thinking written
-/// into the text left out, or what went wrong in words (`refused` when it declined).
-async fn ask(t: &Target, system: &str, user: &str, refused: &str) -> Result<String, String> {
+/// into the text left out, or what went wrong (`refused` when it declined).
+async fn ask(t: &Target, system: &str, user: &str, refused: &str) -> Result<String, Fail> {
     let msgs = [json!({ "role": "user", "content": user })];
     let kit = Kit { shot: false, exa: false, deep: false, fetch: false, search: false, links: false, memo: false, setting: false };
     let mut out = Speaker::default();
-    let round = send(t, system, &msgs, kit, false, &mut out).await.map_err(|f| explain(f, t))?;
+    let round = send(t, system, &msgs, kit, false, &mut out).await?;
     if round.refused {
-        return Err(refused.into());
+        return Err(Fail::Other(refused.into()));
     }
     Ok(out.said)
 }
@@ -617,7 +622,7 @@ async fn ask(t: &Target, system: &str, user: &str, refused: &str) -> Result<Stri
 /// chat uses, so that a level the model doesn't take shows up here.
 pub async fn test(ai: &AiConfig) -> Result<String, String> {
     let t = target(ai, &ai.provider, true)?;
-    ask(&t, "这是一次连通测试。只回复两个字：在呢", "在吗？", "通了，但模型这次不肯回话，换个模型试试").await
+    ask(&t, "这是一次连通测试。只回复两个字：在呢", "在吗？", "通了，但模型这次不肯回话，换个模型试试").await.map_err(|f| explain(f, &t))
 }
 
 /// The models the provider offers, with the address in `ai` (the settings being
@@ -670,43 +675,61 @@ mod tests {
     use super::*;
     use crate::config::AiProfile;
 
-    /// Answers one request on a port of its own with `reply`, and gives back the port and
-    /// what was asked.
-    fn answer_once(reply: String) -> (u16, std::sync::mpsc::Receiver<String>) {
+    /// Answers requests on a port of its own with `reply`, given what was asked, and gives
+    /// back the port and what each asked.
+    fn answer(reply: impl Fn(&str) -> String + Send + 'static) -> (u16, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
-            let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
-            loop {
-                let n = s.read(&mut buf).unwrap();
-                got.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&got).to_lowercase();
-                let Some(head) = text.find("\r\n\r\n") else { continue };
-                let len = text.split("content-length: ").nth(1).and_then(|l| l.lines().next()?.trim().parse().ok()).unwrap_or(0);
-                if n == 0 || got.len() >= head + 4 + len {
-                    break;
+            for s in listener.incoming() {
+                let mut s = s.unwrap();
+                let (mut got, mut buf) = (Vec::new(), [0u8; 65536]);
+                loop {
+                    let n = s.read(&mut buf).unwrap();
+                    got.extend_from_slice(&buf[..n]);
+                    let Some(head) = got.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                    let text = String::from_utf8_lossy(&got[..head]).to_lowercase();
+                    let len = text.split("content-length: ").nth(1).and_then(|l| l.lines().next()?.trim().parse().ok()).unwrap_or(0);
+                    if n == 0 || got.len() >= head + 4 + len {
+                        break;
+                    }
                 }
+                let got = String::from_utf8_lossy(&got).into_owned();
+                s.write_all(reply(&got).as_bytes()).unwrap();
+                // The test may be done with it.
+                let _ = tx.send(got);
             }
-            s.write_all(reply.as_bytes()).unwrap();
-            tx.send(String::from_utf8_lossy(&got).into_owned()).unwrap();
         });
         (port, rx)
+    }
+
+    fn http(status: &str, body: &str) -> String {
+        format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    /// A reply streamed the OpenAI way.
+    fn says(text: &str) -> String {
+        let delta = json!({ "choices": [{ "delta": { "content": text } }] });
+        http("200 OK", &format!("data: {delta}\n\ndata: [DONE]\n\n"))
+    }
+
+    /// Settings with the provider of the user's own at `port`.
+    fn at(port: u16, reasoning: &str) -> AiConfig {
+        let id = "test-local";
+        let custom = crate::config::CustomProvider { id: id.into(), name: "t".into(), kind: "custom".into() };
+        let mut ai = AiConfig { provider: id.into(), custom_providers: vec![custom], ..Default::default() };
+        let base_url = format!("http://127.0.0.1:{port}");
+        ai.profiles.insert(id.into(), AiProfile { base_url, model: "m".into(), reasoning: reasoning.into(), ..Default::default() });
+        ai
     }
 
     #[test]
     fn tidying_memory_thinks_as_the_user_set_it() {
         let asked = |reasoning: &str| {
-            let sse = r#"data: {"choices":[{"delta":{"content":"ok"}}]}"#.to_owned() + "\n\ndata: [DONE]\n\n";
-            let (port, rx) = answer_once(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}", sse.len()));
-            let id = "test-tidy";
-            let custom = crate::config::CustomProvider { id: id.into(), name: "t".into(), kind: "custom".into() };
-            let mut ai = AiConfig { provider: id.into(), custom_providers: vec![custom], ..Default::default() };
-            let base_url = format!("http://127.0.0.1:{port}");
-            ai.profiles.insert(id.into(), AiProfile { base_url, model: "m".into(), reasoning: reasoning.into(), ..Default::default() });
-            assert_eq!(tauri::async_runtime::block_on(complete(&ai, "s", "u")).unwrap(), "ok");
+            let (port, rx) = answer(|_| says("ok"));
+            assert_eq!(tauri::async_runtime::block_on(complete(&at(port, reasoning), "s", "u")).unwrap(), "ok");
             rx.recv().unwrap()
         };
         // Left to the model: nothing about it goes out (a gateway turned "none" down).
@@ -717,10 +740,65 @@ mod tests {
     #[test]
     fn a_key_does_not_follow_a_redirect() {
         let moved = "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let (port, _rx) = answer_once(moved.into());
+        let (port, _rx) = answer(|_| moved.into());
         let url = format!("http://127.0.0.1:{port}/v1/messages");
         let resp =
             tauri::async_runtime::block_on(async { client(&url).post(&url).header("x-api-key", "k").body("{}").send().await }).unwrap();
         assert_eq!(resp.status().as_u16(), 307);
+    }
+
+    const KIT: Kit = Kit { shot: false, exa: false, deep: false, fetch: false, search: false, links: false, memo: false, setting: true };
+
+    /// Sends a chat of these messages to a model that takes `room` bytes and puts whatever
+    /// it is given shorter as "要点". Gives back what it said and the messages as they are then.
+    fn chat_with(room: usize, refusal: fn() -> String, texts: &[&str]) -> (Result<String, String>, Vec<String>) {
+        let (port, _rx) = answer(move |got| match got {
+            _ if got.len() > room => refusal(),
+            _ if got.contains("压缩成简短的版本") => says("要点"),
+            _ => says("好的"),
+        });
+        let t = target(&at(port, ""), "test-local", true).unwrap();
+        let mut msgs: Vec<Value> = texts.iter().map(|s| json!({ "role": "user", "content": s })).collect();
+        let mut out = Speaker::default();
+        let sent = tauri::async_runtime::block_on(send_fitting(&t, "s", &mut msgs, texts.len(), KIT, false, &mut out));
+        let msgs = msgs.iter().map(|m| m["content"].as_str().unwrap().to_owned()).collect();
+        (sent.map(|_| out.said).map_err(describe), msgs)
+    }
+
+    #[test]
+    fn a_chat_too_long_for_the_model_is_put_shorter() {
+        let refusal = || {
+            http(
+                "400 Bad Request",
+                r#"{"error":{"message":"This model's maximum context length is 9 tokens (8 in the messages, 1 in the functions)."}}"#,
+            )
+        };
+        let long = format!("帮我总结：{}就这些，谢谢", "很长的文章。".repeat(20_000));
+        let (said, msgs) = chat_with(100_000, refusal, &["你好", &long, "第二段讲了什么？"]);
+        assert_eq!(said.unwrap(), "好的");
+        assert_eq!((msgs[0].as_str(), msgs[2].as_str()), ("你好", "第二段讲了什么？"));
+        // In parts, as the whole didn't fit either; what was asked is still there.
+        assert!(msgs[1].starts_with("帮我总结：") && msgs[1].ends_with("就这些，谢谢") && msgs[1].matches("要点").count() > 2);
+        assert!(msgs[1].chars().count() < 2000);
+        // Nothing long to blame.
+        let (said, msgs) = chat_with(10, refusal, &["你好"]);
+        assert!(said.unwrap_err().contains("maximum context length"));
+        assert_eq!(msgs, ["你好"]);
+    }
+
+    #[test]
+    fn a_reply_with_no_room_left_counts_as_too_long() {
+        let cut = || {
+            let delta = json!({ "choices": [{ "delta": { "content": "我觉" }, "finish_reason": "length" }] });
+            http("200 OK", &format!("data: {delta}\n\ndata: [DONE]\n\n"))
+        };
+        let long = "很长的文章。".repeat(20_000);
+        let (said, msgs) = chat_with(100_000, cut, &[&long, "讲了什么？"]);
+        // What it had said before it was cut off is gone.
+        assert_eq!(said.unwrap(), "好的");
+        assert!(msgs[0].contains("要点"));
+        // In a short chat the model wrote all it may.
+        let (said, _) = chat_with(10, cut, &[&long[..15_000]]);
+        assert_eq!(said.unwrap_err(), describe(Fail::Cut));
     }
 }

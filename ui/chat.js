@@ -126,8 +126,8 @@ function mergedTurns() {
   return chat.log.slice(0, -1);
 }
 
-function logChat(role, text) {
-  chat.log.push({ role, text });
+function logChat(turn) {
+  chat.log.push(turn);
   if (chat.log.length > CHAT_LOG_MAX) chat.log.splice(0, chat.log.length - CHAT_LOG_MAX);
 }
 
@@ -330,8 +330,9 @@ function sendChat(m) {
   // Once a chat, even if its first question goes unanswered and out of the log.
   if (!chat.counted) pet.remember("chat");
   chat.counted = true;
-  logChat("user", text);
-  chat.history.push({ role: "user", text });
+  const turn = { role: "user", text };
+  logChat(turn);
+  chat.history.push(turn);
   chat.history = chat.history.slice(-CHAT_HISTORY);
   while (chat.history[0]?.role !== "user") chat.history.shift();
   chat.phase = "waiting";
@@ -365,7 +366,8 @@ function chipFor(r) {
   const web = ["search", "link", "read"].map((how) => webWords(r, how));
   const memo = r.remembered && "📝 记下了";
   const set = r.set && "⚙️ 改了设置";
-  return [sight, ...web, memo, set].filter(Boolean).join(" · ");
+  const short = { busy: "🗜️ 聊得太长，压缩一下…", done: "🗜️ 压缩了太长的内容" }[r.short];
+  return [short, sight, ...web, memo, set].filter(Boolean).join(" · ");
 }
 
 /** One way of going online ("search", "link", "read") in a few words: which time it is
@@ -448,6 +450,14 @@ export function onAi({ id, kind, text }) {
     setChip(r, chipFor(r));
   } else if (kind === "setting") {
     r.set = true;
+    setChip(r, chipFor(r));
+  } else if (kind === "shorten") {
+    r.short = "busy";
+    setChip(r, chipFor(r));
+  } else if (kind === "short") {
+    // Too long for the model, so the chat goes on with these, and memory goes over them.
+    for (const [i, short] of text) Object.assign(chat.history[i], { text: short, short: true });
+    r.short = "done";
     setChip(r, chipFor(r));
   } else if (kind === "done" || kind === "error") {
     r.ended = true;
@@ -537,8 +547,9 @@ function finishReply(r) {
     chat.history.pop(); // declined: neither the question nor what it said goes on as context
     chat.log.pop();
   } else {
-    chat.history.push({ role: "assistant", text: r.full.trim() });
-    logChat("assistant", r.full.trim());
+    const turn = { role: "assistant", text: r.full.trim() };
+    chat.history.push(turn);
+    logChat(turn);
   }
   chat.phase = "idle";
   // Typing straight away carries on the chat, unless the focus went elsewhere at any

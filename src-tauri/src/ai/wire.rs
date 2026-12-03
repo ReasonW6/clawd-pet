@@ -160,7 +160,8 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
             return Ok(true);
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
-        if v["choices"][0]["finish_reason"] == "length" {
+        // Zhipu has a reason of its own for a chat that leaves no room.
+        if ["length", "model_context_window_exceeded"].iter().any(|r| v["choices"][0]["finish_reason"] == *r) {
             truncated = true;
         }
         if let Some(e) = v.get("error") {
@@ -198,7 +199,7 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
     })
     .await?;
     if truncated {
-        return Err(Fail::Other(TRUNCATED.into()));
+        return Err(Fail::Cut);
     }
 
     for (i, c) in calls.iter_mut().enumerate() {
@@ -394,6 +395,9 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
 
     if stop == "max_tokens" {
         return Err(Fail::Other(TRUNCATED.into()));
+    }
+    if stop == "model_context_window_exceeded" {
+        return Err(Fail::Cut);
     }
     blocks.retain(|b| !b.is_null());
     let refused = stop == "refusal";
