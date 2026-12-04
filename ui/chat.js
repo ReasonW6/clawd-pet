@@ -24,7 +24,7 @@ const CHAT_TOP_ROOM = 12;
  *  once there are half as many again: each cut changes how the chat starts, and what the
  *  provider had cached of it is of no more use. */
 const CHAT_HISTORY = 24;
-/** A message after a break this long says what time it is. */
+/** How long what time it is, said with a message, is good for. */
 const CLOCK_MS = 10 * MIN;
 /** How soon after a box pops up from blind typing an Enter is ignored rather than sending. */
 const WOKE_ENTER_MS = 500;
@@ -118,28 +118,29 @@ function mergeChat() {
   invoke("memory_merge", {
     chat: chat.seq,
     // Replies may tell what was on the screen or on a page: only the user's words go then.
-    log: { turns: mergedTurns(), private: chat.looked || chat.searched, opener: chat.opener },
+    log: { turns: mergedTurns(), private: chat.looked || chat.searched, opener: chat.opener, today: pet.todayText(), cut: halfway(chat.reply) },
     day: pet.memDay(),
   });
 }
 
-/** The time, for a message sent now: worth saying at the start and after a while. */
+/** The time, for a message sent now: worth saying at the start and every so often. */
 function clock() {
-  const t = now();
-  const due = t - chat.saidAt >= CLOCK_MS;
-  chat.saidAt = t;
-  if (!due) return null;
+  if (now() - chat.saidAt < CLOCK_MS) return null;
+  chat.saidAt = now();
   const d = new Date();
   const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   const today = pet.todayText();
   return today === chat.today ? time : `${today} ${time}`;
 }
 
-/** The chat's log for memory. A reply still coming leaves its question out; one that has
- *  all come in and is only being typed out goes in with it. */
+/** The reply has begun to come in and not ended. What it notes down comes last. */
+const halfway = (r) => Boolean(r && !r.ended && r.full.trim());
+
+/** The chat's log for memory. A question without any reply yet stays out; a reply that has
+ *  all come in and is only being typed out goes in. */
 function mergedTurns() {
   const r = chat.reply;
-  if (!r || r.finished) return chat.log;
+  if (!r || r.finished || halfway(r)) return chat.log;
   if (r.ended && !r.error && !r.refused && r.full.trim()) return [...chat.log, { role: "assistant", text: r.full.trim() }];
   return chat.log.slice(0, -1);
 }
@@ -571,6 +572,7 @@ function finishReply(r) {
   if (r.error || !r.full.trim()) {
     chat.history.pop(); // the question goes unanswered
     chat.log.pop(); // nor is it gone over for memory
+    chat.saidAt = 0; // and the time may have gone with it
     const err = el("div", "err", r.error || "唔…一时不知道说啥了");
     if (r.error) {
       const fix = el("a", "", "去设置看看");
@@ -582,6 +584,7 @@ function finishReply(r) {
   } else if (r.refused) {
     chat.history.pop(); // declined: neither the question nor what it said goes on as context
     chat.log.pop();
+    chat.saidAt = 0;
   } else {
     chat.history.push({ role: "assistant", text: r.full.trim(), tail: r.tail || "" });
     logChat("assistant", r.full.trim());

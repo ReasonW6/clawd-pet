@@ -96,8 +96,7 @@ async function remember(kind, detail = null) {
 async function bringUp(wonder) {
   // With the bubble taken, the topic isn't fetched: fetching it uses it up.
   if (!memOn() || !config.memory.proactive || !config.chatty || toastText) return false;
-  const hour = new Date().getHours();
-  const text = await invoke("memory_topic", { day: memDay(), evening: hour >= 18 || hour < 5, wonder });
+  const text = await invoke("memory_topic", { day: memDay(), wonder });
   // Something else (the weekly card) took the bubble meanwhile: it isn't put aside.
   if (!text || toastText) return false;
   const answer = () => {

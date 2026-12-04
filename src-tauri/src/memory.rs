@@ -21,7 +21,7 @@ use crate::log::OrLog;
 use crate::store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -219,13 +219,14 @@ struct Open {
     told: Option<String>,
     /// Something the user said sounded worth remembering and wasn't noted down.
     missed: bool,
-    /// `FORGETS` as the latest message was sent.
+    /// `FORGETS` as the chat began, and as the latest message was sent.
+    since: u64,
     forgets: u64,
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
 static CONFIG: OnceLock<Arc<Mutex<Config>>> = OnceLock::new();
-static OPEN: Mutex<Open> = Mutex::new(Open { chat: 0, told: None, missed: false, forgets: 0 });
+static OPEN: Mutex<Open> = Mutex::new(Open { chat: 0, told: None, missed: false, since: 0, forgets: 0 });
 /// Times everything was forgotten: a request that started before then brings nothing back.
 static FORGETS: AtomicU64 = AtomicU64::new(0);
 /// Tidying from the settings page's button is asked for and not over: the page shows it
@@ -343,13 +344,18 @@ impl Store {
         self.state.cards.push(Card { id: self.state.last_id, ..card });
     }
 
-    /// Notes a card down, in the place of one that says the same. Gives back whether that
-    /// changed anything.
+    /// Notes a card down, in the place of one that says the same or the opposite. Gives back
+    /// whether that changed anything.
     fn add(&mut self, card: Card) -> bool {
-        self.changed();
-        let old = self.state.cards.iter_mut().find(|c| c.kind == card.kind && c.due == card.due && same(&c.text, &card.text));
+        let says = plain(&card.text);
+        let old = self.state.cards.iter_mut().find(|c| {
+            let text = plain(&c.text);
+            // The user's own words stay: what takes them back is another card.
+            c.kind == card.kind && c.due == card.due && text.replace(NOT, "") == says.replace(NOT, "") && (!c.mine || text == says)
+        });
         let Some(old) = old else {
             self.push(card);
+            self.changed();
             return true;
         };
         // Said again on another day: it didn't stick.
@@ -358,17 +364,27 @@ impl Store {
             old.again.push(card.day.clone());
         }
         old.day = card.day;
-        let new = !old.mine && (&old.text, &old.ask) != (&card.text, &card.ask);
+        let ask = if card.ask.is_empty() { old.ask.clone() } else { card.ask };
+        let new = !old.mine && (&old.text, &old.ask) != (&card.text, &ask);
         if new {
-            (old.text, old.ask) = (card.text, card.ask);
+            (old.text, old.ask) = (card.text, ask);
+        }
+        if new || again {
+            self.changed();
         }
         new || again
     }
 
-    /// Forgets the card that `what` is about, if there is one.
+    /// Forgets the card that says `what`, or else the only one with that in it.
     fn forget_card(&mut self, what: &str) -> bool {
-        let found = self.state.cards.iter().enumerate().map(|(i, c)| (covers(&c.line(), what), i));
-        let Some((_, i)) = found.filter(|(n, _)| *n >= 0.6).max_by(|a, b| a.0.total_cmp(&b.0)) else { return false };
+        let what = plain(what);
+        let texts: Vec<String> = self.state.cards.iter().map(|c| plain(&c.line())).collect();
+        let within = |t: &&String| !what.is_empty() && t.find(&what).is_some_and(|i| !t[..i].ends_with(NOT));
+        let found = texts.iter().position(|t| *t == what).or_else(|| {
+            let one = texts.iter().filter(within).count() == 1;
+            texts.iter().position(|t| one && within(&t))
+        });
+        let Some(i) = found else { return false };
         self.state.cards.remove(i);
         self.changed();
         true
@@ -396,8 +412,8 @@ impl Store {
         self.dirty |= before != (st.cards.len(), st.pending.len());
     }
 
-    /// The cards, as the chat is told them: for each kind as much as there is room for, what
-    /// the user wrote, had to say again or said last first.
+    /// The cards, as the chat is told them: all the user wrote, and for each kind as much of the
+    /// rest as there is room for, what they had to say again or said last first.
     fn told(&self) -> String {
         let mut out = Vec::new();
         for (kind, _, name, room) in KINDS {
@@ -407,16 +423,21 @@ impl Store {
             let mut lines = Vec::new();
             for c in cards {
                 let line = c.line();
-                let n = line.chars().count();
-                if n > left {
-                    break;
+                if !c.mine {
+                    let n = line.chars().count();
+                    if n > left {
+                        break;
+                    }
+                    left -= n;
                 }
-                left -= n;
                 lines.push(format!("- {line}"));
             }
             if !lines.is_empty() {
                 out.push(format!("{name}：\n{}", lines.join("\n")));
             }
+        }
+        if out.is_empty() {
+            return "（还什么都没记下）".into();
         }
         out.join("\n")
     }
@@ -432,9 +453,9 @@ impl Store {
     }
 
     /// Something to bring up (`topic`).
-    fn topic(&mut self, day: &str, evening: bool, wonder: bool) -> Option<String> {
+    fn topic(&mut self, day: &str, wonder: bool) -> Option<String> {
         let st = &mut self.state;
-        let over = |c: &&mut Card| c.kind == Kind::Plan && !c.ask.is_empty() && (c.due.as_str() < day || (c.due == day && evening));
+        let over = |c: &&mut Card| c.kind == Kind::Plan && !c.ask.is_empty() && c.due.as_str() < day;
         if st.follow_up.rested(day, 1) {
             if let Some(c) = st.cards.iter_mut().find(over) {
                 // Asked: from now on it is something that was.
@@ -514,30 +535,14 @@ fn pieces(text: &str) -> Vec<String> {
     out
 }
 
-/// Every two characters in a row, without punctuation.
-fn pairs(s: &str) -> BTreeSet<(char, char)> {
-    let c: Vec<char> = s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
-    c.windows(2).map(|w| (w[0], w[1])).collect()
+/// What a text says, without punctuation and the words that only colour it.
+fn plain(s: &str) -> String {
+    const LEFT_OUT: &str = "，。、；：！？…～“”‘’,;:!?~\"'了呀啊呢吧哦啦的";
+    s.to_lowercase().chars().filter(|c| !c.is_whitespace() && !LEFT_OUT.contains(*c)).collect()
 }
 
-/// Whether two texts say the same, or one takes back the other: one only has a few characters
-/// more. "养了只猫叫小白" and "养了只猫叫小黑" don't.
-fn same(a: &str, b: &str) -> bool {
-    let letters = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<Vec<char>>();
-    let (a, b) = (letters(a), letters(b));
-    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
-    let mut rest = long.iter();
-    long.len() - short.len() <= short.len() / 4 && short.iter().all(|c| rest.any(|x| x == c))
-}
-
-/// How much of `what` is in `text`, 0 to 1.
-fn covers(text: &str, what: &str) -> f64 {
-    if text.contains(what) {
-        return 1.0;
-    }
-    let what = pairs(what);
-    what.intersection(&pairs(text)).count() as f64 / what.len().max(1) as f64
-}
+/// What turns a text into its opposite.
+const NOT: [char; 3] = ['不', '没', '别'];
 
 // ---------------------------------------------------------------- dates
 
@@ -567,10 +572,23 @@ fn known(bond: &Bond, day: &str) -> i64 {
 fn leading_date<'a>(s: &'a str, today: &str) -> Option<(String, &'a str)> {
     let mut rest = s.trim_start();
     let mut n: Vec<u32> = Vec::new();
-    while n.len() < if n.first().is_some_and(|y| *y > 31) { 3 } else { 2 } {
+    // Written with 月, the day ends with 日 or 号: in "12-08 日语考试" that isn't its end.
+    let mut in_words = false;
+    loop {
         let (digits, after) = rest.split_at(rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len()));
         n.push(digits.parse().ok()?);
-        rest = after.trim_start_matches(['-', '/', '.', '年', '月', '日', '号', ' ']);
+        rest = after.trim_start();
+        let all = n.len() == if n[0] > 31 { 3 } else { 2 };
+        let units: &[char] = match (all, in_words) {
+            (false, _) => &['-', '/', '.', '年', '月'],
+            (true, true) => &['日', '号'],
+            (true, false) => &[],
+        };
+        in_words = rest.starts_with('月');
+        rest = rest.strip_prefix(units).unwrap_or(rest).trim_start();
+        if all {
+            break;
+        }
     }
     let (m, d) = (n[n.len() - 2], n[n.len() - 1]);
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
@@ -771,7 +789,7 @@ pub fn for_chat(chat: u64, day: &str) -> String {
     }
     let mut open = OPEN.locked();
     if open.chat != chat {
-        *open = Open { chat, told: None, missed: false, forgets: 0 };
+        *open = Open { chat, told: None, missed: false, since: FORGETS.load(Ordering::SeqCst), forgets: 0 };
     }
     open.forgets = FORGETS.load(Ordering::SeqCst);
     open.told
@@ -860,11 +878,21 @@ impl Store {
     }
 }
 
+/// Whether the chat notes things down: not with the part about it emptied.
+fn notes(cfg: &Config) -> bool {
+    on(cfg) && !ai::part(&cfg.ai.prompts, "notes").trim().is_empty()
+}
+
+/// Whether what the user said sounds like something to remember.
+fn telling(said: &str) -> bool {
+    SIGNS.split('|').any(|w| said.contains(w))
+}
+
 /// Whether chat number `chat` has something left to note down that the user said before.
 pub fn missed(chat: u64) -> bool {
-    let cfg = cfg();
+    let on = notes(&cfg());
     let open = OPEN.locked();
-    open.chat == chat && open.missed && on(&cfg) && !ai::part(&cfg.ai.prompts, "notes").trim().is_empty()
+    on && open.chat == chat && open.missed
 }
 
 /// The chat's answer to what the user `said` came in, with `line` to remember (None: it didn't
@@ -900,7 +928,7 @@ fn settle(was: bool, said: &str, wrote: bool, found: bool, outside: bool) -> (bo
     let sure = found && !outside;
     // Told that something was left out and writing an empty line again, it means it.
     let settled = sure || (was && wrote && !outside);
-    (sure, !settled && (was || found || SIGNS.split('|').any(|w| said.contains(w))))
+    (sure, !settled && (was || found || telling(said)))
 }
 
 /// A chat, for memory to go over.
@@ -913,20 +941,36 @@ pub struct ChatLog {
     /// What the pet said to start the chat, if it did.
     #[serde(default)]
     pub opener: String,
+    /// The day, in words.
+    #[serde(default)]
+    pub today: String,
+    /// The chat was closed on a reply that hadn't come to its end, where it notes things down.
+    #[serde(default)]
+    pub cut: bool,
 }
 
 /// Chat number `chat` closed on `day`. With something left to note down (`missed`), it is gone
-/// over once.
+/// over once; not if everything was forgotten during it, which it would bring back.
 pub async fn merge(app: AppHandle, chat: u64, log: ChatLog, day: String) {
     let config = cfg();
-    if !missed(chat) {
+    let cut = log.cut && log.turns.iter().rfind(|t| t.role == "user").is_some_and(|t| telling(&t.text));
+    if !notes(&config) || !(cut || missed(chat)) {
         return;
     }
-    let _running = Running::new();
-    OPEN.locked().missed = false;
     let forgets = FORGETS.load(Ordering::SeqCst);
+    {
+        let mut open = OPEN.locked();
+        if open.chat == chat {
+            open.missed = false;
+            if open.since != forgets {
+                return;
+            }
+        }
+    }
+    let _running = Running::new();
     let system = format!(
-        "下面是一只桌宠（“你”）和用户的聊天，里面可能有该记住却没记下的事。今天是 {day}。找出来，只输出 <m> 那一行，写法是这样：\n{}\n\n已经记着的：\n{}",
+        "下面是一只桌宠（“你”）和用户的聊天，里面可能有该记住却没记下的事。今天是{}。找出来，只输出 <m> 那一行，写法是这样：\n{}\n\n已经记着的：\n{}",
+        log.today,
         ai::part(&config.ai.prompts, "notes"),
         with(|s| s.told()).unwrap_or_default()
     );
@@ -1124,7 +1168,11 @@ async fn tidy(config: &Config, day: &str) -> Result<(), String> {
         if FORGETS.load(Ordering::SeqCst) != forgets {
             return Err(String::new());
         }
-        s.rearrange(&text, day)?;
+        if let Err(e) = s.rearrange(&text, day, &cards) {
+            // Not asked again until something else changes.
+            s.state.changes = 0;
+            return Err(e);
+        }
         let st = &mut s.state;
         st.pending.retain(|d, _| !days.contains_key(d));
         st.changes = 0;
@@ -1142,18 +1190,23 @@ fn numbers(s: &str) -> Option<Vec<u64>> {
 }
 
 impl Store {
-    /// Makes the changes the model asked for. Cards the user wrote or changed meanwhile stay.
-    fn rearrange(&mut self, text: &str, day: &str) -> Result<(), String> {
+    /// Makes the changes the model asked for, having `seen` the cards. Those changed meanwhile
+    /// stay, and what the user wrote.
+    fn rearrange(&mut self, text: &str, day: &str, seen: &[Card]) -> Result<(), String> {
         let mut cards = self.state.cards.clone();
         let mut gone = 0;
-        let at = |cards: &[Card], id: u64| cards.iter().position(|c| c.id == id && !c.mine);
+        let changed: Vec<u64> = cards.iter().filter(|c| !seen.iter().any(|s| (s.id, &s.text) == (c.id, &c.text))).map(|c| c.id).collect();
+        let at = |cards: &[Card], id: u64| cards.iter().position(|c| c.id == id && !c.mine && !changed.contains(&id));
         for line in text.lines().map(str::trim) {
             let mut drop = Vec::new();
             if let Some(ids) = line.strip_prefix('删').and_then(numbers) {
+                gone += ids.iter().filter(|id| at(&cards, **id).is_some()).count();
                 drop = ids;
             } else if let Some((ids, new)) = line.strip_prefix('合').and_then(|l| l.split_once(['：', ':'])) {
-                let new: String = new.trim().chars().take(CARD_MAX).collect();
-                let Some(mut ids) = numbers(ids).filter(|ids| !ids.is_empty() && !new.is_empty()) else { continue };
+                // Its kind may be copied along.
+                let new: String = marked(new).map_or(new.trim(), |(_, new)| new).chars().take(CARD_MAX).collect();
+                // One card has no room for what many say.
+                let Some(mut ids) = numbers(ids).filter(|ids| (1..=8).contains(&ids.len()) && !new.is_empty()) else { continue };
                 let Some(i) = at(&cards, ids.remove(0)) else { continue };
                 // A plan's day is kept apart from what it is.
                 cards[i].text = match leading_date(&new, day) {
@@ -1165,7 +1218,6 @@ impl Store {
             for id in drop {
                 if let Some(i) = at(&cards, id) {
                     cards.remove(i);
-                    gone += 1;
                 }
             }
         }
@@ -1187,14 +1239,14 @@ impl Store {
 
 // ---------------------------------------------------------------- topics and settings
 
-/// Something to bring up by itself on `day`: a plan that is over (one for today, in the
-/// `evening` only), or, with `wonder`, a question about the user while it knows little.
-pub fn topic(day: &str, evening: bool, wonder: bool) -> Option<String> {
+/// Something to bring up by itself on `day`: a plan whose day is over, or, with `wonder`, a
+/// question about the user while it knows little.
+pub fn topic(day: &str, wonder: bool) -> Option<String> {
     let config = cfg();
     if !on(&config) || !config.memory.proactive {
         return None;
     }
-    with(|s| s.topic(day, evening, wonder)).flatten()
+    with(|s| s.topic(day, wonder)).flatten()
 }
 
 /// Everything the settings page shows.
@@ -1324,7 +1376,7 @@ mod tests {
     #[test]
     fn a_long_text_is_gone_over_by_its_ends() {
         let turn = |role: &str, text: String| ai::Turn { role: role.into(), text, ..Default::default() };
-        let log = |turns| ChatLog { turns, private: false, opener: String::new() };
+        let log = |turns| ChatLog { turns, private: false, opener: String::new(), today: String::new(), cut: false };
         let long = format!("帮我看看这段日志：{}最后报错了", "行".repeat(50_000));
         let text = chat_text(&log(vec![turn("user", long), turn("assistant", "好".into()), turn("user", "谢谢".into())]));
         assert!(text.starts_with("用户：帮我看看这段日志") && text.contains("最后报错了") && text.ends_with("用户：谢谢"));
@@ -1347,7 +1399,9 @@ mod tests {
         // On disk already.
         assert!(std::fs::read_to_string(s.dir.join("state.json")).unwrap().contains("小白"));
         // The same again changes nothing; changed, it takes the old one's place.
-        assert!(!s.take(lines("我 养了只猫叫小白", TODAY)));
+        let changes = s.state.changes;
+        assert!(!s.take(lines("我 养了只猫叫小白\n约 12-08 面试", TODAY)));
+        assert_eq!((s.state.changes, s.state.cards[2].ask.as_str()), (changes, "面试顺利吗？"));
         assert!(s.take(lines("我 不喜欢喝咖啡\n我 喜欢喝咖啡", TODAY)));
         assert!(texts(&s).contains(&"喜欢喝咖啡") && !texts(&s).contains(&"不喜欢喝咖啡"));
         // However it is put right, what is so now stays.
@@ -1361,7 +1415,16 @@ mod tests {
         assert!(s.take(lines("忘 12-08 面试\n忘 猫叫小黑", TODAY)));
         assert!(!texts(&s).contains(&"用户家里养了只猫叫小黑") && texts(&s).contains(&"用户家里养了只猫叫小白"));
         assert!(s.state.cards.iter().any(|c| c.due == "2026-12-15") && !s.state.cards.iter().any(|c| c.due == "2026-12-08"));
-        assert!(!s.take(lines("忘 喜欢滑雪", TODAY)));
+        assert!(!s.take(lines("忘 喜欢滑雪\n忘 12-08 面试\n忘 喜欢喝咖啡", TODAY)));
+        // Much alike, and not the same.
+        let n = s.state.cards.len();
+        s.take(lines(
+            "我 爱喝茶\n我 爱喝奶茶\n我 用户对青霉素过敏\n我 用户妈妈对青霉素过敏\n我 在写 C++\n我 在写 C#\n规 别发 😂\n规 别发 🙏",
+            TODAY,
+        ));
+        assert_eq!(s.state.cards.len(), n + 8);
+        // Which of them isn't clear: none.
+        assert!(!s.take(lines("忘 青霉素", TODAY)));
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
@@ -1406,6 +1469,10 @@ mod tests {
         assert_eq!(day("01-05 2 点体检").as_deref(), Some("2027-01-05|2 点体检"));
         assert_eq!(day("12-01 搬家").as_deref(), Some("2026-12-01|搬家"));
         assert_eq!(leading_date("12-30 体检", "2027-01-03").unwrap().0, "2026-12-30");
+        for what in ["年会", "日语考试", "月考", "号召", ".NET 培训"] {
+            assert_eq!(day(&format!("12-08 {what}")), Some(format!("2026-12-08|{what}")));
+        }
+        assert_eq!(day("12月8号 日语考试").as_deref(), Some("2026-12-08|日语考试"));
         assert_eq!(day("下周面试"), None);
         assert_eq!(day("13-40 x"), None);
         assert_eq!(date_in("用户 3 天后的 12 月 8 日有面试", TODAY).as_deref(), Some("2026-12-08"));
@@ -1460,10 +1527,9 @@ mod tests {
     fn it_asks_when_the_day_is_over() {
         let mut s = store_in("topic");
         s.take(lines("约 12-08 面试｜面试顺利吗？", TODAY));
-        assert_eq!(s.topic("2026-12-07", true, false), None);
-        assert_eq!(s.topic("2026-12-08", false, false), None);
-        assert_eq!(s.topic("2026-12-08", true, false).as_deref(), Some("面试顺利吗？"));
-        assert_eq!(s.topic("2026-12-10", true, false), None);
+        assert_eq!(s.topic("2026-12-08", false), None);
+        assert_eq!(s.topic("2026-12-09", false).as_deref(), Some("面试顺利吗？"));
+        assert_eq!(s.topic("2026-12-10", false), None);
         assert_eq!((s.state.cards[0].kind, s.state.cards[0].text.as_str()), (Kind::Recent, "12-08 面试"));
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
@@ -1471,7 +1537,7 @@ mod tests {
     #[test]
     fn it_asks_less_when_nobody_answers() {
         let mut s = store_in("wonder");
-        let mut asked = |day: &str| s.topic(day, false, true).is_some();
+        let mut asked = |day: &str| s.topic(day, true).is_some();
         assert!(asked("2026-12-01") && !asked("2026-12-03") && asked("2026-12-04"));
         // Twice unanswered: twice as long; three times: two weeks.
         assert!(!asked("2026-12-07") && asked("2026-12-10"));
@@ -1484,18 +1550,26 @@ mod tests {
         let mut s = store_in("tidy");
         s.take(lines("我 养了只猫\n我 猫的名字是小白\n约 12-08 面试｜顺利吗？\n近 在加班\n我 爱喝茶", TODAY));
         s.state.cards[4].mine = true;
-        s.rearrange("合 1 2：养了只猫叫小白\n合 3：12-08 去面试\n删 4\n删 5\n合 5 次加班：x\n近 常忙到凌晨\n规 别的", TODAY).unwrap();
+        let tidy = |s: &mut Store, text: &str| s.rearrange(text, TODAY, &s.state.cards.clone());
+        tidy(&mut s, "合 1 2：养了只猫叫小白\n合 3：约 12-08 去面试\n删 4\n删 5\n合 5 次加班：x\n近 常忙到凌晨\n规 别的").unwrap();
         assert_eq!(texts(&s), ["养了只猫叫小白", "去面试", "爱喝茶", "常忙到凌晨"]);
         assert_eq!(s.state.cards[1].due, "2026-12-08");
-        s.rearrange("无", TODAY).unwrap();
+        tidy(&mut s, "无").unwrap();
         assert_eq!(s.state.cards.len(), 4);
         // Most of it gone is a misunderstanding.
         for i in 0..10 {
             s.push(Card { text: format!("第 {i} 件事"), ..Default::default() });
         }
         let ids: Vec<String> = s.state.cards.iter().map(|c| c.id.to_string()).collect();
-        assert!(s.rearrange(&format!("删 {}", ids.join(" ")), TODAY).is_err());
+        assert!(tidy(&mut s, &format!("删 {}", ids.join(" "))).is_err());
         assert_eq!(s.state.cards.len(), 14);
+        // Putting many together isn't; and what changed since it looked stays.
+        let seen = s.state.cards.clone();
+        s.state.cards[13].text = "改过了".into();
+        let last = seen[13].id;
+        s.rearrange(&format!("合 {}：许多事\n合 {} {}：别的事\n删 {last}", ids[4..9].join(" "), ids[9], ids[10]), TODAY, &seen).unwrap();
+        assert_eq!(s.state.cards.len(), 9);
+        assert_eq!(texts(&s)[8], "改过了");
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
@@ -1508,6 +1582,10 @@ mod tests {
         // A chat doesn't change what the user wrote.
         s.take(lines("我 养了两只猫呀", TODAY));
         assert_eq!(texts(&s), ["养了两只猫"]);
+        // Put right in a chat, both are there.
+        s.take(lines("我 没养两只猫", TODAY));
+        assert_eq!(texts(&s), ["养了两只猫", "没养两只猫"]);
+        s.take(lines("忘 没养两只猫", TODAY));
         s.edit(Edit::Drop { id: 1 });
         assert!(s.state.cards.is_empty());
         s.edit(Edit::Undo);

@@ -583,8 +583,8 @@ async fn memory_dream(day: String, why: String, app: AppHandle) {
 
 /// Something for the pet to bring up (`memory::topic`).
 #[tauri::command]
-fn memory_topic(day: String, evening: bool, wonder: bool) -> Option<String> {
-    memory::topic(&day, evening, wonder)
+fn memory_topic(day: String, wonder: bool) -> Option<String> {
+    memory::topic(&day, wonder)
 }
 
 #[tauri::command]
