@@ -230,6 +230,10 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
         Ok(false)
     })
     .await?;
+    // DashScope tells of a search only in the usage. Without any, there may have been one.
+    if search && matches!(t.search, Search::Body(_)) && (used.is_null() || used["x_tools"]["search"].is_object()) {
+        out.searched("search");
+    }
     usage::add(&used);
     if let Some(full) = cut {
         let wrote = text.chars().count() + reasoning.chars().count();

@@ -269,7 +269,7 @@ struct Ended {
 /// the number of the chat, whose pages it may open (`SEEN`); `looked`, that the chat
 /// looked at the screen in an earlier turn.
 /// `links`: the provider may open links this turn (see `Kit::links`).
-/// `notes`: it was told to write the line about memory. `setting`: it gets the settings tool.
+/// `hidden`: it may write the line about memory. `setting`: it gets the settings tool.
 #[allow(clippy::too_many_arguments)]
 async fn converse(
     app: &AppHandle,
@@ -283,7 +283,7 @@ async fn converse(
     exa: Option<&str>,
     search: bool,
     links: bool,
-    notes: bool,
+    hidden: bool,
     setting: bool,
 ) -> Result<Ended, Fail> {
     let mut msgs: Vec<Value> = history
@@ -310,7 +310,7 @@ async fn converse(
     // provider search that ran out of steps (`paused`) starts another round with nothing
     // of ours run, and a turn like that can still be started over put shorter.
     let mut ran = false;
-    let mut out = Speaker { app: Some(app), id, aside: Aside::new(notes), ..Default::default() };
+    let mut out = Speaker { app: Some(app), id, aside: Aside::new(hidden), ..Default::default() };
     let deep = exa.is_some_and(|k| !k.is_empty());
     let mut kit = Kit { shot: eye.is_some(), exa: exa.is_some(), deep, search, links: search && links, setting };
     // A model that turns tools down turns the provider's search down too where that is
@@ -409,6 +409,10 @@ async fn converse(
         if round.calls.is_empty() {
             if round.refused && !round.wrote {
                 out.say("这个我不太方便聊～");
+            }
+            // All it wrote was the line about memory.
+            if !out.wrote && out.aside.got.as_ref().is_some_and(|m| !m.trim().is_empty()) {
+                out.tell("好，知道啦～");
             }
             let outside = out.online || shots > 0 || calls > 0;
             return Ok(Ended { refused: round.refused, noted: out.aside.got, outside });
@@ -603,6 +607,8 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                 let persona = persona_prompt(&ai);
                 // Nothing new is noted down with the part about it emptied.
                 let notes = !memory.trim().is_empty() && !part(&ai.prompts, "notes").trim().is_empty();
+                // Turned off during the chat, the model still sees itself write the line.
+                let hidden = notes || history.iter().any(|h| h.tail.contains("<m>"));
                 // The settings tool, with a model that does tools.
                 let mut setting = !knows(&NO_TOOLS, &model);
                 let mut history = history;
@@ -614,7 +620,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                     let facts =
                         Facts { nickname: &talk.nickname, birthday: &talk.birthday, now: &talk.now, memory: &memory, opener: &talk.opener };
                     let system = system_prompt(&ai.prompts, &ai.identity, &persona, &facts, setting, sight, web);
-                    match converse(&app, id, chat, &t, &system, &history, tool_eye, looked, exa, search, links, notes, setting).await {
+                    match converse(&app, id, chat, &t, &system, &history, tool_eye, looked, exa, search, links, hidden, setting).await {
                         // Turned down for the search, or for offering the screenshot tool:
                         // once more without it. Each goes once, so this ends.
                         Err(Fail::NoSearch) => {
@@ -833,6 +839,31 @@ mod tests {
         // Left to the model: nothing about it goes out (a gateway turned "none" down).
         assert!(!asked("").contains("reasoning_effort"));
         assert!(asked("high").contains(r#""reasoning_effort":"high""#));
+    }
+
+    #[test]
+    fn a_search_told_of_in_the_usage_counts() {
+        // Whether it went online, by the last piece of the reply.
+        let online = |usage: &str| {
+            let end = format!(
+                "data: {{\"choices\":[]{usage}}}
+
+data: [DONE]
+
+"
+            );
+            let (port, _rx) = answer(move |_| http("200 OK", &end));
+            let mut t = target(&at(port, ""), "test-local", true).unwrap();
+            t.search = Search::Body("{}");
+            let mut out = Speaker::default();
+            let kit = Kit { shot: false, exa: false, deep: false, search: true, links: false, setting: false };
+            assert!(tauri::async_runtime::block_on(send(&t, "s", &[], kit, false, &mut out)).is_ok());
+            out.online
+        };
+        assert!(online(r#","usage":{"prompt_tokens":9,"x_tools":{"search":{"count":1}}}"#));
+        assert!(!online(r#","usage":{"prompt_tokens":9}"#));
+        // Nothing to tell by.
+        assert!(online(""));
     }
 
     #[test]

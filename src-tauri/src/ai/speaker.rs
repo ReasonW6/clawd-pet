@@ -25,18 +25,15 @@ pub fn tag_start(s: &str, tag: &str) -> usize {
     (1..tag.len()).rev().find(|&k| tag.is_char_boundary(k) && s.ends_with(&tag[..k])).unwrap_or(0)
 }
 
-/// Whether what comes after `before` is in code: right after a backtick, or in a code block.
-pub fn talks_in_code(before: &str) -> bool {
-    before.ends_with('`') || before.matches("```").count() % 2 == 1
-}
-
 /// Whether a `</think>` after `before` (the round's text up to it) is the reply talking
 /// about the tags rather than the end of thinking the chat template opened: it is in
 /// code, right after a backtick or inside a code block, or an opening tag was written
 /// in code before it ("`<think>.*?</think>`"). Thinking itself may name a tag too, but
 /// in plain words, which still counts as thinking.
 fn talks_of_tags(before: &str) -> bool {
-    talks_in_code(before) || THOUGHT_TAGS.iter().any(|(open, _)| before.contains(&format!("`{open}")))
+    before.ends_with('`')
+        || before.matches("```").count() % 2 == 1
+        || THOUGHT_TAGS.iter().any(|(open, _)| before.contains(&format!("`{open}")))
 }
 
 /// Takes the thinking out of one round's text as it streams in. Thinking counts only at
@@ -157,7 +154,7 @@ impl Speaker<'_> {
         if back {
             self.unsay();
         }
-        let s = self.aside.feed(&s, &self.said);
+        let s = self.aside.feed(&s, &self.said[self.mark.0..]);
         self.tell(&s);
     }
 
@@ -191,7 +188,7 @@ impl Speaker<'_> {
     /// After a round: gives out what was held back in case it began a tag.
     pub fn end(&mut self) {
         let rest = self.thoughts.finish();
-        let rest = self.aside.feed(&rest, &self.said) + &self.aside.finish();
+        let rest = self.aside.feed(&rest, &self.said[self.mark.0..]) + &self.aside.finish();
         self.tell(&rest);
         self.settle();
     }
@@ -335,6 +332,17 @@ mod tests {
         // Not written, or written about.
         assert_eq!(heard(&["a < b", "\n\n<b>"]), ("a < b\n\n<b>".to_owned(), None));
         assert_eq!(heard(&["用 `<m>` 就行"]), ("用 `<m>` 就行".to_owned(), None));
+        assert_eq!(heard(&["用 `std::array<", "m>` 就行。\n<m></m>"]), got("用 `std::array<m>` 就行。", ""));
+        assert_eq!(heard(&["没有 <m> 这个标签。\n<m></m>"]), got("没有 <m> 这个标签。", ""));
+        assert_eq!(heard(&["没有 <m> 这个标签"]), ("没有 <m> 这个标签".to_owned(), None));
+        assert_eq!(heard(&["用 <m> 和 </m> 包起来"]), ("用 <m> 和 </m> 包起来".to_owned(), None));
+        assert_eq!(heard(&["```\n<m>a</m>\n```\n好\n<m></m>"]), got("```\n<m>a</m>\n```\n好", ""));
+        // After code, or code that never ended.
+        assert_eq!(heard(&["跑 `npm test` <m></m>"]), got("跑 `npm test`", ""));
+        assert_eq!(heard(&["```\nnpm test\n```<m>我 用 npm</m>"]), got("```\nnpm test\n```", "我 用 npm"));
+        assert_eq!(heard(&["```\nnpm test\n<m>我 用 npm</m>"]), got("```\nnpm test", "我 用 npm"));
+        // Begun and never ended, the reply is still the reply.
+        assert_eq!(heard(&["<m>\n你好", "呀"]).0, "你好呀");
         // Thinking taken back takes its line along.
         assert_eq!(heard(&["想想 <m>我 x</m>", "</think>好", "<m></m>"]), got("好", ""));
         // Not told to write it: just text.

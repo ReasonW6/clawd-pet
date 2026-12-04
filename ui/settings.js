@@ -1621,13 +1621,18 @@ function memoryCard(c, on) {
   text.onblur = () => {
     const said = text.textContent.trim();
     if (c.id && said && said !== c.text) editMemory({ op: "change", id: c.id, text: said });
-    else if (!c.id && said) editMemory({ op: "add", kind: c.kind, text: said, day: memDay() });
-    else showMemory();
+    else if (!c.id && said) {
+      // Once: until the page shows it again, it has no id to change it by.
+      text.contentEditable = "false";
+      editMemory({ op: "add", kind: c.kind, text: said, day: memDay() });
+    } else showMemory();
   };
   if (on && c.id) {
     row.append(
       removeButton(() => {
         $("memory-undo").hidden = false;
+        // Taking the focus along, which would keep the cards from being shown again.
+        row.remove();
         editMemory({ op: "drop", id: c.id });
       }),
     );

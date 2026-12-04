@@ -99,10 +99,11 @@ pub fn persona_prompt(ai: &AiConfig) -> String {
     ai.persona_prompts.get(preset.id).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| preset.prompt.to_owned())
 }
 
-/// What the persona is called.
-pub fn persona_name(ai: &AiConfig) -> &str {
-    let mine = ai.custom_personas.iter().find(|p| p.id == ai.persona).map(|p| p.name.trim());
-    mine.unwrap_or_else(|| PERSONAS.iter().find(|p| p.id == ai.persona).unwrap_or(&PERSONAS[0]).name)
+/// What the persona is called: a preset by its name, unless the user rewrote it into something
+/// else, and the user's own as just that.
+pub fn persona_name(ai: &AiConfig) -> &'static str {
+    let now = persona_prompt(ai);
+    PERSONAS.iter().find(|p| p.prompt == now).map_or("你人设", |p| p.name)
 }
 
 /// A piece of the chat's prompt (besides the identity and the persona) that the user
@@ -133,7 +134,7 @@ const P_RULES: &str = "说话像发消息，说完就停：\n\
 
 // What goes after each of the user's messages (brief.rs). Close to the end of what the model
 // reads, where it counts most: the rules alone, far above, didn't keep replies short.
-const P_HINT_CHAT: &str = "{人设}口吻，像发消息一样短";
+const P_HINT_CHAT: &str = "{人设}的口吻，像发消息一样短";
 const P_HINT_ANSWER: &str = "先给答案，说清楚就停";
 
 const P_NICKNAME: &str = "- 你管用户叫“{称呼}”。";
@@ -178,7 +179,7 @@ pub const PROMPTS: &[PromptPart] = &[
     PromptPart { key: "birthday", group: "守则", name: "生日", when: "设了生日时；{生日} 写成「3 月 15 日」", text: P_BIRTHDAY },
     PromptPart { key: "now", group: "守则", name: "现在的时间", when: "总是；{现在} 是开聊那天的日期和星期", text: P_NOW },
     PromptPart { key: "opener", group: "守则", name: "先开口", when: "聊天是它先开的口时；{开场白} 是它说的那句", text: P_OPENER },
-    PromptPart { key: "hintChat", group: "每句话的提醒", name: "闲聊", when: "附在用户的话后面；{人设} 是人设的名字", text: P_HINT_CHAT },
+    PromptPart { key: "hintChat", group: "每句话的提醒", name: "闲聊", when: "附在用户的话后面；{人设} 是预设人设的名字，自己写的是「你人设」", text: P_HINT_CHAT },
     PromptPart { key: "hintAnswer", group: "每句话的提醒", name: "问事", when: "用户在问什么、要命令或代码时，附在后面", text: P_HINT_ANSWER },
     PromptPart { key: "settingOff", group: "改设置", name: "改不了设置", when: "模型不支持工具调用时", text: SETTING_OFF },
     PromptPart { key: "sight", group: "看屏幕", name: "能看屏幕", when: "打开「允许它看屏幕」时", text: P_SIGHT },

@@ -63,8 +63,6 @@ const KINDS: &[(Kind, char, &str, usize)] = &[
 
 /// How long a card is, at most, in characters.
 const CARD_MAX: usize = 100;
-/// Cards this much alike say the same. "养了只猫叫小白" and "养了只猫叫小黑" aren't.
-const SAME: f64 = 0.85;
 /// Days something recent is kept without coming up again, and counts by day too.
 const RECENT_DAYS: i64 = 14;
 /// Days after its date a plan may still be asked about; then it goes.
@@ -198,6 +196,9 @@ struct State {
     wondered: bool,
     /// `QUESTIONS` asked so far.
     questions: usize,
+    /// Changes earlier versions had yet to write into the note.
+    #[serde(skip_serializing)]
+    memos: Vec<Value>,
 }
 
 struct Store {
@@ -218,11 +219,13 @@ struct Open {
     told: Option<String>,
     /// Something the user said sounded worth remembering and wasn't noted down.
     missed: bool,
+    /// `FORGETS` as the latest message was sent.
+    forgets: u64,
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
 static CONFIG: OnceLock<Arc<Mutex<Config>>> = OnceLock::new();
-static OPEN: Mutex<Open> = Mutex::new(Open { chat: 0, told: None, missed: false });
+static OPEN: Mutex<Open> = Mutex::new(Open { chat: 0, told: None, missed: false, forgets: 0 });
 /// Times everything was forgotten: a request that started before then brings nothing back.
 static FORGETS: AtomicU64 = AtomicU64::new(0);
 /// Tidying from the settings page's button is asked for and not over: the page shows it
@@ -299,21 +302,38 @@ impl Store {
     fn take_note(&mut self, note: &str) {
         self.state.note_taken = true;
         let today = self.state.bond.last_day.clone();
-        for section in note.split('【').skip(1) {
-            let Some((name, text)) = section.split_once('】') else { continue };
+        let soon = |due: &String| day_number(due).zip(day_number(&today)).is_some_and(|(due, now)| (0..183).contains(&(due - now)));
+        let mut cards = Vec::new();
+        for (i, section) in note.split('【').enumerate() {
+            // The user may have written anything into it.
+            let (name, text) = section.split_once('】').filter(|_| i > 0).unwrap_or(("", section));
             let kind = match name {
                 "相处约定" => Kind::Rule,
                 "最近" => Kind::Recent,
                 "我们之间" => Kind::Us,
                 _ => Kind::About,
             };
-            for line in text.split(['。', '\n']).map(str::trim).filter(|l| !l.is_empty() && !l.contains("（暂无）")) {
-                let mut card = Card { kind, text: line.chars().take(CARD_MAX).collect(), day: today.clone(), ..Default::default() };
+            for text in pieces(text).into_iter().filter(|l| !l.contains("（暂无）")) {
+                let mut card = Card { kind, day: today.clone(), ..Default::default() };
                 // Plans were in with the rest: one still to come isn't to go after two weeks.
-                if let Some(due) = (kind == Kind::Recent).then(|| date_in(line, &today)).flatten().filter(|d| *d >= today) {
+                if let Some(due) = (kind == Kind::Recent).then(|| date_in(&text, &today)).flatten().filter(soon) {
                     (card.kind, card.due) = (Kind::Plan, due);
                 }
-                self.push(card);
+                cards.push(Card { text, ..card });
+            }
+        }
+        // Put in order the first night if they are too many for the chat.
+        self.state.changes += u32::from(!cards.is_empty());
+        // The first of them, who the user is, as the latest: the chat is told those first.
+        for card in cards.into_iter().rev() {
+            self.push(card);
+        }
+        for memo in std::mem::take(&mut self.state.memos) {
+            let text = memo["text"].as_str().unwrap_or_default();
+            if memo["action"] == "forget" {
+                self.forget_card(text);
+            } else if !text.is_empty() {
+                self.push(Card { text: text.to_owned(), day: today.clone(), ..Default::default() });
             }
         }
     }
@@ -327,8 +347,8 @@ impl Store {
     /// changed anything.
     fn add(&mut self, card: Card) -> bool {
         self.changed();
-        let same = self.state.cards.iter_mut().filter(|c| c.kind == card.kind).map(|c| (alike(&c.text, &card.text), c));
-        let Some((_, old)) = same.filter(|(n, _)| *n >= SAME).max_by(|a, b| a.0.total_cmp(&b.0)) else {
+        let old = self.state.cards.iter_mut().find(|c| c.kind == card.kind && c.due == card.due && same(&c.text, &card.text));
+        let Some(old) = old else {
             self.push(card);
             return true;
         };
@@ -338,16 +358,16 @@ impl Store {
             old.again.push(card.day.clone());
         }
         old.day = card.day;
-        let new = !old.mine && (&old.text, &old.due, &old.ask) != (&card.text, &card.due, &card.ask);
+        let new = !old.mine && (&old.text, &old.ask) != (&card.text, &card.ask);
         if new {
-            (old.text, old.due, old.ask) = (card.text, card.due, card.ask);
+            (old.text, old.ask) = (card.text, card.ask);
         }
         new || again
     }
 
     /// Forgets the card that `what` is about, if there is one.
     fn forget_card(&mut self, what: &str) -> bool {
-        let found = self.state.cards.iter().enumerate().map(|(i, c)| (covers(&c.text, what), i));
+        let found = self.state.cards.iter().enumerate().map(|(i, c)| (covers(&c.line(), what), i));
         let Some((_, i)) = found.filter(|(n, _)| *n >= 0.6).max_by(|a, b| a.0.total_cmp(&b.0)) else { return false };
         self.state.cards.remove(i);
         self.changed();
@@ -366,13 +386,11 @@ impl Store {
         let old = |d: &str, n| day_number(d).is_some_and(|d| today - d > n);
         let st = &mut self.state;
         let before = (st.cards.len(), st.pending.len());
-        st.cards.retain(|c| {
-            c.mine
-                || match c.kind {
-                    Kind::Recent => !old(&c.day, RECENT_DAYS),
-                    Kind::Plan => !old(&c.due, ASK_DAYS),
-                    _ => true,
-                }
+        st.cards.retain(|c| match c.kind {
+            Kind::Recent => c.mine || !old(&c.day, RECENT_DAYS),
+            // A day that is over is over, whoever wrote it.
+            Kind::Plan => !old(&c.due, ASK_DAYS),
+            _ => true,
         });
         st.pending.retain(|d, _| !old(d, RECENT_DAYS));
         self.dirty |= before != (st.cards.len(), st.pending.len());
@@ -421,7 +439,7 @@ impl Store {
             if let Some(c) = st.cards.iter_mut().find(over) {
                 // Asked: from now on it is something that was.
                 let ask = std::mem::take(&mut c.ask);
-                (c.text, c.kind) = (c.line(), Kind::Recent);
+                (c.text, c.kind, c.mine) = (c.line(), Kind::Recent, false);
                 c.day = day.to_owned();
                 c.due.clear();
                 st.follow_up.asked(day);
@@ -479,16 +497,37 @@ fn changed(app: &AppHandle) {
 
 // ---------------------------------------------------------------- comparing
 
+/// The sentences of a text, long ones cut at their commas to fit a card each.
+fn pieces(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for sentence in text.split(['。', '\n']) {
+        let mut piece = String::new();
+        for part in sentence.trim().split_inclusive(['，', '；', ',', ';']) {
+            if !piece.is_empty() && piece.chars().count() + part.chars().count() > CARD_MAX {
+                out.push(std::mem::take(&mut piece));
+            }
+            piece.push_str(part);
+        }
+        out.push(piece);
+    }
+    out.retain(|p| !p.is_empty());
+    out
+}
+
 /// Every two characters in a row, without punctuation.
 fn pairs(s: &str) -> BTreeSet<(char, char)> {
     let c: Vec<char> = s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
     c.windows(2).map(|w| (w[0], w[1])).collect()
 }
 
-/// How alike two texts are, 0 to 1.
-fn alike(a: &str, b: &str) -> f64 {
-    let (a, b) = (pairs(a), pairs(b));
-    2.0 * a.intersection(&b).count() as f64 / (a.len() + b.len()).max(1) as f64
+/// Whether two texts say the same, or one takes back the other: one only has a few characters
+/// more. "养了只猫叫小白" and "养了只猫叫小黑" don't.
+fn same(a: &str, b: &str) -> bool {
+    let letters = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<Vec<char>>();
+    let (a, b) = (letters(a), letters(b));
+    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
+    let mut rest = long.iter();
+    long.len() - short.len() <= short.len() / 4 && short.iter().all(|c| rest.any(|x| x == c))
 }
 
 /// How much of `what` is in `text`, 0 to 1.
@@ -523,7 +562,8 @@ fn known(bond: &Bond, day: &str) -> i64 {
 }
 
 /// The day `s` starts with ("12-08", "12 月 8 日", "2026-12-08"), and what comes after it.
-/// Without a year it is this year's, or next year's if that was long ago.
+/// Without a year it is the first that isn't long ago: in December, a day in January is next
+/// year's; in January, one in December was last month.
 fn leading_date<'a>(s: &'a str, today: &str) -> Option<(String, &'a str)> {
     let mut rest = s.trim_start();
     let mut n: Vec<u32> = Vec::new();
@@ -539,11 +579,9 @@ fn leading_date<'a>(s: &'a str, today: &str) -> Option<(String, &'a str)> {
     if n.len() == 3 {
         return Some((format!("{:04}-{m:02}-{d:02}", n[0]), rest));
     }
-    let year: u32 = today.get(..4)?.parse().ok()?;
-    let day = format!("{year:04}-{m:02}-{d:02}");
-    // In December, a day in January is next year's; one last week was last week.
-    let long_ago = day_number(today)? - day_number(&day)? > 60;
-    Some((if long_ago { format!("{:04}-{m:02}-{d:02}", year + 1) } else { day }, rest))
+    let (year, now) = (today.get(..4)?.parse::<i32>().ok()?, day_number(today)?);
+    let mut days = (year - 1..=year + 1).map(|y| format!("{y:04}-{m:02}-{d:02}"));
+    days.find(|day| day_number(day).is_some_and(|n| now - n <= 60)).map(|day| (day, rest))
 }
 
 /// A day written like "12 月 8 日" anywhere in `text`.
@@ -733,8 +771,9 @@ pub fn for_chat(chat: u64, day: &str) -> String {
     }
     let mut open = OPEN.locked();
     if open.chat != chat {
-        *open = Open { chat, told: None, missed: false };
+        *open = Open { chat, told: None, missed: false, forgets: 0 };
     }
+    open.forgets = FORGETS.load(Ordering::SeqCst);
     open.told
         .get_or_insert_with(|| {
             with(|s| {
@@ -757,20 +796,26 @@ enum Line {
     Forget(String),
 }
 
+/// The letter a line to remember begins with and what comes after it. The letter by itself:
+/// "我们……" isn't about the user.
+fn marked(line: &str) -> Option<(char, &str)> {
+    const GAP: [char; 4] = [' ', '　', '：', ':'];
+    let line = line.trim().trim_start_matches(['-', '·', ' ']);
+    let mark = line.chars().next().filter(|c| *c == '忘' || KINDS.iter().any(|k| k.1 == *c))?;
+    line[mark.len_utf8()..].starts_with(GAP).then(|| (mark, line[mark.len_utf8()..].trim_matches(GAP)))
+}
+
+/// Whether a line is in the form the model was given for what to remember.
+pub fn is_note(line: &str) -> bool {
+    marked(line).is_some()
+}
+
 /// The lines of what the model wrote to remember, on `day`. Anything that isn't in the form
 /// it was given (ai/prompts.rs, "notes") is left out.
 fn lines(text: &str, day: &str) -> Vec<Line> {
-    const GAP: [char; 4] = [' ', '　', '：', ':'];
     let mut out = Vec::new();
-    for line in text.lines() {
-        let line = line.trim_start_matches(['-', '·', ' ']);
-        let Some(mark) = line.chars().next() else { continue };
-        let rest = &line[mark.len_utf8()..];
-        // The letter by itself: "我们……" isn't about the user.
-        if !rest.starts_with(GAP) {
-            continue;
-        }
-        let rest: String = rest.trim_matches(GAP).chars().take(CARD_MAX).collect();
+    for (mark, rest) in text.lines().filter_map(marked) {
+        let rest: String = rest.chars().take(CARD_MAX).collect();
         if ["", "无", "没有", "空"].contains(&rest.as_str()) {
             continue;
         }
@@ -799,8 +844,10 @@ fn lines(text: &str, day: &str) -> Vec<Line> {
 
 impl Store {
     /// Puts `lines` into the cards. Gives back whether that changed anything.
-    fn take(&mut self, lines: Vec<Line>) -> bool {
+    fn take(&mut self, mut lines: Vec<Line>) -> bool {
         let mut new = false;
+        // What isn't so any more goes first, for it not to take along what is so now.
+        lines.sort_by_key(|l| matches!(l, Line::Add(_)));
         for line in lines {
             new |= match line {
                 Line::Add(card) => self.add(card),
@@ -815,8 +862,9 @@ impl Store {
 
 /// Whether chat number `chat` has something left to note down that the user said before.
 pub fn missed(chat: u64) -> bool {
+    let cfg = cfg();
     let open = OPEN.locked();
-    open.chat == chat && open.missed
+    open.chat == chat && open.missed && on(&cfg) && !ai::part(&cfg.ai.prompts, "notes").trim().is_empty()
 }
 
 /// The chat's answer to what the user `said` came in, with `line` to remember (None: it didn't
@@ -828,16 +876,17 @@ pub fn noted(app: &AppHandle, chat: u64, day: &str, said: &str, line: Option<&st
         return false;
     }
     let found = lines(line.unwrap_or_default(), day);
-    let sure = {
+    let (sure, forgets) = {
         let mut open = OPEN.locked();
-        if open.chat != chat {
+        if open.chat != chat || open.forgets != FORGETS.load(Ordering::SeqCst) {
             return false;
         }
         let (sure, left) = settle(open.missed, said, line.is_some(), !found.is_empty(), outside);
         open.missed = left;
-        sure
+        (sure, open.forgets)
     };
-    let new = sure && with(|s| s.take(found)).unwrap_or(false);
+    // Under the store's lock, as forgetting is.
+    let new = sure && with(|s| FORGETS.load(Ordering::SeqCst) == forgets && s.take(found)).unwrap_or(false);
     if new {
         changed(app);
     }
@@ -870,7 +919,7 @@ pub struct ChatLog {
 /// over once.
 pub async fn merge(app: AppHandle, chat: u64, log: ChatLog, day: String) {
     let config = cfg();
-    if !on(&config) || !missed(chat) {
+    if !missed(chat) {
         return;
     }
     let _running = Running::new();
@@ -881,13 +930,22 @@ pub async fn merge(app: AppHandle, chat: u64, log: ChatLog, day: String) {
         ai::part(&config.ai.prompts, "notes"),
         with(|s| s.told()).unwrap_or_default()
     );
-    match ai::complete(&config.ai, &system, &chat_text(&log)).await {
+    let answer = ai::complete(&config.ai, &system, &chat_text(&log)).await;
+    // Turned off meanwhile.
+    if !on(&cfg()) {
+        return;
+    }
+    match answer {
         Ok(text) => {
             let found = lines(&text.replace("<m>", "\n").replace("</m>", "\n"), &day);
             // Under the store's lock, as forgetting is.
-            if with(|s| FORGETS.load(Ordering::SeqCst) == forgets && s.take(found)) == Some(true) {
-                changed(&app);
-            }
+            with(|s| {
+                if FORGETS.load(Ordering::SeqCst) == forgets {
+                    s.state.last_error.clear();
+                    s.take(found);
+                }
+            });
+            changed(&app);
         }
         Err(e) => fail(&app, e),
     }
@@ -1058,6 +1116,10 @@ async fn tidy(config: &Config, day: &str) -> Result<(), String> {
     let list: Vec<String> = cards.iter().map(|c| format!("{} {} {}", c.id, mark(c.kind), c.line())).collect();
     let user = format!("{}\n\n这些天发生的事（“你”是桌宠）：\n{}", list.join("\n"), days_text(&days));
     let text = ai::complete(&config.ai, &system, &user).await?;
+    // Turned off meanwhile.
+    if !on(&cfg()) {
+        return Err(String::new());
+    }
     with(|s| {
         if FORGETS.load(Ordering::SeqCst) != forgets {
             return Err(String::new());
@@ -1108,7 +1170,7 @@ impl Store {
             }
         }
         // It misunderstood: putting things in order doesn't lose most of them.
-        if gone > 5 && gone * 2 > self.state.cards.len() {
+        if gone > 2 && gone * 2 > self.state.cards.len() {
             return Err("这次整理要删掉一大半，没有采用".into());
         }
         self.state.cards = cards;
@@ -1288,11 +1350,17 @@ mod tests {
         assert!(!s.take(lines("我 养了只猫叫小白", TODAY)));
         assert!(s.take(lines("我 不喜欢喝咖啡\n我 喜欢喝咖啡", TODAY)));
         assert!(texts(&s).contains(&"喜欢喝咖啡") && !texts(&s).contains(&"不喜欢喝咖啡"));
-        // Another cat is another card.
-        assert!(s.take(lines("我 养了只猫叫小黑", TODAY)));
-        assert!(texts(&s).contains(&"养了只猫叫小白") && texts(&s).contains(&"养了只猫叫小黑"));
-        assert!(s.take(lines("忘 猫叫小白", TODAY)));
-        assert!(!texts(&s).contains(&"养了只猫叫小白") && texts(&s).contains(&"养了只猫叫小黑"));
+        // However it is put right, what is so now stays.
+        assert!(s.take(lines("我 不喜欢喝咖啡\n忘 喜欢喝咖啡", TODAY)));
+        assert!(texts(&s).contains(&"不喜欢喝咖啡") && !texts(&s).contains(&"喜欢喝咖啡"));
+        // Another cat is another card, and another day another plan.
+        assert!(s.take(lines("我 用户家里养了只猫叫小白\n我 用户家里养了只猫叫小黑\n约 12-15 面试", TODAY)));
+        assert!(texts(&s).contains(&"用户家里养了只猫叫小白") && texts(&s).contains(&"用户家里养了只猫叫小黑"));
+        assert_eq!(texts(&s).iter().filter(|t| **t == "面试").count(), 2);
+        // A plan goes by the line the chat is told.
+        assert!(s.take(lines("忘 12-08 面试\n忘 猫叫小黑", TODAY)));
+        assert!(!texts(&s).contains(&"用户家里养了只猫叫小黑") && texts(&s).contains(&"用户家里养了只猫叫小白"));
+        assert!(s.state.cards.iter().any(|c| c.due == "2026-12-15") && !s.state.cards.iter().any(|c| c.due == "2026-12-08"));
         assert!(!s.take(lines("忘 喜欢滑雪", TODAY)));
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
@@ -1337,6 +1405,7 @@ mod tests {
         assert_eq!(day("2027/1/5 体检").as_deref(), Some("2027-01-05|体检"));
         assert_eq!(day("01-05 2 点体检").as_deref(), Some("2027-01-05|2 点体检"));
         assert_eq!(day("12-01 搬家").as_deref(), Some("2026-12-01|搬家"));
+        assert_eq!(leading_date("12-30 体检", "2027-01-03").unwrap().0, "2026-12-30");
         assert_eq!(day("下周面试"), None);
         assert_eq!(day("13-40 x"), None);
         assert_eq!(date_in("用户 3 天后的 12 月 8 日有面试", TODAY).as_deref(), Some("2026-12-08"));
@@ -1347,8 +1416,12 @@ mod tests {
     fn the_old_note_becomes_cards() {
         let mut s = store_in("note");
         s.state.bond.last_day = TODAY.into();
-        s.take_note("【用户是谁】用户写代码。用户在做桌宠。\n\n【喜好与习惯】（暂无）\n【相处约定】不叫用户宝宝。\n【最近】用户 12 月 20 日面试。用户在加班。\n【我们之间】一起过了生日。");
-        let kinds: Vec<(Kind, &str)> = s.state.cards.iter().map(|c| (c.kind, c.text.as_str())).collect();
+        s.state.memos = vec![json!({ "action": "add", "text": "用户爱喝茶" }), json!({ "action": "forget", "text": "一起过了生日" })];
+        s.take_note("【用户是谁】用户写代码。用户在做桌宠。\n\n【喜好与习惯】（暂无）\n【相处约定】不叫用户宝宝。\n【最近】用户 12 月 20 日面试。用户 9 月 20 日入职。\n【我们之间】一起过了生日。");
+        // The first is the latest.
+        let mut kinds: Vec<(Kind, &str)> = s.state.cards.iter().map(|c| (c.kind, c.text.as_str())).collect();
+        assert_eq!(kinds.pop(), Some((Kind::About, "用户爱喝茶")));
+        kinds.reverse();
         assert_eq!(
             kinds,
             [
@@ -1356,11 +1429,16 @@ mod tests {
                 (Kind::About, "用户在做桌宠"),
                 (Kind::Rule, "不叫用户宝宝"),
                 (Kind::Plan, "用户 12 月 20 日面试"),
-                (Kind::Recent, "用户在加班"),
-                (Kind::Us, "一起过了生日"),
+                (Kind::Recent, "用户 9 月 20 日入职"),
             ]
         );
         assert!(s.state.note_taken);
+        // Whatever the user made of it, nothing is lost.
+        let mut s = Store { dir: s.dir, state: State::default(), dirty: false, dropped: None };
+        s.take_note(&format!("我养了两只猫，别叫我宝宝\n【随便】{}", "一二三四五六七八九，".repeat(25)));
+        assert_eq!(s.state.cards.len(), 4);
+        assert_eq!(texts(&s)[3], "我养了两只猫，别叫我宝宝");
+        assert_eq!(s.state.cards.iter().map(|c| c.text.chars().count()).collect::<Vec<_>>(), [50, 100, 100, 12]);
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
@@ -1368,6 +1446,7 @@ mod tests {
     fn what_is_over_goes() {
         let mut s = store_in("expire");
         s.take(lines("近 在加班\n约 12-08 面试｜顺利吗？\n我 养猫", TODAY));
+        s.state.cards[1].mine = true;
         s.state.pending.insert(TODAY.into(), Day { rough: 1, ..Day::default() });
         s.expire("2026-12-15");
         assert_eq!(texts(&s), ["在加班", "面试", "养猫"]);

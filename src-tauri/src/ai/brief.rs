@@ -45,7 +45,7 @@ pub fn reminder(ai: &AiConfig, chat: &[Turn], clock: &str, missed: bool) -> Stri
         parts.push(format!("现在 {clock}"));
     }
     if missed {
-        parts.push("上一句里该记的，补进 <m>".into());
+        parts.push("用户上一句里该记的，补进 <m>".into());
     }
     parts.push(match want(&asked.text) {
         Want::Talk => fill(p("hintChat"), &[("{人设}", persona_name(ai))]),
@@ -81,9 +81,9 @@ mod tests {
     fn says_what_is_needed_and_no_more() {
         let ai = AiConfig { persona: "sunny".into(), ..Default::default() };
         let of = |chat: &[Turn], clock: &str, missed| reminder(&ai, chat, clock, missed);
-        assert_eq!(of(&[turn("user", "下班啦")], "18:05", false), "（现在 18:05；元气口吻，像发消息一样短）");
+        assert_eq!(of(&[turn("user", "下班啦")], "18:05", false), "（现在 18:05；元气的口吻，像发消息一样短）");
         assert_eq!(of(&[turn("user", "翻译一下：你好")], "", false), "");
-        assert_eq!(of(&[turn("user", "晚饭吃什么？")], "", true), "（上一句里该记的，补进 <m>；先给答案，说清楚就停）");
+        assert_eq!(of(&[turn("user", "晚饭吃什么？")], "", true), "（用户上一句里该记的，补进 <m>；先给答案，说清楚就停）");
         assert_eq!(of(&[], "", false), "");
     }
 }
