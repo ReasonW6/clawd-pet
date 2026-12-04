@@ -344,16 +344,16 @@ impl Store {
         self.state.cards.push(Card { id: self.state.last_id, ..card });
     }
 
-    /// Notes a card down, in the place of one that says the same or the opposite. Gives back
-    /// whether that changed anything.
+    /// Notes a card down, unless there is one that says the same. One that says the opposite
+    /// goes, if the user didn't write it. Gives back whether that changed anything.
     fn add(&mut self, card: Card) -> bool {
         let says = plain(&card.text);
-        let old = self.state.cards.iter_mut().find(|c| {
-            let text = plain(&c.text);
-            // The user's own words stay: what takes them back is another card.
-            c.kind == card.kind && c.due == card.due && text.replace(NOT, "") == says.replace(NOT, "") && (!c.mine || text == says)
-        });
-        let Some(old) = old else {
+        let about = |c: &Card| (c.kind, &c.due) == (card.kind, &card.due);
+        let opposite = |text: String| text != says && text.replace(NOT, "") == says.replace(NOT, "");
+        let n = self.state.cards.len();
+        self.state.cards.retain(|c| c.mine || !about(c) || !opposite(plain(&c.text)));
+        let gone = self.state.cards.len() < n;
+        let Some(old) = self.state.cards.iter_mut().find(|c| about(c) && plain(&c.text) == says) else {
             self.push(card);
             self.changed();
             return true;
@@ -369,22 +369,17 @@ impl Store {
         if new {
             (old.text, old.ask) = (card.text, ask);
         }
-        if new || again {
+        if new || again || gone {
             self.changed();
         }
-        new || again
+        new || again || gone
     }
 
-    /// Forgets the card that says `what`, or else the only one with that in it.
+    /// Forgets the card that says `what`. Not one that only has it in it: it may be about
+    /// someone else.
     fn forget_card(&mut self, what: &str) -> bool {
         let what = plain(what);
-        let texts: Vec<String> = self.state.cards.iter().map(|c| plain(&c.line())).collect();
-        let within = |t: &&String| !what.is_empty() && t.find(&what).is_some_and(|i| !t[..i].ends_with(NOT));
-        let found = texts.iter().position(|t| *t == what).or_else(|| {
-            let one = texts.iter().filter(within).count() == 1;
-            texts.iter().position(|t| one && within(&t))
-        });
-        let Some(i) = found else { return false };
+        let Some(i) = self.state.cards.iter().position(|c| plain(&c.line()) == what) else { return false };
         self.state.cards.remove(i);
         self.changed();
         true
@@ -590,6 +585,8 @@ fn leading_date<'a>(s: &'a str, today: &str) -> Option<(String, &'a str)> {
             break;
         }
     }
+    // "12-08号 面试"
+    rest = rest.strip_prefix("日 ").or(rest.strip_prefix("号 ")).unwrap_or(rest);
     let (m, d) = (n[n.len() - 2], n[n.len() - 1]);
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
@@ -838,7 +835,9 @@ fn lines(text: &str, day: &str) -> Vec<Line> {
             continue;
         }
         if mark == '忘' {
-            out.push(Line::Forget(rest));
+            // Copied from a line of its own, with the letter and the question.
+            let what = marked(&rest).map_or(&*rest, |(_, what)| what);
+            out.push(Line::Forget(what.split(['｜', '|']).next().unwrap_or_default().to_owned()));
             continue;
         }
         let Some((kind, ..)) = KINDS.iter().find(|k| k.1 == mark) else { continue };
@@ -878,9 +877,9 @@ impl Store {
     }
 }
 
-/// Whether the chat notes things down: not with the part about it emptied.
+/// Whether the chat notes things down: not with the part about it, or about memory, emptied.
 fn notes(cfg: &Config) -> bool {
-    on(cfg) && !ai::part(&cfg.ai.prompts, "notes").trim().is_empty()
+    on(cfg) && ["memory", "notes"].iter().all(|key| !ai::part(&cfg.ai.prompts, key).trim().is_empty())
 }
 
 /// Whether what the user said sounds like something to remember.
@@ -1206,14 +1205,18 @@ impl Store {
                 // Its kind may be copied along.
                 let new: String = marked(new).map_or(new.trim(), |(_, new)| new).chars().take(CARD_MAX).collect();
                 // One card has no room for what many say.
-                let Some(mut ids) = numbers(ids).filter(|ids| (1..=8).contains(&ids.len()) && !new.is_empty()) else { continue };
-                let Some(i) = at(&cards, ids.remove(0)) else { continue };
+                let Some(ids) = numbers(ids).filter(|ids| (1..=8).contains(&ids.len()) && !new.is_empty()) else { continue };
+                // With one of them changed or forgotten meanwhile, what they say together isn't so.
+                if ids.iter().any(|id| at(&cards, *id).is_none()) {
+                    continue;
+                }
+                let Some(i) = at(&cards, ids[0]) else { continue };
                 // A plan's day is kept apart from what it is.
                 cards[i].text = match leading_date(&new, day) {
                     Some((_, what)) if cards[i].kind == Kind::Plan && !what.is_empty() => what.to_owned(),
                     _ => new,
                 };
-                drop = ids;
+                drop = ids[1..].iter().copied().filter(|id| *id != ids[0]).collect();
             }
             for id in drop {
                 if let Some(i) = at(&cards, id) {
@@ -1412,7 +1415,7 @@ mod tests {
         assert!(texts(&s).contains(&"用户家里养了只猫叫小白") && texts(&s).contains(&"用户家里养了只猫叫小黑"));
         assert_eq!(texts(&s).iter().filter(|t| **t == "面试").count(), 2);
         // A plan goes by the line the chat is told.
-        assert!(s.take(lines("忘 12-08 面试\n忘 猫叫小黑", TODAY)));
+        assert!(s.take(lines("忘 约 12-08 面试｜面试顺利吗？\n忘 我 用户家里养了只猫叫小黑", TODAY)));
         assert!(!texts(&s).contains(&"用户家里养了只猫叫小黑") && texts(&s).contains(&"用户家里养了只猫叫小白"));
         assert!(s.state.cards.iter().any(|c| c.due == "2026-12-15") && !s.state.cards.iter().any(|c| c.due == "2026-12-08"));
         assert!(!s.take(lines("忘 喜欢滑雪\n忘 12-08 面试\n忘 喜欢喝咖啡", TODAY)));
@@ -1423,8 +1426,12 @@ mod tests {
             TODAY,
         ));
         assert_eq!(s.state.cards.len(), n + 8);
-        // Which of them isn't clear: none.
-        assert!(!s.take(lines("忘 青霉素", TODAY)));
+        // Forgotten once, and nobody else's with it.
+        assert!(s.take(lines("忘 用户对青霉素过敏", TODAY)) && !s.take(lines("忘 对青霉素过敏\n忘 用户对青霉素过敏", TODAY)));
+        // Called off, it isn't asked about.
+        s.take(lines("约 12-20 去爬山｜好玩吗？\n约 12-20 不去爬山了", TODAY));
+        let hike: Vec<&Card> = s.state.cards.iter().filter(|c| c.text.contains("爬山")).collect();
+        assert_eq!((hike.len(), hike[0].ask.as_str()), (1, ""));
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
@@ -1473,6 +1480,7 @@ mod tests {
             assert_eq!(day(&format!("12-08 {what}")), Some(format!("2026-12-08|{what}")));
         }
         assert_eq!(day("12月8号 日语考试").as_deref(), Some("2026-12-08|日语考试"));
+        assert_eq!(day("12-08号 面试").as_deref(), Some("2026-12-08|面试"));
         assert_eq!(day("下周面试"), None);
         assert_eq!(day("13-40 x"), None);
         assert_eq!(date_in("用户 3 天后的 12 月 8 日有面试", TODAY).as_deref(), Some("2026-12-08"));
@@ -1570,6 +1578,8 @@ mod tests {
         s.rearrange(&format!("合 {}：许多事\n合 {} {}：别的事\n删 {last}", ids[4..9].join(" "), ids[9], ids[10]), TODAY, &seen).unwrap();
         assert_eq!(s.state.cards.len(), 9);
         assert_eq!(texts(&s)[8], "改过了");
+        s.rearrange(&format!("合 {} {last}：没改的样子\n合 {} {}：同一条", ids[0], ids[1], ids[1]), TODAY, &seen).unwrap();
+        assert_eq!((s.state.cards.len(), texts(&s)[0], texts(&s)[1]), (9, "养了只猫叫小白", "同一条"));
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
@@ -1585,7 +1595,9 @@ mod tests {
         // Put right in a chat, both are there.
         s.take(lines("我 没养两只猫", TODAY));
         assert_eq!(texts(&s), ["养了两只猫", "没养两只猫"]);
-        s.take(lines("忘 没养两只猫", TODAY));
+        // And back: only the user's own is left.
+        assert!(s.take(lines("我 养了两只猫", TODAY)));
+        assert_eq!(texts(&s), ["养了两只猫"]);
         s.edit(Edit::Drop { id: 1 });
         assert!(s.state.cards.is_empty());
         s.edit(Edit::Undo);
