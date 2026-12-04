@@ -1,15 +1,16 @@
 //! Chatting with an AI model in bubbles above the pet. The front end keeps the
 //! conversation, as plain text, only while the chat is open, and sends all of it with
 //! each message; the conversation itself is written nowhere (with memory on,
-//! memory.rs keeps a note of what is worth remembering). Replies stream back as `ai`
+//! memory.rs keeps what is worth remembering). Replies stream back as `ai`
 //! events `{ id, kind, text }`: kind is "text" (more of the reply), "unsay" (what came
 //! last was thinking: text is the whole reply without it), "look" (taking a
 //! screenshot), "web-start" then "web-done" or "web-fail" for each time it goes online
 //! (text "search", "link" for reading a link the user sent, or "read" for pages read
-//! through Exa; `Speaker::web`), "remember", "setting", "blind" (the model can't take
-//! images), "shorten" (the chat is too long for the model; shorten.rs) then, once that got
-//! an answer, "short" (text is the chat to go on with), "done" (text "refused" when the
-//! model declined) or "error".
+//! through Exa; `Speaker::web`), "remember" (it noted something down), "tail" (what goes
+//! after the reply in the chat sent along from then on; `Turn::tail`), "setting", "blind"
+//! (the model can't take images), "shorten" (the chat is too long for the model;
+//! shorten.rs) then, once that got an answer, "short" (text is the chat to go on with),
+//! "done" (text "refused" when the model declined) or "error".
 //!
 //! Two wire formats cover the providers: OpenAI's chat completions, which most of them
 //! speak, and Anthropic's messages. When the user allows it, the model gets a tool that
@@ -19,6 +20,8 @@
 //! (`Search`), or a search tool the pet runs itself through Exa (`exa_search`), with
 //! one for reading the pages it found (`exa_fetch`).
 
+mod aside;
+mod brief;
 mod exa;
 mod fail;
 mod prompts;
@@ -27,35 +30,34 @@ mod shorten;
 mod speaker;
 mod target;
 mod tools;
+pub mod usage;
 mod wire;
 use crate::config::AiConfig;
 use crate::log::OrLog;
 use crate::screen;
+use aside::Aside;
 use base64::Engine;
 use exa::{
-    exa_fetch, exa_search, links_in, norm, seen_add, seen_any, seen_has, seen_open, Ask, ENOUGH, EXA_CALLS_FREE, EXA_CALLS_KEY,
-    EXA_KEY_URL, MAX_DEEP, MAX_PAGES, PAGE_CHARS, SEARCH_CHARS, TURN_CHARS, TURN_FLOOR,
+    exa_fetch, exa_search, links_in, norm, seen_add, seen_has, seen_open, Ask, ENOUGH, EXA_CALLS_FREE, EXA_CALLS_KEY, EXA_KEY_URL,
+    MAX_DEEP, MAX_PAGES, PAGE_CHARS, SEARCH_CHARS, TURN_CHARS, TURN_FLOOR,
 };
 use fail::{describe, explain, net, refuses_tools, rejects_images, rejects_search, status, too_long, Fail};
 pub use prompts::{fill, part, persona_prompt, Persona, PromptPart, IDENTITY, PERSONAS, PROMPTS};
-use prompts::{system_prompt, Sight, Web};
+use prompts::{system_prompt, Facts, Sight, Web};
 pub use providers::{Provider, PROVIDERS};
 use providers::{Search, Wire};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use shorten::{halve_results, shorten};
 use speaker::Speaker;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 pub use target::{builtin_bound, key_address};
 use target::{client, target, Target};
 use tauri::{AppHandle, Emitter};
-use tools::{has_link, opens_pages, Kit, FETCH_TOOL, MEMO_TOOL, SEARCH_TOOL, SETTING_TOOL, TOOL};
+use tools::{has_link, opens_pages, Kit, FETCH_TOOL, SEARCH_TOOL, SETTING_TOOL, TOOL};
 use wire::send;
-
-/// Changes to memory one turn may make.
-const MAX_MEMOS: usize = 3;
 
 /// Settings one turn may change.
 const MAX_SETTINGS: usize = 3;
@@ -68,13 +70,27 @@ const MAX_ROUNDS: usize = 8;
 const MAX_SHOTS: usize = 2;
 
 /// One message of the conversation so far.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Turn {
     pub(crate) role: String,
     pub(crate) text: String,
     /// Put shorter by the model (shorten.rs): not all of it is in the user's words.
     #[serde(default)]
     pub(crate) short: bool,
+    /// What goes to the model after it and the user doesn't see: the reminder after the
+    /// user's (brief.rs), the line about memory after the pet's (aside.rs).
+    #[serde(default)]
+    pub(crate) tail: String,
+}
+
+impl Turn {
+    /// All of it, as the model gets it.
+    fn whole(&self) -> String {
+        match self.tail.is_empty() {
+            true => self.text.clone(),
+            false => format!("{}\n{}", self.text, self.tail),
+        }
+    }
 }
 
 /// Where the pet is, for taking a screenshot of its monitor without it.
@@ -106,6 +122,10 @@ static SEARCHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// The task answering the current chat, aborted when another starts or the chat
 /// closes, so that a reply nobody will see stops streaming (and billing).
 static TASK: Mutex<Option<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(None);
+
+/// Whether models take being asked for the usage, same keys: one that turned it down is asked
+/// without it from then on, until the pet restarts.
+static COUNTS: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
 
 fn knows(set: &Mutex<BTreeSet<String>>, key: &str) -> bool {
     set.lock().is_ok_and(|m| m.contains(key))
@@ -234,14 +254,23 @@ fn push_results(wire: Wire, msgs: &mut Vec<Value>, results: Vec<(String, Result<
     slots
 }
 
-/// Answers one turn. Ok(true): the model declined, and what it said shouldn't go back
-/// as context.
+/// How a turn ended.
+struct Ended {
+    /// The model declined, and what it said shouldn't go back as context.
+    refused: bool,
+    /// What it wrote to remember (aside.rs), if it wrote the line at all.
+    noted: Option<String>,
+    /// It looked at the screen or went online for the answer.
+    outside: bool,
+}
+
+/// Answers one turn.
 /// `exa` is the Exa key when the pet's own search is on (empty: the free way); `chat`,
 /// the number of the chat, whose pages it may open (`SEEN`); `looked`, that the chat
 /// looked at the screen in an earlier turn.
 /// `links`: the provider may open links this turn (see `Kit::links`).
+/// `notes`: it was told to write the line about memory. `setting`: it gets the settings tool.
 #[allow(clippy::too_many_arguments)]
-/// `memo`, `setting`: the model gets the memory tool, the settings tool.
 async fn converse(
     app: &AppHandle,
     id: u64,
@@ -254,13 +283,13 @@ async fn converse(
     exa: Option<&str>,
     search: bool,
     links: bool,
-    memo: bool,
+    notes: bool,
     setting: bool,
-) -> Result<bool, Fail> {
+) -> Result<Ended, Fail> {
     let mut msgs: Vec<Value> = history
         .iter()
         .filter(|h| !h.text.trim().is_empty())
-        .map(|h| json!({ "role": if h.role == "user" { "user" } else { "assistant" }, "content": h.text }))
+        .map(|h| json!({ "role": if h.role == "user" { "user" } else { "assistant" }, "content": h.whole() }))
         .collect();
     let chat_len = msgs.len();
     let mut slots: Vec<Slot> = Vec::new();
@@ -272,7 +301,6 @@ async fn converse(
     let mut pages = 0;
     let mut used = 0;
     let max_calls = if exa.is_some_and(str::is_empty) { EXA_CALLS_FREE } else { EXA_CALLS_KEY };
-    let mut memos = 0;
     let mut settings = 0;
     // Turned a screenshot down earlier in this turn: no more of them.
     let mut blind = false;
@@ -282,9 +310,9 @@ async fn converse(
     // provider search that ran out of steps (`paused`) starts another round with nothing
     // of ours run, and a turn like that can still be started over put shorter.
     let mut ran = false;
-    let mut out = Speaker { app: Some(app), id, ..Default::default() };
+    let mut out = Speaker { app: Some(app), id, aside: Aside::new(notes), ..Default::default() };
     let deep = exa.is_some_and(|k| !k.is_empty());
-    let mut kit = Kit { shot: eye.is_some(), exa: exa.is_some(), deep, fetch: false, search, links: search && links, memo, setting };
+    let mut kit = Kit { shot: eye.is_some(), exa: exa.is_some(), deep, search, links: search && links, setting };
     // A model that turns tools down turns the provider's search down too where that is
     // a tool, often without naming the search (OpenRouter, Zhipu): with no tool of ours
     // to blame, the search goes.
@@ -299,11 +327,6 @@ async fn converse(
             return Err(Fail::Stopped);
         }
         let last = n + 1 == MAX_ROUNDS;
-        // Pages to read come with the first search results, or a link the user sent; once
-        // there, they stay for the chat, so the tool does too. Offered once in the turn, it
-        // stays listed even if a screenshot leaves nothing it may open: the history has its
-        // calls in it.
-        kit.fetch = kit.fetch || (kit.exa && seen_any(chat, looked || shots > 0));
         let mut sent = send(t, system, &msgs, kit, last, &mut out).await;
         // Too much for the model with what its tools gave it: less of that. The chat itself
         // being too long is up to `start`.
@@ -312,7 +335,7 @@ async fn converse(
             sent = send(t, system, &msgs, kit, last, &mut out).await;
         }
         // Still too long after tools ran: starting the turn over with the chat put shorter
-        // (`start`) would run them again (another screenshot, the same memos once more, the
+        // (`start`) would run them again (another screenshot, the same settings again, the
         // searches counted afresh), and wouldn't help a gateway that turns the request down
         // for its size. So it ends here: without the screenshots, and no more tools.
         if ran && sent.as_ref().is_err_and(too_long) {
@@ -387,7 +410,8 @@ async fn converse(
             if round.refused && !round.wrote {
                 out.say("这个我不太方便聊～");
             }
-            return Ok(round.refused);
+            let outside = out.online || shots > 0 || calls > 0;
+            return Ok(Ended { refused: round.refused, noted: out.aside.got, outside });
         }
         msgs.push(round.assistant);
         let mut results = Vec::new();
@@ -497,17 +521,6 @@ async fn converse(
                     }
                 }
                 (SEARCH_TOOL | FETCH_TOOL, _, None) => Err("现在上不了网".into()),
-                (MEMO_TOOL, _, _) if !memo => Err("记忆没开".into()),
-                (MEMO_TOOL, _, _) if memos >= MAX_MEMOS => Err("这一轮已经记了好几条了，接着回复吧".into()),
-                (MEMO_TOOL, _, _) => {
-                    let r =
-                        crate::memory::memo(app, call.input["action"].as_str().unwrap_or(""), call.input["text"].as_str().unwrap_or(""));
-                    if r.is_ok() {
-                        memos += 1;
-                        emit(app, id, "remember", "");
-                    }
-                    r.map(Output::Text)
-                }
                 (SETTING_TOOL, _, _) if !setting => Err("现在改不了设置".into()),
                 (SETTING_TOOL, _, _) if settings >= MAX_SETTINGS => Err("这一轮已经改了好几项了，接着回复吧".into()),
                 (SETTING_TOOL, _, _) => match crate::change_setting(app, call.input["key"].as_str().unwrap_or(""), &call.input["value"]) {
@@ -527,29 +540,35 @@ async fn converse(
         ran = true;
         out.newline = out.wrote;
     }
-    Ok(false)
+    Ok(Ended { refused: false, noted: None, outside: true })
+}
+
+/// What a chat is answered with, the same for all of it.
+pub struct Talk {
+    /// Its number, for the pages it may open (`SEEN`) and for memory.
+    pub chat: u64,
+    pub nickname: String,
+    /// "MM-DD", or empty.
+    pub birthday: String,
+    /// The day it started, in words, and as memory counts days.
+    pub now: String,
+    pub day: String,
+    /// What the pet said to start it, if it did.
+    pub opener: String,
+}
+
+/// What goes after the last message of `history` (brief.rs): for `start`, and for the front
+/// end to keep with the message. `clock`: the time, when it is worth saying again.
+pub fn reminder(ai: &AiConfig, chat: u64, history: &[Turn], clock: &str) -> String {
+    brief::reminder(ai, history, clock, crate::memory::missed(chat))
 }
 
 /// Starts answering the conversation `history` (ending with the user's message) as
-/// chat `id`. Any chat still answering is dropped. `chat` numbers the chat the message
-/// is in, for the pages it may open (`SEEN`).
-/// `looked`: the chat has looked at the screen in an earlier turn. `birthday` ("MM-DD"
-/// or empty), `memory` and `opener`: see `system_prompt`.
+/// answer `id`. Any chat still answering is dropped. `looked`: the chat has looked at the
+/// screen in an earlier turn. `memory`: what it remembers, empty with memory off.
 #[allow(clippy::too_many_arguments)]
-pub fn start(
-    app: AppHandle,
-    ai: AiConfig,
-    nickname: String,
-    birthday: String,
-    now: String,
-    id: u64,
-    chat: u64,
-    history: Vec<Turn>,
-    eye: Option<Eye>,
-    looked: bool,
-    memory: String,
-    opener: String,
-) {
+pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Turn>, eye: Option<Eye>, looked: bool, memory: String) {
+    let chat = talk.chat;
     CURRENT.store(id, Ordering::SeqCst);
     seen_open(chat);
     // The links of one put shorter were taken when it was sent; the model may have added some.
@@ -582,31 +601,20 @@ pub fn start(
                     _ => Web::On { links },
                 };
                 let persona = persona_prompt(&ai);
-                // The memory tool, with memory on and a model that does tools.
-                let mut memo = !memory.trim().is_empty() && !knows(&NO_TOOLS, &model);
+                // Nothing new is noted down with the part about it emptied.
+                let notes = !memory.trim().is_empty() && !part(&ai.prompts, "notes").trim().is_empty();
                 // The settings tool, with a model that does tools.
                 let mut setting = !knows(&NO_TOOLS, &model);
                 let mut history = history;
                 let mut shortened = 0;
                 loop {
-                    let memory = if memo { format!("{memory}\n{}", part(&ai.prompts, "memo")) } else { memory.clone() };
                     let tool_eye = if let Sight::Tool = sight { eye.as_ref() } else { None };
                     let exa = matches!(web, Web::Exa { .. }).then_some(exa_key.as_str());
                     let search = matches!(web, Web::On { .. });
-                    let system = system_prompt(
-                        &ai.prompts,
-                        &nickname,
-                        &birthday,
-                        &now,
-                        &ai.identity,
-                        &persona,
-                        &memory,
-                        &opener,
-                        setting,
-                        sight,
-                        web,
-                    );
-                    match converse(&app, id, chat, &t, &system, &history, tool_eye, looked, exa, search, links, memo, setting).await {
+                    let facts =
+                        Facts { nickname: &talk.nickname, birthday: &talk.birthday, now: &talk.now, memory: &memory, opener: &talk.opener };
+                    let system = system_prompt(&ai.prompts, &ai.identity, &persona, &facts, setting, sight, web);
+                    match converse(&app, id, chat, &t, &system, &history, tool_eye, looked, exa, search, links, notes, setting).await {
                         // Turned down for the search, or for offering the screenshot tool:
                         // once more without it. Each goes once, so this ends.
                         Err(Fail::NoSearch) => {
@@ -615,7 +623,6 @@ pub fn start(
                         }
                         Err(Fail::NoTools) => {
                             remember(&NO_TOOLS, model.clone());
-                            memo = false;
                             setting = false;
                             if eye.is_some() {
                                 sight = Sight::NoTools;
@@ -636,13 +643,26 @@ pub fn start(
                                 Err(f) => break Err(explain(f, &t)),
                             }
                         }
-                        r => {
+                        Ok(end) => {
                             // Only now does it take the place of what was said.
-                            if r.is_ok() && shortened > 0 {
+                            if shortened > 0 {
                                 emit(&app, id, "short", &history);
                             }
-                            break r.map_err(|f| explain(f, &t));
+                            // Closed meanwhile, it wasn't said either.
+                            if notes && !end.refused && !stopped(id) {
+                                let said = history.last().map_or("", |h| h.text.as_str());
+                                let noted = end.noted.as_deref();
+                                if crate::memory::noted(&app, chat, &talk.day, said, noted, end.outside) {
+                                    emit(&app, id, "remember", "");
+                                }
+                                // Written or not: what it sees itself do, it goes on doing. What a
+                                // page may have told it to write isn't there for it to copy.
+                                let kept = noted.filter(|_| !end.outside).unwrap_or_default();
+                                emit(&app, id, "tail", format!("<m>{kept}</m>"));
+                            }
+                            break Ok(end.refused);
                         }
+                        Err(f) => break Err(explain(f, &t)),
                     }
                 }
             }
@@ -670,12 +690,6 @@ pub fn stop() {
     }
 }
 
-/// Whether the chat's model is known not to do tools, so that memory has no tool in the
-/// chat and goes over the chat itself once it closes.
-pub fn without_tools(ai: &AiConfig) -> bool {
-    target(ai, &ai.provider, true).is_ok_and(|t| knows(&NO_TOOLS, &t.key()))
-}
-
 /// One request for the pet's own use (memory.rs): a single message, no tools or search,
 /// with the reasoning level the chat uses: the user's, or none. Never one picked here:
 /// which levels a model takes isn't known well enough (a gateway turned "none" down).
@@ -691,7 +705,7 @@ pub async fn complete(ai: &AiConfig, system: &str, user: &str) -> Result<String,
 /// into the text left out, or what went wrong (`refused` when it declined).
 async fn ask(t: &Target, system: &str, user: &str, refused: &str) -> Result<String, Fail> {
     let msgs = [json!({ "role": "user", "content": user })];
-    let kit = Kit { shot: false, exa: false, deep: false, fetch: false, search: false, links: false, memo: false, setting: false };
+    let kit = Kit { shot: false, exa: false, deep: false, search: false, links: false, setting: false };
     let mut out = Speaker::default();
     let round = send(t, system, &msgs, kit, false, &mut out).await?;
     if round.refused {
@@ -853,7 +867,7 @@ mod tests {
 
     fn turns(texts: &[&str]) -> Vec<Turn> {
         let role = |i| if i % 2 == 0 { "user" } else { "assistant" };
-        texts.iter().enumerate().map(|(i, s)| Turn { role: role(i).into(), text: s.to_string(), short: false }).collect()
+        texts.iter().enumerate().map(|(i, s)| Turn { role: role(i).into(), text: s.to_string(), ..Default::default() }).collect()
     }
 
     #[test]
@@ -908,6 +922,11 @@ mod tests {
     /// A turn from start to end, with an app that has no window. Gives back the events.
     #[cfg(windows)]
     fn turn(app: &AppHandle, ai: AiConfig, id: u64, texts: &[&str]) -> Vec<Value> {
+        turn_with(app, ai, id, turns(texts), String::new())
+    }
+
+    #[cfg(windows)]
+    fn turn_with(app: &AppHandle, ai: AiConfig, id: u64, history: Vec<Turn>, memory: String) -> Vec<Value> {
         use crate::lock::Locked;
         use tauri::Listener;
         // One chat answers at a time (`CURRENT`): a turn started by another test would
@@ -917,7 +936,8 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let heard = app.listen_any("ai", move |e| tx.send(serde_json::from_str::<Value>(e.payload()).unwrap()).unwrap());
         let none = String::new;
-        start(app.clone(), ai, none(), none(), none(), id, id, turns(texts), None, false, none(), none());
+        let talk = Talk { chat: id, nickname: none(), birthday: none(), now: none(), day: none(), opener: none() };
+        start(app.clone(), ai, id, talk, history, None, false, memory);
         let mut events: Vec<Value> = Vec::new();
         while !events.last().is_some_and(|e| e["kind"] == "done" || e["kind"] == "error") {
             events.push(rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap());
@@ -957,6 +977,33 @@ mod tests {
         assert_eq!(kinds(&events), ["text", "error"]);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn what_it_notes_down_goes_back_with_the_chat() {
+        let mut context = crate::context();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let (port, rx) = answer(|_| says("早点睡。\n<m>近 在加班</m>"));
+        let mut history = turns(&["还在改 bug"]);
+        history[0].tail = "（一句）".into();
+        let events = turn_with(app.handle(), at(port, ""), 1, history, "你记得的事：养猫".into());
+        let said: Vec<(&str, &str)> = events.iter().map(|e| (e["kind"].as_str().unwrap(), e["text"].as_str().unwrap())).collect();
+        assert_eq!(said, [("text", "早点睡。"), ("tail", "<m>近 在加班</m>"), ("done", "")]);
+        let sent = rx.recv().unwrap();
+        assert!(sent.contains("还在改 bug\\n（一句）") && sent.contains("养猫") && sent.contains("include_usage"), "{sent}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_provider_that_wont_count_answers_all_the_same() {
+        let (port, rx) = answer(|got| if got.contains("include_usage") { http("400 Bad Request", "{}") } else { says("在呢") });
+        let ask = || tauri::async_runtime::block_on(complete(&at(port, ""), "s", "u")).unwrap();
+        assert_eq!((ask(), ask()), ("在呢".into(), "在呢".into()));
+        // Asked for it once, and not again.
+        let asked: Vec<bool> = (0..3).map(|_| rx.recv().unwrap().contains("include_usage")).collect();
+        assert_eq!(asked, [true, false, false]);
+    }
+
     /// A model that calls a tool first, and then has no room for what it gave: the last
     /// request (no more tools) is answered with `last`. Counts the first requests and the
     /// last ones.
@@ -969,7 +1016,7 @@ mod tests {
             if !got.contains(r#""role":"tool""#) {
                 f.fetch_add(1, Ordering::SeqCst);
                 let call = json!({ "index": 0, "id": "c1", "type": "function",
-                    "function": { "name": MEMO_TOOL, "arguments": r#"{"action":"add","text":"x"}"# } });
+                    "function": { "name": "no_such_tool", "arguments": "{}" } });
                 let delta = json!({ "choices": [{ "delta": { "tool_calls": [call] }, "finish_reason": "tool_calls" }] });
                 http("200 OK", &format!("data: {delta}\n\ndata: [DONE]\n\n"))
             } else if got.contains(r#""tool_choice":"none""#) {

@@ -6,7 +6,9 @@ use super::providers::Reasoning::{Anthropic as Claude, Budget, Effort, OpenRoute
 use super::providers::{Search, Wire};
 use super::speaker::Speaker;
 use super::target::{client, Target};
-use super::tools::{exa_tools, memo_input, reads_links, setting_input, Kit, MEMO_TOOL, SETTING_TOOL, TOOL};
+use super::tools::{exa_tools, reads_links, setting_input, Kit, SETTING_TOOL, TOOL};
+use super::{usage, COUNTS};
+use crate::lock::Locked;
 use serde_json::{json, Value};
 
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
@@ -114,6 +116,28 @@ fn reasoning(t: &Target, body: &mut Value) {
     }
 }
 
+/// Sends a chat completion asking for its usage. Most providers know how to; one that turns
+/// the request down gets it once more without that, in case that was why.
+async fn post_counted(t: &Target, body: &mut Value) -> Result<reqwest::Response, Fail> {
+    const PATH: &str = "chat/completions";
+    let counts = COUNTS.locked().get(&t.key()).copied();
+    if counts == Some(false) {
+        return post(t, PATH, body, None).await;
+    }
+    body["stream_options"] = json!({ "include_usage": true });
+    let mut sent = post(t, PATH, body, None).await;
+    let mut takes = true;
+    if counts.is_none() && matches!(sent, Err(Fail::Status(400 | 422, _))) {
+        takes = false;
+        body.as_object_mut().map(|b| b.remove("stream_options"));
+        sent = post(t, PATH, body, None).await;
+    }
+    if sent.is_ok() {
+        COUNTS.locked().insert(t.key(), takes);
+    }
+    sent
+}
+
 async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
     let search = kit.search;
     let mut all = vec![json!({ "role": "system", "content": system })];
@@ -128,9 +152,6 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
             "type": "function",
             "function": { "name": TOOL, "description": tool_part(&t.edits, "toolLook"), "parameters": { "type": "object", "properties": {} } },
         }));
-    }
-    if kit.memo {
-        list.push(json!({ "type": "function", "function": { "name": MEMO_TOOL, "description": tool_part(&t.edits, "toolMemo"), "parameters": memo_input() } }));
     }
     if kit.setting {
         list.push(json!({ "type": "function", "function": { "name": SETTING_TOOL, "description": tool_part(&t.edits, "toolSetting"), "parameters": setting_input() } }));
@@ -150,13 +171,14 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
         }
     }
     reasoning(t, &mut body);
-    let resp = post(t, "chat/completions", &body, None).await?;
+    let resp = post_counted(t, &mut body).await?;
 
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut calls: Vec<Value> = Vec::new();
     // DeepSeek's searches, sent once at the end: they go back with a tool call.
     let mut server_calls = Value::Null;
+    let mut used = Value::Null;
     // Whether the reply was cut off, and (true) it is known that the chat left no room.
     let mut cut = None;
     each_event(out.live(), resp, |data| {
@@ -172,6 +194,10 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
         }
         if let Some(e) = v.get("error") {
             return Err(Fail::Other(clip(e["message"].as_str().unwrap_or(&e.to_string()), 160)));
+        }
+        // At the end, or so far in every piece.
+        if v["usage"].is_object() {
+            used = v["usage"].clone();
         }
         let delta = &v["choices"][0]["delta"];
         if let Some(s) = delta["content"].as_str() {
@@ -204,6 +230,7 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
         Ok(false)
     })
     .await?;
+    usage::add(&used);
     if let Some(full) = cut {
         let wrote = text.chars().count() + reasoning.chars().count();
         let chat: usize = msgs.iter().filter_map(|m| m["content"].as_str()).map(|s| s.chars().count()).sum();
@@ -298,9 +325,6 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
             json!({ "name": TOOL, "description": tool_part(&t.edits, "toolLook"), "input_schema": { "type": "object", "properties": {} } }),
         );
     }
-    if kit.memo {
-        list.push(json!({ "name": MEMO_TOOL, "description": tool_part(&t.edits, "toolMemo"), "input_schema": memo_input() }));
-    }
     if kit.setting {
         list.push(json!({ "name": SETTING_TOOL, "description": tool_part(&t.edits, "toolSetting"), "input_schema": setting_input() }));
     }
@@ -344,6 +368,7 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
     let mut blocks: Vec<Value> = Vec::new();
     let mut partial: Vec<String> = Vec::new();
     let mut stop = String::new();
+    let mut used = json!({});
     each_event(out.live(), resp, |data| {
         let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
         let i = v["index"].as_u64().unwrap_or(0) as usize;
@@ -385,7 +410,12 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
                     blocks[i]["input"] = serde_json::from_str(&partial[i]).unwrap_or_else(|_| json!({}));
                 }
             }
+            "message_start" if v["message"]["usage"].is_object() => used = v["message"]["usage"].clone(),
             "message_delta" => {
+                // As it is by now; what it doesn't name is as it was at the start.
+                for (k, n) in v["usage"].as_object().into_iter().flatten() {
+                    used[k] = n.clone();
+                }
                 if let Some(s) = v["delta"]["stop_reason"].as_str() {
                     stop = s.to_owned();
                 }
@@ -401,6 +431,7 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
     })
     .await?;
 
+    usage::add(&used);
     if stop == "max_tokens" || stop == "model_context_window_exceeded" {
         return Err(Fail::Cut(stop != "max_tokens"));
     }

@@ -26,7 +26,7 @@
 - 读不到就不启动（`held`）：启动要用的文件（`.json`、`.md` 和没有扩展名的口令；日志、下载的更新、`.bad` 副本不算）在、却被杀毒或同步软件占着，等 2 秒还读不了，就弹窗说是哪个文件，点「确定」再试，取消就退出。在 `main()` 里、建窗口和占端口之前查：有了窗口，页面会在弹窗后面自己先跑起来，拿不到配置；占了端口，Claude Code 的 hook 会等在没人应答的端口上。不能先用默认值跑着：那样这次运行改的东西要么丢，要么盖掉原来的。
 - `load` / `load_text`：启动时用，没有文件就给默认值；解析不了的先改名成 `<文件名>.bad`（已有就 `.bad2`、`.bad3`…，改不了名就另存一份）再给默认值。`held` 查过之后到真正读之间又读不了的，和 `held` 一样弹窗、可以再试；解析不了、副本又存不下（没有写入权限、磁盘满）的，弹窗说是哪个文件、存不下哪份副本，再退出。两种失败分开记日志。开头的 UTF-8 BOM（PowerShell 5 的 `Set-Content -Encoding UTF8`、老记事本会加）先去掉再解析，`read` 也一样。`set_aside` 列出留着的这些副本：「全部忘掉」连它们一起删，配置的副本里和凭据管理器一样的密钥也删掉。
 - `read` / `read_text`：平时用，读不了、解析不了都报错，由调用方决定。
-- `write`：先写 `<文件名>.clawd-pet.tmp`，落盘（`sync_all`）后再 rename，断电也不会留下一半或全是零的文件。失败由它自己记日志；配置没写成的，下一轮保存再试。记忆先写笔记、再写状态：笔记没写成时状态照样写，只是并进了笔记的待整理条目和做过梦的天数（`Unwritten`）还按没整理写进去，笔记写成了才去掉；这样笔记一直写不进去时，之后记的东西也不会只留在内存里。「全部忘掉」时笔记写不成就删掉 `note.md`。
+- `write`：先写 `<文件名>.clawd-pet.tmp`，落盘（`sync_all`）后再 rename，断电也不会留下一半或全是零的文件。失败由它自己记日志；配置没写成的，下一轮保存再试。
 
 ## 卸载（`main.rs` 的 `clean_up`、`installer/hooks.nsh`）
 
@@ -38,7 +38,7 @@
 - 用 `tauri-plugin-updater`（只在 Rust 这边用，不给页面权限），清单是 GitHub Releases 的 `releases/latest/download/latest.json`，安装包下载后先验签。只在 Windows 正式版可用（`available`），开发版不检查。
 - 状态（`Phase`：`idle` / `checking` / `latest` / `downloading` / `ready` / `failed`）在 `STATE` 里，每变一次发 `update` 给所有窗口；`check` 发现新版本就接着下载，安装包写进 `~/.clawd-pet/update.bin` 等安装（写不进去才留在内存里；启动时删掉上次留下的），`ready` 之后不再检查。安装时读回来先 `verify`，读不出来或验签不过（文件被截断、被改过）就删掉文件、回到 `idle`，下一次检查重新下载；插件装之前也会再验一次。`autoUpdate` 开着时启动 1 分钟后检查一次，之后每 6 小时一次，在设置里从关打开时（`apply_config`）也马上检查一次；关于页的按钮随时检查、安装。
 - 安装：插件运行 NSIS 安装包（`passive`，带 `/UPDATE`）后直接 `std::process::exit`，不走正常退出，所以 `on_before_exit` 调 `save_all`（和托盘的「退出」同一套）先存盘；Tauri 的安装包带 `/R` 才在装完后重新启动程序，插件在 passive 模式下自己会带上（`restart_after_install` 默认开着），不要再用 `installer_arg` 加：自己加的参数排在 `/ARGS` 后面，会变成传给重新启动的程序的参数。安装包装回上次的安装目录（`RestorePreviousInstallLocation` 读注册表）。
-- 前端：`pet.js` 收到 `ready` 后，在 `tick` 里看 `updateCalm`（没有忙的会话、请求、单次动画、拖动、聊天，没有气泡，窗口显示着，不在安静中，`autoUpdate` 开着），再问后端 `update_idle`（`update::idle`：记忆没有在合并、做梦或排队等着做，`memory::busy`；设置窗口没开着），都满足才说一句，3 秒后再看一遍 `updateCalm`，变了就不装、等下次；还满足才调 `update_install { auto: true }`，后端再查一遍 `idle`，不空闲回 `"busy"`，前端一分钟后再试；别的失败先 `update_get` 看还是不是这个版本的 `ready`，是才一小时后再试，不是就等下一次检查下载好。关于页的「立即安装」带 `auto: false`，不看这些。隐藏时 `tick` 不跑，所以全屏游戏里不会弹出安装进度条。
+- 前端：`pet.js` 收到 `ready` 后，在 `tick` 里看 `updateCalm`（没有忙的会话、请求、单次动画、拖动、聊天，没有气泡，窗口显示着，不在安静中，`autoUpdate` 开着），再问后端 `update_idle`（`update::idle`：记忆没有在补记或整理，`memory::busy`；设置窗口没开着），都满足才说一句，3 秒后再看一遍 `updateCalm`，变了就不装、等下次；还满足才调 `update_install { auto: true }`，后端再查一遍 `idle`，不空闲回 `"busy"`，前端一分钟后再试；别的失败先 `update_get` 看还是不是这个版本的 `ready`，是才一小时后再试，不是就等下一次检查下载好。关于页的「立即安装」带 `auto: false`，不看这些。隐藏时 `tick` 不跑，所以全屏游戏里不会弹出安装进度条。
 
 ## 配置（`config.rs`）
 

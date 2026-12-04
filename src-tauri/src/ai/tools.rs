@@ -11,12 +11,9 @@ pub const TOOL: &str = "look_at_screen";
 /// The web search the pet runs itself, through Exa, for any model that does tools.
 pub const SEARCH_TOOL: &str = "web_search";
 
-/// Reading whole pages through Exa, beside the search, once there is a page it may open
-/// (`SEEN`).
+/// Reading whole pages through Exa, beside the search. Offered from the start, so that the
+/// tools stay the same for the whole chat; which pages may open is up to `SEEN`.
 pub const FETCH_TOOL: &str = "web_fetch";
-
-/// The tool the model keeps memory with (memory.rs), while memory is on.
-pub const MEMO_TOOL: &str = "remember";
 
 /// The tool that changes a few of the pet's settings on the user's word
 /// (`crate::change_setting`), for any model that does tools.
@@ -31,8 +28,6 @@ pub struct Kit {
     pub exa: bool,
     /// Exa's deep searches, which only go with a key.
     pub deep: bool,
-    /// Reading pages through Exa, once the chat has pages it may open (`SEEN`).
-    pub fetch: bool,
     /// The provider's own web search.
     pub search: bool,
     /// The provider's tool for opening links (DeepSeek's `deepseek_read_url`), offered
@@ -40,13 +35,11 @@ pub struct Kit {
     /// the chat has looked at the screen: a page or a search result telling the model
     /// to open a link with what it saw (in a screenshot, or in its own reply about one
     /// earlier in the chat) would send the screen off to whoever wrote it. Reading pages
-    /// through Exa (`fetch`) stays all the same: it opens only links that were there
+    /// through Exa (`FETCH_TOOL`) stays all the same: it opens only links that were there
     /// before, word for word, so nothing the model saw can go into one; and once the chat
     /// has looked, not those from pages either, which a page could list for the model to
     /// pick from (`SEEN`).
     pub links: bool,
-    /// The memory tool (`MEMO_TOOL`).
-    pub memo: bool,
     /// The settings tool (`SETTING_TOOL`).
     pub setting: bool,
 }
@@ -75,10 +68,10 @@ pub fn search_input(deep: bool) -> Value {
     let (modes, how) = if deep {
         (
             json!(["lite", "auto", "deep-lite", "deep"]),
-            "auto 是默认；lite 最快，只查缓存，适合简单的事实；deep-lite 会扩展搜索词再综合，比 auto 慢几秒，适合要对比、综合几个来源的问题；deep 多轮搜索，最慢（可能十几秒），适合特别复杂的问题。deep-lite 和 deep 一轮合计最多 2 次。",
+            "auto 是默认；lite 最快，只查缓存，适合简单的事实，没搜到就换 auto；deep-lite 会扩展搜索词再综合，比 auto 慢几秒，适合要对比、综合几个来源的问题；deep 多轮搜索，最慢（可能十几秒），适合特别复杂的问题。deep-lite 和 deep 一轮合计最多 2 次。",
         )
     } else {
-        (json!(["lite", "auto"]), "auto 是默认；lite 最快，只查缓存，适合简单的事实。")
+        (json!(["lite", "auto"]), "auto 是默认；lite 最快，只查缓存，适合简单的事实，没搜到就换 auto。")
     };
     json!({
         "type": "object",
@@ -106,16 +99,9 @@ pub fn exa_tools(t: &Target, kit: Kit) -> Vec<(&'static str, &str, Value)> {
     let mut list = Vec::new();
     if kit.exa {
         list.push((SEARCH_TOOL, tool_part(&t.edits, "toolSearch"), search_input(kit.deep)));
-        if kit.fetch {
-            list.push((FETCH_TOOL, tool_part(&t.edits, "toolFetch"), fetch_input()));
-        }
+        list.push((FETCH_TOOL, tool_part(&t.edits, "toolFetch"), fetch_input()));
     }
     list
-}
-
-/// The memory tool's arguments.
-pub fn memo_input() -> Value {
-    json!({ "type": "object", "properties": { "action": { "type": "string", "enum": ["add", "update", "forget"] }, "text": { "type": "string" } }, "required": ["action", "text"] })
 }
 
 /// The settings tool's arguments.
@@ -133,7 +119,7 @@ pub fn setting_input() -> Value {
 impl Kit {
     /// Tools of the pet's own, which the model must be able to call.
     pub fn own(self) -> bool {
-        self.shot || self.exa || self.memo || self.setting
+        self.shot || self.exa || self.setting
     }
 }
 

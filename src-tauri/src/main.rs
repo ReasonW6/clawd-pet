@@ -515,23 +515,26 @@ fn ai_prompts() -> &'static [ai::PromptPart] {
     ai::PROMPTS
 }
 
-/// Answers the chat `history` (ending with the user's message) as chat `id`, in `ai`
-/// events. `now` is the local date and time, in words, and `day` the day as memory
-/// counts it; `chat` numbers the chat the message is in; `looked`, that the chat has
-/// looked at the screen before; `opener`, what the pet said to start the chat, when it did.
+/// Answers the chat `history` (ending with the user's message) as answer `id`, in `ai`
+/// events. `chat` numbers the chat the message is in; `now` is the day it started, in words,
+/// and `day` that day as memory counts it; `clock`, the time, when it is worth saying again;
+/// `looked`, that the chat has looked at the screen before; `opener`, what the pet said to
+/// start the chat, when it did. Gives back what goes after the message in `history` from now
+/// on (`ai::Turn::tail`).
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 fn ai_chat(
     id: u64,
     chat: u64,
-    history: Vec<ai::Turn>,
+    mut history: Vec<ai::Turn>,
     now: String,
     day: String,
+    clock: Option<String>,
     looked: bool,
     opener: Option<String>,
     app: AppHandle,
     state: State<AppState>,
-) {
+) -> String {
     let cfg = state.config.locked().clone();
     // Where the pet is, if the model may look at the screen it is on.
     let eye = main_window(&app).filter(|_| cfg.ai.screen).and_then(|w| {
@@ -543,39 +546,45 @@ fn ai_chat(
         let (x, y) = on_pet(Layout::of(&cfg), p.x, p.y, s.width as i32, w.scale_factor().ok()?);
         Some(ai::Eye { hwnd, x, y })
     });
-    let memory = memory::for_chat(&day);
-    ai::start(app, cfg.ai, cfg.nickname, cfg.birthday, now, id, chat, history, eye, looked, memory, opener.unwrap_or_default());
+    let memory = memory::for_chat(chat, &day);
+    let tail = ai::reminder(&cfg.ai, chat, &history, &clock.unwrap_or_default());
+    if let Some(last) = history.last_mut() {
+        last.tail = tail.clone();
+    }
+    let talk = ai::Talk { chat, nickname: cfg.nickname, birthday: cfg.birthday, now, day, opener: opener.unwrap_or_default() };
+    ai::start(app, cfg.ai, id, talk, history, eye, looked, memory);
+    tail
 }
 
-/// Something memory counts (`memory::event`). Earlier days the pet never slept on get
-/// dreamed about now.
+/// Something memory counts (`memory::event`). What the pet never slept on is put in order
+/// now.
 #[tauri::command]
-fn memory_event(kind: String, detail: serde_json::Value, day: String, now: String, app: AppHandle) -> memory::Reply {
+fn memory_event(kind: String, detail: serde_json::Value, day: String, app: AppHandle) -> memory::Reply {
     let reply = memory::event(&kind, &detail, &day);
     if reply.catch_up {
-        tauri::async_runtime::spawn(memory::dream(app, day, memory::Why::CatchUp, now));
+        tauri::async_runtime::spawn(memory::dream(app, day, memory::Why::CatchUp));
     }
     reply
 }
 
-/// A chat closed: what it noted down goes into the note, or with a model that doesn't
-/// do tools, the chat itself (`memory::merge`).
+/// A chat closed: gone over if something in it wasn't noted down (`memory::merge`).
 #[tauri::command]
-fn memory_merge(log: Option<memory::ChatLog>, now: String, app: AppHandle) {
-    tauri::async_runtime::spawn(memory::merge(app, log, now));
+fn memory_merge(chat: u64, log: memory::ChatLog, day: String, app: AppHandle) {
+    tauri::async_runtime::spawn(memory::merge(app, chat, log, day));
 }
 
 /// The pet fell asleep for the first time in a sleep window (`why` "night" or "nap"), or
-/// the settings page asks ("manual"): time to dream about the days so far. Comes back
-/// once that dream is over (after any ahead of it in line), which the page waits for.
+/// the settings page asks ("manual"). Comes back once that dream is over, which the page
+/// waits for.
 #[tauri::command]
-async fn memory_dream(day: String, now: String, why: String, app: AppHandle) {
-    memory::dream(app, day, memory::Why::parse(&why), now).await;
+async fn memory_dream(day: String, why: String, app: AppHandle) {
+    memory::dream(app, day, memory::Why::parse(&why)).await;
 }
 
+/// Something for the pet to bring up (`memory::topic`).
 #[tauri::command]
-fn memory_topic(when: String) -> Option<String> {
-    memory::topic(&when)
+fn memory_topic(day: String, evening: bool, wonder: bool) -> Option<String> {
+    memory::topic(&day, evening, wonder)
 }
 
 #[tauri::command]
@@ -583,14 +592,10 @@ fn memory_get(day: String) -> serde_json::Value {
     memory::snapshot(&day)
 }
 
-/// From the settings page: "save" the user's own `note`, or "forget" everything.
+/// A change to the cards from the settings page.
 #[tauri::command(async)]
-fn memory_edit(op: String, note: Option<String>, app: AppHandle) {
-    match op.as_str() {
-        "save" => memory::set_note(&app, note.as_deref().unwrap_or("")),
-        "forget" => memory::forget(&app),
-        _ => {}
-    }
+fn memory_edit(edit: memory::Edit, app: AppHandle) {
+    memory::edit(&app, edit);
 }
 
 /// Something the recap counts (`recap::event`); `at` is the time of day, "HH:MM".
@@ -634,6 +639,12 @@ async fn ai_models(provider: String, state: State<'_, AppState>) -> Result<Vec<S
 async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
     let ai = state.config.locked().ai.clone();
     ai::test(&ai).await
+}
+
+/// The tokens used this month, for the settings page.
+#[tauri::command]
+fn ai_usage() -> ai::usage::Month {
+    ai::usage::this()
 }
 
 #[tauri::command]
@@ -1132,6 +1143,7 @@ fn main() {
             focus_claude,
             chime,
             ai_test,
+            ai_usage,
             drag_started,
             set_peek,
             resolve_permission,
@@ -1229,6 +1241,7 @@ fn main() {
                 token::allow_missing();
             }
             memory::load(data_dir.join("memory"), config.clone());
+            ai::usage::load(data_dir.join("usage.json"));
             quota::init(handle.clone(), data_dir.clone());
             quota::refresh_relay();
             collection::load(data_dir.join("collection.json"));
@@ -1266,10 +1279,6 @@ fn main() {
             transcript::init(handle.clone());
             hotkeys::start(handle.clone(), &cfg.hotkeys);
             server::serve(listener, handle.clone(), shared);
-            // Noted down in a chat that a quit cut short: into the note now.
-            if memory::has_memos() {
-                tauri::async_runtime::spawn(memory::merge(handle.clone(), None, String::new()));
-            }
 
             let w = main_window(&handle).expect("main window");
             place_initially(&w, &cfg);

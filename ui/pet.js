@@ -69,12 +69,11 @@ const nick = () => (config.nickname ? `，${config.nickname}` : "");
 
 // ---------------------------------------------------------------- memory
 
-// With the AI chat and memory on, the pet keeps a note about the user (memory.rs): it
-// counts what happens here, has what a chat noted down merged in once it closes, dreams
-// over the days at night and brings up what it prepared then.
+// With the AI chat and memory on, the pet remembers things about the user (memory.rs): it
+// counts what happens here, dreams about it at night and asks how things went.
 
 const memOn = () => config.ai.enabled && config.memory.enabled;
-const nowText = () => new Date().toLocaleString("zh-CN", { dateStyle: "full", timeStyle: "short", hour12: false });
+const todayText = () => new Date().toLocaleDateString("zh-CN", { dateStyle: "full" });
 
 /** The day as memory counts it, "YYYY-MM-DD": days start at 05:00, so a night's work belongs to the day before. */
 function memDay() {
@@ -88,19 +87,24 @@ const celebrations = [];
 /** Something for memory to count (see `memory::event`). */
 async function remember(kind, detail = null) {
   if (!memOn()) return;
-  const reply = await invoke("memory_event", { kind, detail, day: memDay(), now: nowText() });
+  const reply = await invoke("memory_event", { kind, detail, day: memDay() });
   celebrations.push(...(reply?.celebrate || []));
 }
 
-/** Shows something the pet prepared to say, `when` "morning", "anytime" or "any"; a click on
- *  it starts a chat that opens with it. Resolves to whether there was one. */
-async function bringUp(when) {
+/** Asks how something of the user's went, or, with `wonder`, something about them; a click on
+ *  it starts a chat that opens with it. Resolves to whether there was anything to ask. */
+async function bringUp(wonder) {
   // With the bubble taken, the topic isn't fetched: fetching it uses it up.
   if (!memOn() || !config.memory.proactive || !config.chatty || toastText) return false;
-  const text = await invoke("memory_topic", { when });
+  const hour = new Date().getHours();
+  const text = await invoke("memory_topic", { day: memDay(), evening: hour >= 18 || hour < 5, wonder });
   // Something else (the weekly card) took the bubble meanwhile: it isn't put aside.
   if (!text || toastText) return false;
-  toast(text, { ms: 12000, onClick: () => openChat(text) });
+  const answer = () => {
+    remember("answered");
+    openChat(text);
+  };
+  toast(text, { ms: 12000, onClick: answer });
   return true;
 }
 
@@ -551,9 +555,8 @@ function fallAsleep(win) {
   const first = tuckedIn !== key;
   tuckedIn = key;
   if (first && config.chatty && !quiet()) toast(nap ? "午休时间，我眯一会儿～" : `我先睡啦${nick()}，你也早点休息哦～ 💤`);
-  // Its first sleep in a window is when it goes over its memory; the dream animations
-  // play only if that asks the model (the "dream" event).
-  if (first && memOn()) invoke("memory_dream", { day: memDay(), now: nowText(), why: nap ? "nap" : "night" });
+  // Its first sleep in a window is when it dreams about what is new (the "dream" event).
+  if (first && memOn()) invoke("memory_dream", { day: memDay(), why: nap ? "nap" : "night" });
   const yawn = () =>
     playOnce(pick(ANIMS.yawn), {
       minMs: 3000,
@@ -576,8 +579,8 @@ function wakeUp(date) {
   });
   if (!config.chatty || quiet()) return;
   const hello = date.getHours() < 11 ? `早上好${nick()}！新的一天开始啦～` : "睡醒啦，继续开工～";
-  // Something it prepared in its dream, if it did.
-  bringUp(date.getHours() < 11 ? "morning" : "anytime").then((said) => said || toastText || toast(hello));
+  // How yesterday went, if there was something to ask about.
+  bringUp(false).then((said) => said || toastText || toast(hello));
 }
 
 function holidaysToday(date) {
@@ -779,7 +782,7 @@ function memoryTick(t, d) {
   }
 }
 
-// Things it prepared to say, brought up at most this often.
+// What it asks about by itself, at most this often.
 const TOPICS_PER_DAY = 2;
 const TOPIC_GAP_MS = 2 * 60 * MIN;
 let topicsSaid = { day: null, n: 0, at: 0 };
@@ -821,8 +824,7 @@ function idleLife(t, d) {
     const day = memDay();
     if (topicsSaid.day !== day) topicsSaid = { day, n: 0, at: 0 };
     if (topicsSaid.n < TOPICS_PER_DAY && t - topicsSaid.at >= TOPIC_GAP_MS) {
-      // Before 11 what it meant to say in the morning may still go.
-      bringUp(d.getHours() < 11 ? "any" : "anytime").then((said) => {
+      bringUp(true).then((said) => {
         if (!said) return;
         topicsSaid.n++;
         topicsSaid.at = now();
@@ -2071,7 +2073,7 @@ const pet = {
   remember,
   memOn,
   memDay,
-  nowText,
+  todayText,
   nick,
   recap,
   recapSession,
