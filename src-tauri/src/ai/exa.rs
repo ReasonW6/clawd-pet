@@ -71,11 +71,6 @@ pub fn seen_has(chat: u64, url: &str, looked: bool) -> bool {
     SEEN.lock().is_ok_and(|s| s.0 == chat && s.1.get(url).is_some_and(|sure| *sure || !looked))
 }
 
-/// Whether the chat has a page that may open; `looked` as for `seen_has`.
-pub fn seen_any(chat: u64, looked: bool) -> bool {
-    SEEN.lock().is_ok_and(|s| s.0 == chat && s.1.values().any(|sure| *sure || !looked))
-}
-
 /// A link as it is kept and compared: http or https only, with the scheme and the host
 /// in lower case, anything not ASCII in the rest as %XX and escapes in upper case (so a
 /// link written either way is the same), and nothing else changed; "www." ones get https
@@ -566,12 +561,9 @@ mod tests {
         assert!(seen_has(7, "https://a.com/p?x=1", true));
         // Another chat starts with none; what the old one would add is dropped.
         seen_open(8);
-        assert!(!seen_any(8, false));
+        assert!(!seen_has(8, "https://a.com/p?x=1", false));
         seen_add(7, vec!["https://b.com/".into()], true);
-        assert!(!seen_any(8, false));
-        // Only pages from pages: nothing may open once the chat has looked.
-        seen_add(8, vec!["https://c.com/1".into()], false);
-        assert!(seen_any(8, false) && !seen_any(8, true));
+        assert!(!seen_has(8, "https://b.com/", false));
     }
 
     #[test]

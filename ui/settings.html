@@ -255,11 +255,11 @@
         <h3>记忆</h3>
         <div class="card">
           <label class="row">
-            <span class="text"><b>记住我们的事</b><small>记下你的近况、喜好和约定，夜里睡着时再整理</small></span>
+            <span class="text"><b>记住我们的事</b><small>记下你的近况、喜好，和你教它的规矩</small></span>
             <input type="checkbox" class="switch" data-key="memory.enabled" />
           </label>
           <label class="row">
-            <span class="text"><b>主动提起</b><small>早安或闲下来时，说说它想对你说的话</small></span>
+            <span class="text"><b>主动提起</b><small>到了日子问问你的事顺不顺利，偶尔也好奇一下</small></span>
             <input type="checkbox" class="switch" data-key="memory.proactive" />
           </label>
           <a class="row more" id="memory-open">
@@ -334,6 +334,7 @@
           </div>
           <div class="error clash-warn" hidden></div>
         </div>
+        <p class="hint" id="ai-usage"></p>
       </section>
 
       <!-- ------------------------------------------------ 身份、人设与提示词（AI 聊天的子页面） -->
@@ -387,25 +388,27 @@
           </div>
         </div>
 
-        <h3>记忆笔记</h3>
+        <h3>它记得的事</h3>
+        <p class="hint">聊天时会带上，太多了就先带要紧的。点文字就能改，也可以在聊天里对它说“记住……”“忘掉……”。</p>
         <div class="card">
-          <div class="row stack">
-            <span class="text"><small>每次聊天都会带上。可以直接改，也可以在聊天里对它说“记住……”“忘掉……”</small></span>
-            <textarea id="memory-note" rows="14" spellcheck="false" placeholder="还没有记下什么。聊几句，或者在这里写下你想让它知道的事"></textarea>
-            <div class="persona-foot">
-              <small id="memory-note-info"></small>
-              <button id="memory-dream" class="ghost">现在整理一次</button>
-            </div>
+          <div id="memory-cards"></div>
+          <div class="row">
+            <span>
+              <button class="ghost memory-add" data-kind="rule">＋ 规矩</button>
+              <button class="ghost memory-add" data-kind="about">＋ 关于你</button>
+            </span>
+            <button id="memory-undo" class="ghost" hidden>撤销删除</button>
+            <button id="memory-dream" class="ghost">现在整理一次</button>
           </div>
           <div id="memory-error" class="error" hidden></div>
         </div>
         <div class="card">
           <div class="row">
-            <span class="text"><b>全部忘掉</b><small>笔记、认识的天数和里程碑、还没说出口的话一起删掉，不能恢复</small></span>
+            <span class="text"><b>全部忘掉</b><small>记得的事、认识的天数和里程碑一起删掉，不能恢复</small></span>
             <button id="memory-forget" class="danger">全部忘掉</button>
           </div>
         </div>
-        <p class="hint">不记聊天原文、截图和证件、密码这类信息。整理时笔记会发给你选的服务商。</p>
+        <p class="hint">不记聊天原文、截图和证件、密码这类信息。聊天和整理时，记得的事会发给你选的服务商。</p>
       </section>
 
       <!-- ------------------------------------------------ 系统 -->

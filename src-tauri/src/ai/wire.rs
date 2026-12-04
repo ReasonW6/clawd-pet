@@ -6,7 +6,9 @@ use super::providers::Reasoning::{Anthropic as Claude, Budget, Effort, OpenRoute
 use super::providers::{Search, Wire};
 use super::speaker::Speaker;
 use super::target::{client, Target};
-use super::tools::{exa_tools, memo_input, reads_links, setting_input, Kit, MEMO_TOOL, SETTING_TOOL, TOOL};
+use super::tools::{exa_tools, reads_links, setting_input, Kit, SETTING_TOOL, TOOL};
+use super::{usage, COUNTS};
+use crate::lock::Locked;
 use serde_json::{json, Value};
 
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
@@ -114,6 +116,28 @@ fn reasoning(t: &Target, body: &mut Value) {
     }
 }
 
+/// Sends a chat completion asking for its usage. Most providers know how to; one that turns
+/// the request down gets it once more without that, in case that was why.
+async fn post_counted(t: &Target, body: &mut Value) -> Result<reqwest::Response, Fail> {
+    const PATH: &str = "chat/completions";
+    let counts = COUNTS.locked().get(&t.key()).copied();
+    if counts == Some(false) {
+        return post(t, PATH, body, None).await;
+    }
+    body["stream_options"] = json!({ "include_usage": true });
+    let mut sent = post(t, PATH, body, None).await;
+    let mut takes = true;
+    if counts.is_none() && matches!(sent, Err(Fail::Status(400 | 422, _))) {
+        takes = false;
+        body.as_object_mut().map(|b| b.remove("stream_options"));
+        sent = post(t, PATH, body, None).await;
+    }
+    if sent.is_ok() {
+        COUNTS.locked().insert(t.key(), takes);
+    }
+    sent
+}
+
 async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
     let search = kit.search;
     let mut all = vec![json!({ "role": "system", "content": system })];
@@ -128,9 +152,6 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
             "type": "function",
             "function": { "name": TOOL, "description": tool_part(&t.edits, "toolLook"), "parameters": { "type": "object", "properties": {} } },
         }));
-    }
-    if kit.memo {
-        list.push(json!({ "type": "function", "function": { "name": MEMO_TOOL, "description": tool_part(&t.edits, "toolMemo"), "parameters": memo_input() } }));
     }
     if kit.setting {
         list.push(json!({ "type": "function", "function": { "name": SETTING_TOOL, "description": tool_part(&t.edits, "toolSetting"), "parameters": setting_input() } }));
@@ -150,16 +171,18 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
         }
     }
     reasoning(t, &mut body);
-    let resp = post(t, "chat/completions", &body, None).await?;
+    mark_cache_openrouter(&t.base, &t.model, &mut body);
+    let resp = post_counted(t, &mut body).await?;
 
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut calls: Vec<Value> = Vec::new();
     // DeepSeek's searches, sent once at the end: they go back with a tool call.
     let mut server_calls = Value::Null;
+    let mut used = Value::Null;
     // Whether the reply was cut off, and (true) it is known that the chat left no room.
     let mut cut = None;
-    each_event(out.live(), resp, |data| {
+    let read = each_event(out.live(), resp, |data| {
         if data == "[DONE]" {
             return Ok(true);
         }
@@ -172,6 +195,10 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
         }
         if let Some(e) = v.get("error") {
             return Err(Fail::Other(clip(e["message"].as_str().unwrap_or(&e.to_string()), 160)));
+        }
+        // At the end, or so far in every piece.
+        if v["usage"].is_object() {
+            used = v["usage"].clone();
         }
         let delta = &v["choices"][0]["delta"];
         if let Some(s) = delta["content"].as_str() {
@@ -203,7 +230,17 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
         }
         Ok(false)
     })
-    .await?;
+    .await;
+    // Billed however the stream ended: what was counted by then counts.
+    usage::add(&used);
+    read?;
+    // DashScope tells of a search only in the usage, and may tell of none as a count of 0.
+    // Without any usage, there may have been one.
+    let searches = &used["x_tools"]["search"];
+    let searched = searches.is_object() && searches["count"].as_u64().is_none_or(|n| n > 0);
+    if search && matches!(t.search, Search::Body(_)) && (used.is_null() || searched) {
+        out.searched("search");
+    }
     if let Some(full) = cut {
         let wrote = text.chars().count() + reasoning.chars().count();
         let chat: usize = msgs.iter().filter_map(|m| m["content"].as_str()).map(|s| s.chars().count()).sum();
@@ -278,6 +315,54 @@ fn append(block: &mut Value, field: &str, s: &str) {
     block[field] = all.into();
 }
 
+/// Anthropic caches a prefix only up to a mark the request puts there. The official endpoint
+/// places one itself, after the last block, and moves it along as the chat grows; endpoints
+/// that only speak the format may not know that field, so they get the marks on the blocks:
+/// after the system prompt, and after the user's latest message (two of the four allowed).
+fn mark_cache(body: &mut Value, official: bool) {
+    if official {
+        body["cache_control"] = json!({ "type": "ephemeral" });
+        return;
+    }
+    mark_text(&mut body["system"]);
+    mark_last_user(&mut body["messages"], false);
+}
+
+/// OpenRouter passes the same marks on to Claude in the OpenAI format, and Claude caches
+/// nothing without them: after the system message, and after the user's latest text.
+fn mark_cache_openrouter(base: &str, model: &str, body: &mut Value) {
+    let host = reqwest::Url::parse(base).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+    let claude = model.trim_start_matches('~').starts_with("anthropic/");
+    if host.as_deref() != Some("openrouter.ai") || !claude {
+        return;
+    }
+    if let Some(first) = body["messages"].as_array_mut().and_then(|m| m.first_mut()).filter(|m| m["role"] == "system") {
+        mark_text(&mut first["content"]);
+    }
+    mark_last_user(&mut body["messages"], true);
+}
+
+/// A text given as a string becomes one marked block; an empty one is left alone.
+fn mark_text(content: &mut Value) {
+    if let Some(text) = content.as_str().filter(|s| !s.trim().is_empty()) {
+        *content = json!([{ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } }]);
+    }
+}
+
+/// Marks the last message when it is the user's: its text, or its last block (`text_only`:
+/// its last text block, as the OpenAI format's pictures don't take the mark).
+fn mark_last_user(messages: &mut Value, text_only: bool) {
+    let Some(last) = messages.as_array_mut().and_then(|m| m.last_mut()).filter(|m| m["role"] == "user") else { return };
+    if last["content"].is_string() {
+        mark_text(&mut last["content"]);
+    } else if let Some(blocks) = last["content"].as_array_mut() {
+        let block = blocks.iter_mut().rev().find(|b| b.is_object() && (!text_only || b["type"] == "text"));
+        if let Some(block) = block {
+            block["cache_control"] = json!({ "type": "ephemeral" });
+        }
+    }
+}
+
 async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
     let mut body = json!({
         "model": t.model,
@@ -297,9 +382,6 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
         list.push(
             json!({ "name": TOOL, "description": tool_part(&t.edits, "toolLook"), "input_schema": { "type": "object", "properties": {} } }),
         );
-    }
-    if kit.memo {
-        list.push(json!({ "name": MEMO_TOOL, "description": tool_part(&t.edits, "toolMemo"), "input_schema": memo_input() }));
     }
     if kit.setting {
         list.push(json!({ "name": SETTING_TOOL, "description": tool_part(&t.edits, "toolSetting"), "input_schema": setting_input() }));
@@ -333,6 +415,7 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
             }
         }
     }
+    mark_cache(&mut body, t.official);
     let beta = t.fallbacks().then(|| {
         body["fallbacks"] = "default".into();
         FALLBACK_BETA
@@ -344,7 +427,8 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
     let mut blocks: Vec<Value> = Vec::new();
     let mut partial: Vec<String> = Vec::new();
     let mut stop = String::new();
-    each_event(out.live(), resp, |data| {
+    let mut used = json!({});
+    let read = each_event(out.live(), resp, |data| {
         let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
         let i = v["index"].as_u64().unwrap_or(0) as usize;
         if blocks.len() <= i {
@@ -385,7 +469,12 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
                     blocks[i]["input"] = serde_json::from_str(&partial[i]).unwrap_or_else(|_| json!({}));
                 }
             }
+            "message_start" if v["message"]["usage"].is_object() => used = v["message"]["usage"].clone(),
             "message_delta" => {
+                // As it is by now; what it doesn't name is as it was at the start.
+                for (k, n) in v["usage"].as_object().into_iter().flatten() {
+                    used[k] = n.clone();
+                }
                 if let Some(s) = v["delta"]["stop_reason"].as_str() {
                     stop = s.to_owned();
                 }
@@ -399,8 +488,10 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
         }
         Ok(false)
     })
-    .await?;
-
+    .await;
+    // Billed however the stream ended: the input is counted from the start.
+    usage::add(&used);
+    read?;
     if stop == "max_tokens" || stop == "model_context_window_exceeded" {
         return Err(Fail::Cut(stop != "max_tokens"));
     }
@@ -442,4 +533,70 @@ pub async fn send(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool
     out.end();
     round.wrote = out.wrote;
     Ok(round)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anthropic_requests_mark_what_to_cache() {
+        let body = || {
+            json!({
+                "system": "你是桌宠",
+                "messages": [
+                    { "role": "user", "content": "早" },
+                    { "role": "assistant", "content": "早呀" },
+                    { "role": "user", "content": "今天干嘛" },
+                ],
+            })
+        };
+        let mark = json!({ "type": "ephemeral" });
+        // The official endpoint places the mark itself, after the last block.
+        let mut official = body();
+        mark_cache(&mut official, true);
+        assert_eq!(official["cache_control"], mark);
+        assert_eq!(official["system"], "你是桌宠");
+        // Elsewhere on the blocks: the system prompt and the latest message, nothing before.
+        let mut other = body();
+        mark_cache(&mut other, false);
+        assert!(other.get("cache_control").is_none());
+        assert_eq!(other["system"], json!([{ "type": "text", "text": "你是桌宠", "cache_control": mark }]));
+        assert_eq!(other["messages"][2]["content"], json!([{ "type": "text", "text": "今天干嘛", "cache_control": mark }]));
+        assert_eq!(other["messages"][0]["content"], "早");
+        // Tool results: on the last of them.
+        let mut tools = json!({ "system": "", "messages": [{ "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": "a", "content": "x" },
+            { "type": "tool_result", "tool_use_id": "b", "content": "y" },
+        ] }] });
+        mark_cache(&mut tools, false);
+        assert_eq!(tools["system"], "");
+        assert!(tools["messages"][0]["content"][0].get("cache_control").is_none());
+        assert_eq!(tools["messages"][0]["content"][1]["cache_control"], mark);
+    }
+
+    #[test]
+    fn openrouter_marks_what_claude_caches() {
+        let body = || {
+            json!({ "messages": [
+                { "role": "system", "content": "你是桌宠" },
+                { "role": "user", "content": [
+                    { "type": "text", "text": "看这个" },
+                    { "type": "image_url", "image_url": { "url": "data:," } },
+                ] },
+            ] })
+        };
+        let mark = json!({ "type": "ephemeral" });
+        let mut claude = body();
+        mark_cache_openrouter("https://openrouter.ai/api/v1", "anthropic/claude-opus-5.5", &mut claude);
+        assert_eq!(claude["messages"][0]["content"], json!([{ "type": "text", "text": "你是桌宠", "cache_control": mark }]));
+        assert_eq!(claude["messages"][1]["content"][0]["cache_control"], mark);
+        assert!(claude["messages"][1]["content"][1].get("cache_control").is_none());
+        // Other models there, and Claude elsewhere, are left as they were.
+        for (base, model) in [("https://openrouter.ai/api/v1", "openai/gpt-5"), ("https://example.com/v1", "anthropic/claude-opus-5.5")] {
+            let mut other = body();
+            mark_cache_openrouter(base, model, &mut other);
+            assert_eq!(other, body());
+        }
+    }
 }

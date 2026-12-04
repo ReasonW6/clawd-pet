@@ -63,7 +63,7 @@ pub async fn shorten(t: &Target, chat: &[Turn]) -> Result<Option<Vec<Turn>>, Fai
     }
     let said: Vec<String> = before.iter().map(|h| format!("{}：{}", if h.role == "user" { "用户" } else { "你" }, h.text)).collect();
     let short = digest(t, &said.join("\n\n"), &question).await?;
-    let turn = |role: &str, text: String| Turn { role: role.into(), text, short: true };
+    let turn = |role: &str, text: String| Turn { role: role.into(), text, short: true, ..Default::default() };
     Ok(Some(vec![turn("user", "前面聊得太长了，先压缩一下，再接着聊。".into()), turn("assistant", short), asked.clone()]))
 }
 

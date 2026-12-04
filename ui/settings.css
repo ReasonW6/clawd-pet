@@ -1487,8 +1487,7 @@ a.link[hidden] {
 
 #ai-identity,
 #ai-persona-prompt,
-.prompt-part textarea,
-#memory-note {
+.prompt-part textarea {
   box-sizing: border-box;
   width: 100%;
   min-height: 52px;
@@ -1510,8 +1509,7 @@ a.link[hidden] {
 
 #ai-identity:focus,
 #ai-persona-prompt:focus,
-.prompt-part textarea:focus,
-#memory-note:focus {
+.prompt-part textarea:focus {
   border-color: var(--clawd);
 }
 
@@ -1603,8 +1601,78 @@ a.back {
   cursor: pointer;
 }
 
-#memory-note {
-  min-height: 240px;
+/* What it remembers: the kind, then a line each, changed in place. */
+.memory-list::before {
+  content: attr(data-name);
+  display: block;
+  padding: 9px 14px 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Lists with nothing in them aren't shown: the line goes between those that are. */
+.memory-list:not(:empty) ~ .memory-list:not(:empty),
+#memory-cards + .row {
+  border-top: 1px solid var(--line);
+}
+
+.memory-empty {
+  margin: 0;
+  padding: 10px 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.memory-list .memory-over {
+  flex: none;
+  color: #c0392b;
+}
+
+.memory-list .item {
+  align-items: baseline;
+  background: none;
+  border: 0;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.memory-list small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.memory-text {
+  flex: 1;
+  min-width: 0;
+  min-height: 1.5em;
+  border-radius: 4px;
+  outline: none;
+  overflow-wrap: anywhere;
+}
+
+.memory-text:focus {
+  box-shadow: 0 0 0 2px var(--clawd);
+}
+
+.memory-list .icon {
+  opacity: 0;
+}
+
+.memory-list .item:hover .icon,
+.memory-list .icon:focus-visible {
+  opacity: 1;
+}
+
+.memory-add {
+  margin-right: 6px;
+}
+
+#memory-undo {
+  margin-left: auto;
+}
+
+#memory-undo[hidden] {
+  display: none;
 }
 
 #memory-milestones-row[hidden] {

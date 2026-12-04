@@ -747,7 +747,10 @@ async function initAi() {
     if (id === ADD) addProvider();
     else switchProvider(id);
   };
-  $("provider-open").onclick = () => showTab("provider", "ai");
+  $("provider-open").onclick = () => {
+    showTab("provider", "ai");
+    showUsage();
+  };
   $("persona-open").onclick = () => showTab("persona", "ai");
   const field = (id, key) => {
     $(id).oninput = () => {
@@ -1101,6 +1104,13 @@ function levelTip(value) {
   return budget ? `最多想约 ${budget[1]}k token` : LEVEL_TIPS[value] || "";
 }
 
+/** The tokens used this month, as far as the provider tells. */
+async function showUsage() {
+  const u = await invoke("ai_usage");
+  const many = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : n);
+  $("ai-usage").textContent = u?.sent ? `这个月发出 ${many(u.sent)} token，其中 ${Math.round((u.cached / u.sent) * 100)}% 命中缓存（便宜很多）；收到 ${many(u.back)}。` : "";
+}
+
 function showReasoning() {
   const [p, mine, { list, generic }] = [provider(), profile(), levels()];
   // A level the model doesn't take is never sent, so it shows as the default; so does
@@ -1110,7 +1120,7 @@ function showReasoning() {
   const box = $("ai-reasoning");
   box.innerHTML = "";
   $("ai-reasoning-row").hidden = !list.length;
-  $("ai-reasoning-note").textContent = generic ? "这个模型没写能调哪几档，先给常见的低、中、高；它不认会报错，选回「默认」就好。" : p.reasoningNote;
+  $("ai-reasoning-note").textContent = generic ? "这个模型没写能调哪几档，先给常见的低、中、高；它不认会报错，选回「默认」就好。闲聊选低一些的档就够。" : `闲聊选低一些的档就够。${p.reasoningNote}`;
   for (const value of ["", ...list]) {
     const label = el("label");
     const radio = el("input");
@@ -1414,10 +1424,10 @@ let deleteTimer = 0;
 /** Shown in an empty persona of the user's own: the parts a character prompt needs.
  *  Only as a placeholder, so none of it reaches the model unless they write it. */
 const NEW_PERSONA =
-  "性格：（三个词，带点反差更好，比如“毒舌、可靠、怕麻烦”）\n" +
-  "说话方式：（句子长短、语气词、怎么称呼人、偶尔用的口头禅）\n" +
-  "回应方式：（先做什么再做什么，比如先吐槽一句再认真帮忙）\n" +
-  "不会：（它绝不会做的事，比如“不说教”“不拿别人的外貌开玩笑”）";
+  "内核：（它是谁、图什么，带点反差更好，比如“嘴硬心软，怕被看出来在意”）\n" +
+  "说话：（句子长短、语气词、偶尔用的口头禅）\n" +
+  "反应：（听你说好事、看你累了、被夸、自己错了时，各是什么样）\n" +
+  "不做：（它绝不会做的事，比如“说教”“拿别人的外貌开玩笑”）";
 
 const customPersona = (id) => config.ai.customPersonas.find((p) => p.id === id);
 
@@ -1548,19 +1558,17 @@ async function showMemory() {
   $("memory-summary").textContent = !on
     ? "还没打开"
     : memory.met
-      ? `认识第 ${memory.known} 天 · ${memory.lastDream ? `上次整理 ${memory.lastDream}` : "还没整理过"}`
+      ? `认识第 ${memory.known} 天 · 记着 ${memory.cards.length} 件事`
       : "还什么都没记";
   $("memory-off").hidden = on;
   $("memory-known").textContent = memory.met ? `认识第 ${memory.known} 天` : "还不认识呢";
-  $("memory-counts").textContent = memory.met ? `一起过了 ${memory.days} 天 · 聊过 ${memory.chats} 次 · 一起完成了 ${memory.tasks} 个任务` : "打开记忆后，从下一次见面开始算";
+  $("memory-counts").textContent = memory.met ? `一起过了 ${memory.days} 天 · 聊过 ${memory.chats} 次 · 一起完成了 ${memory.tasks} 个任务${memory.again ? ` · 最近 30 天又教了它 ${memory.again} 次` : ""}` : "打开记忆后，从下一次见面开始算";
   $("memory-milestones-row").hidden = !memory.milestones.length;
   $("memory-milestones").textContent = memory.milestones.map((m) => `${m.name}（${m.day}）`).join("、");
-  const box = $("memory-note");
-  // Off, nothing would keep what is written in it.
-  box.readOnly = !on;
-  // Not while the user is writing in it.
-  if (document.activeElement !== box) box.value = memory.note;
-  noteInfo();
+  // Not while the user is writing in one.
+  if (!$("memory-cards").contains(document.activeElement)) showCards(on);
+  // Only while there is one to bring back: the backend keeps the last one dropped.
+  $("memory-undo").hidden = !(on && memory.undo);
   $("memory-error").hidden = !memory.lastError;
   $("memory-error").textContent = memory.lastError ? `上次整理没成功：${memory.lastError}` : "";
   // Also one asked for before the page was reopened.
@@ -1569,23 +1577,109 @@ async function showMemory() {
   $("memory-dream").disabled = busy || !on;
 }
 
-function noteInfo() {
-  const n = [...$("memory-note").value.trim()].length;
-  const over = n > memory.noteMax ? "，有点长，下次整理时会压缩" : "";
-  const memos = memory.memos ? `；还有 ${memory.memos} 条刚记下的，关掉聊天后整理进来` : "";
-  $("memory-note-info").textContent = `${n} / ${memory.noteMax} 字${over}${memos}`;
+/** As long as a card can be (`CARD_MAX` in memory.rs). */
+const CARD_MAX = 100;
+
+const CARD_KINDS = [
+  ["rule", "规矩"],
+  ["about", "关于你"],
+  ["plan", "接下来的事"],
+  ["us", "你们之间"],
+  ["recent", "最近"],
+];
+
+/** What it remembers, by kind. Off, nothing would keep what is changed in it. */
+function showCards(on) {
+  const box = $("memory-cards");
+  box.replaceChildren();
+  if (!memory.cards.length) {
+    box.append(el("p", "memory-empty", on ? "还什么都没记。聊着聊着它会记下来，也可以点下面自己加。" : "还什么都没记。"));
+  }
+  for (const [kind, name] of CARD_KINDS) {
+    const list = el("div", "list memory-list");
+    list.dataset.kind = kind;
+    list.dataset.name = name;
+    // The latest first.
+    for (const c of memory.cards.filter((c) => c.kind === kind).reverse()) list.append(memoryCard(c, on));
+    box.append(list);
+  }
+  for (const b of document.querySelectorAll(".memory-add")) b.disabled = !on;
 }
+
+/** A card to change by its text; one without an id is new, and kept once it says something. */
+function memoryCard(c, on) {
+  const row = el("div", "item");
+  const text = el("div", "memory-text", c.text);
+  text.contentEditable = on ? "plaintext-only" : "false";
+  text.spellcheck = false;
+  text.setAttribute("role", "textbox");
+  text.setAttribute("aria-label", "记得的事");
+  // One line: a line break would make it two cards to the chat, and one it can't forget.
+  const written = () => text.textContent.replace(/\s+/g, " ").trim();
+  const about = [];
+  if (c.due) about.push(c.ask ? `${c.due} 之后会问：${c.ask}` : c.due);
+  if (c.again?.length) about.push(`又提醒过它 ${c.again.length} 次`);
+  row.title = about.join("，");
+  if (c.due) row.append(el("small", "", c.due.slice(5)));
+  // What doesn't fit on a card isn't kept: said while writing, not found out after.
+  const over = el("small", "memory-over");
+  over.hidden = true;
+  row.append(text, over);
+  text.oninput = () => {
+    const n = [...written()].length;
+    over.hidden = n <= CARD_MAX;
+    over.textContent = `${n}/${CARD_MAX}，多出来的存不下`;
+  };
+  text.onkeydown = (e) => {
+    if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+    e.preventDefault();
+    if (e.key === "Escape") text.textContent = c.text;
+    text.blur();
+  };
+  text.onblur = () => {
+    const said = written();
+    if (c.id && said && said !== c.text) editMemory({ op: "change", id: c.id, text: said });
+    else if (!c.id && said) {
+      // Once: until the page shows it again, it has no id to change it by.
+      text.contentEditable = "false";
+      editMemory({ op: "add", kind: c.kind, text: said, day: memDay() });
+    } else showMemory();
+  };
+  if (on && c.id) {
+    row.append(
+      removeButton(() => {
+        $("memory-undo").hidden = false;
+        // Taking the focus along, which would keep the cards from being shown again.
+        row.remove();
+        editMemory({ op: "drop", id: c.id });
+      }),
+    );
+  }
+  return row;
+}
+
+/** The page shows it again once it is done (the "memory" event). */
+const editMemory = (edit) => invoke("memory_edit", { edit });
 
 function initMemory() {
   $("memory-open").onclick = () => showTab("memory", "ai");
-  const box = $("memory-note");
-  box.oninput = noteInfo;
-  box.onchange = () => invoke("memory_edit", { op: "save", note: box.value });
+  for (const b of document.querySelectorAll(".memory-add")) {
+    b.onclick = () => {
+      document.querySelector(".memory-empty")?.remove();
+      const row = memoryCard({ kind: b.dataset.kind, text: "" }, true);
+      document.querySelector(`.memory-list[data-kind="${b.dataset.kind}"]`).prepend(row);
+      row.querySelector(".memory-text").focus();
+    };
+  }
+  $("memory-undo").onclick = () => {
+    $("memory-undo").hidden = true;
+    editMemory({ op: "undo" });
+  };
   $("memory-dream").onclick = () => {
     $("memory-dream").textContent = "整理中…";
     $("memory-dream").disabled = true;
     dreaming = true;
-    invoke("memory_dream", { day: memDay(), now: new Date().toLocaleString("zh-CN", { dateStyle: "full", timeStyle: "short", hour12: false }), why: "manual" }).finally(dreamDone);
+    invoke("memory_dream", { day: memDay(), why: "manual" }).finally(dreamDone);
   };
   $("memory-forget").onclick = () => {
     const b = $("memory-forget");
@@ -1597,8 +1691,8 @@ function initMemory() {
       return;
     }
     disarmForget();
-    box.value = "";
-    invoke("memory_edit", { op: "forget" });
+    $("memory-undo").hidden = true;
+    editMemory({ op: "forget" });
   };
   // Switching memory on or off changes what the page says.
   for (const key of ["memory.enabled", "ai.enabled"]) document.querySelector(`[data-key="${key}"]`).addEventListener("input", showMemory);

@@ -205,7 +205,7 @@ fn append(path: &Path, lines: &str, max: u64) {
 
 /// "2026-11-30 01:59:10Z". UTC: there's no time zone database without chrono, and the
 /// log is for reading next to other logs, which are often in UTC anyway.
-fn stamp(t: SystemTime) -> String {
+pub fn stamp(t: SystemTime) -> String {
     let secs = t.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (days, rest) = (secs / 86_400, secs % 86_400);
     // Days since 1970-01-01 to a date (Howard Hinnant's civil_from_days).

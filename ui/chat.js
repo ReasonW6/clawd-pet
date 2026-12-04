@@ -20,8 +20,12 @@ const CHAT_GAP = 10;
 const CARD_BORDER = 2;
 /** Room past the bubble furthest from the pet for its close button. */
 const CHAT_TOP_ROOM = 12;
-/** Messages sent along as context, counting both sides. */
+/** Messages sent along as context, counting both sides. They are cut back to this many only
+ *  once there are half as many again: each cut changes how the chat starts, and what the
+ *  provider had cached of it is of no more use. */
 const CHAT_HISTORY = 24;
+/** How long what time it is, said with a message, is good for. */
+const CLOCK_MS = 10 * MIN;
 /** How soon after a box pops up from blind typing an Enter is ignored rather than sending. */
 const WOKE_ENTER_MS = 500;
 /** The chat closes itself after this long with no box open and no reply coming. */
@@ -33,7 +37,7 @@ const TAIL_INSET = 30;
 /** How far a bubble may reach across the pet's middle; one wider grows out on its own side. */
 const CHAT_REACH = 70;
 let pet = null;
-export let chat = null; // { seq, req, history: [{ role, text }], stack: [msg] top to bottom, phase, reply, quietSince }
+export let chat = null; // { seq, req, history: [{ role, text, tail }], stack: [msg] top to bottom, phase, reply, quietSince }
 let chatReq = 0;
 /** Numbers the chats, for the pages the backend lets each one open. From the time, so
  * that a reloaded page doesn't count from 1 again into a chat the backend still keeps. */
@@ -79,9 +83,10 @@ export function openChat(opener = "") {
   pet.attend();
   // looked: it has looked at the screen, so links aren't opened for the rest of the chat.
   // log: the whole chat, which history (sent as context) is only the end of, for memory
-  // to go over when the model had no tool to note things down with; searched: it went
-  // online at some point.
-  chat = { seq: ++chatSeq, req: 0, history: [], stack: [], phase: "idle", reply: null, quietSince: now(), looked: false, opener, log: [], searched: false };
+  // to go over when something in it wasn't noted down; searched: it went online at some
+  // point. today, day: the day it started, which stays what the model is told.
+  const started = { today: pet.todayText(), day: pet.memDay(), saidAt: 0 };
+  chat = { seq: ++chatSeq, req: 0, history: [], stack: [], phase: "idle", reply: null, quietSince: now(), looked: false, opener, log: [], searched: false, ...started };
   if (opener) addMsg("ai").body.append(el("div", "text", opener));
   openCompose();
 }
@@ -106,22 +111,36 @@ export function chatPoke() {
 /** Turns of a chat kept in its log. */
 const CHAT_LOG_MAX = 60;
 
-/** The chat is closing: what it noted down goes into memory's note. With a model that
- *  doesn't do tools memory goes over the chat itself, and decides that by itself. */
+/** The chat is closing: memory goes over it if something wasn't noted down, which it knows
+ *  by itself. */
 function mergeChat() {
-  if (!pet.memOn()) return;
+  if (!pet.memOn() || !chat.log.length) return;
   invoke("memory_merge", {
+    chat: chat.seq,
     // Replies may tell what was on the screen or on a page: only the user's words go then.
-    log: { turns: mergedTurns(), private: chat.looked || chat.searched, opener: chat.opener },
-    now: pet.nowText(),
+    log: { turns: mergedTurns(), private: chat.looked || chat.searched, opener: chat.opener, today: pet.todayText(), cut: halfway(chat.reply) },
+    day: pet.memDay(),
   });
 }
 
-/** The chat's log for memory. A reply still coming leaves its question out; one that has
- *  all come in and is only being typed out goes in with it. */
+/** The time, for a message sent now: worth saying at the start and every so often. */
+function clock() {
+  if (now() - chat.saidAt < CLOCK_MS) return null;
+  chat.saidAt = now();
+  const d = new Date();
+  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const today = pet.todayText();
+  return today === chat.today ? time : `${today} ${time}`;
+}
+
+/** The reply has begun to come in and not ended. What it notes down comes last. */
+const halfway = (r) => Boolean(r && !r.ended && r.full.trim());
+
+/** The chat's log for memory. A question without any reply yet stays out; a reply that has
+ *  all come in and is only being typed out goes in. */
 function mergedTurns() {
   const r = chat.reply;
-  if (!r || r.finished) return chat.log;
+  if (!r || r.finished || halfway(r)) return chat.log;
   if (r.ended && !r.error && !r.refused && r.full.trim()) return [...chat.log, { role: "assistant", text: r.full.trim() }];
   return chat.log.slice(0, -1);
 }
@@ -331,12 +350,24 @@ function sendChat(m) {
   if (!chat.counted) pet.remember("chat");
   chat.counted = true;
   logChat("user", text);
-  chat.history.push({ role: "user", text });
-  chat.history = chat.history.slice(-CHAT_HISTORY);
+  const asked = { role: "user", text };
+  chat.history.push(asked);
+  if (chat.history.length > CHAT_HISTORY * 1.5) chat.history = chat.history.slice(-CHAT_HISTORY);
   while (chat.history[0]?.role !== "user") chat.history.shift();
   chat.phase = "waiting";
   chat.req = ++chatReq;
-  invoke("ai_chat", { id: chat.req, chat: chat.seq, history: chat.history, now: pet.nowText(), day: pet.memDay(), looked: chat.looked, opener: chat.opener || null });
+  // What went to the model after the message stays with it, so that the chat sent along next
+  // time starts the same; changed on the way ("asked-tail"), it is that instead.
+  invoke("ai_chat", {
+    id: chat.req,
+    chat: chat.seq,
+    history: chat.history,
+    now: chat.today,
+    day: chat.day,
+    clock: clock(),
+    looked: chat.looked,
+    opener: chat.opener || null,
+  }).then((tail) => (asked.tail ??= tail || ""));
   layoutChat();
   pet.render();
 }
@@ -450,6 +481,12 @@ export function onAi({ id, kind, text }) {
   } else if (kind === "remember") {
     r.remembered = true;
     setChip(r, chipFor(r));
+  } else if (kind === "tail") {
+    r.tail = text;
+  } else if (kind === "asked-tail") {
+    // The reminder sent with the question, changed on the way (its search turned down).
+    const asked = chat.history.findLast((h) => h.role === "user");
+    if (asked) asked.tail = text;
   } else if (kind === "setting") {
     r.set = true;
     setChip(r, chipFor(r));
@@ -539,6 +576,7 @@ function finishReply(r) {
   if (r.error || !r.full.trim()) {
     chat.history.pop(); // the question goes unanswered
     chat.log.pop(); // nor is it gone over for memory
+    chat.saidAt = 0; // and the time may have gone with it
     const err = el("div", "err", r.error || "唔…一时不知道说啥了");
     if (r.error) {
       const fix = el("a", "", "去设置看看");
@@ -550,8 +588,9 @@ function finishReply(r) {
   } else if (r.refused) {
     chat.history.pop(); // declined: neither the question nor what it said goes on as context
     chat.log.pop();
+    chat.saidAt = 0;
   } else {
-    chat.history.push({ role: "assistant", text: r.full.trim() });
+    chat.history.push({ role: "assistant", text: r.full.trim(), tail: r.tail || "" });
     logChat("assistant", r.full.trim());
   }
   chat.phase = "idle";

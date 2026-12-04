@@ -320,7 +320,8 @@ pub const PROVIDERS: &[Provider] = &[
         model: "qwen3.8-flash",
         models: &["qwen3.8-flash", "qwen3.7-plus", "qwen4-max"],
         key_url: "https://bailian.console.aliyun.com/?tab=model#/api-key",
-        search: Search::Body(r#"{"enable_search":true}"#),
+        // include_tool_usage only adds to the usage whether it searched.
+        search: Search::Body(r#"{"enable_search":true,"include_tool_usage":true}"#),
         reasoning: &[
             lv("qwen3.7-plus", Budget, &["1k", "4k", "16k"]),
             lv("qwen3.8-2.4t", Budget, &["1k", "4k", "16k"]),
