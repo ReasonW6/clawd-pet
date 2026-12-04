@@ -1120,7 +1120,7 @@ function showReasoning() {
   const box = $("ai-reasoning");
   box.innerHTML = "";
   $("ai-reasoning-row").hidden = !list.length;
-  $("ai-reasoning-note").textContent = generic ? "这个模型没写能调哪几档，先给常见的低、中、高；它不认会报错，选回「默认」就好。闲聊选最低的就够。" : `闲聊选最低的就够。${p.reasoningNote}`;
+  $("ai-reasoning-note").textContent = generic ? "这个模型没写能调哪几档，先给常见的低、中、高；它不认会报错，选回「默认」就好。闲聊选低一些的档就够。" : `闲聊选低一些的档就够。${p.reasoningNote}`;
   for (const value of ["", ...list]) {
     const label = el("label");
     const radio = el("input");
@@ -1567,6 +1567,8 @@ async function showMemory() {
   $("memory-milestones").textContent = memory.milestones.map((m) => `${m.name}（${m.day}）`).join("、");
   // Not while the user is writing in one.
   if (!$("memory-cards").contains(document.activeElement)) showCards(on);
+  // Only while there is one to bring back: the backend keeps the last one dropped.
+  $("memory-undo").hidden = !(on && memory.undo);
   $("memory-error").hidden = !memory.lastError;
   $("memory-error").textContent = memory.lastError ? `上次整理没成功：${memory.lastError}` : "";
   // Also one asked for before the page was reopened.
@@ -1574,6 +1576,9 @@ async function showMemory() {
   $("memory-dream").textContent = busy ? "整理中…" : "现在整理一次";
   $("memory-dream").disabled = busy || !on;
 }
+
+/** As long as a card can be (`CARD_MAX` in memory.rs). */
+const CARD_MAX = 100;
 
 const CARD_KINDS = [
   ["rule", "规矩"],
@@ -1587,6 +1592,9 @@ const CARD_KINDS = [
 function showCards(on) {
   const box = $("memory-cards");
   box.replaceChildren();
+  if (!memory.cards.length) {
+    box.append(el("p", "memory-empty", on ? "还什么都没记。聊着聊着它会记下来，也可以点下面自己加。" : "还什么都没记。"));
+  }
   for (const [kind, name] of CARD_KINDS) {
     const list = el("div", "list memory-list");
     list.dataset.kind = kind;
@@ -1606,12 +1614,22 @@ function memoryCard(c, on) {
   text.spellcheck = false;
   text.setAttribute("role", "textbox");
   text.setAttribute("aria-label", "记得的事");
+  // One line: a line break would make it two cards to the chat, and one it can't forget.
+  const written = () => text.textContent.replace(/\s+/g, " ").trim();
   const about = [];
   if (c.due) about.push(c.ask ? `${c.due} 之后会问：${c.ask}` : c.due);
   if (c.again?.length) about.push(`又提醒过它 ${c.again.length} 次`);
   row.title = about.join("，");
   if (c.due) row.append(el("small", "", c.due.slice(5)));
-  row.append(text);
+  // What doesn't fit on a card isn't kept: said while writing, not found out after.
+  const over = el("small", "memory-over");
+  over.hidden = true;
+  row.append(text, over);
+  text.oninput = () => {
+    const n = [...written()].length;
+    over.hidden = n <= CARD_MAX;
+    over.textContent = `${n}/${CARD_MAX}，多出来的存不下`;
+  };
   text.onkeydown = (e) => {
     if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
     e.preventDefault();
@@ -1619,7 +1637,7 @@ function memoryCard(c, on) {
     text.blur();
   };
   text.onblur = () => {
-    const said = text.textContent.trim();
+    const said = written();
     if (c.id && said && said !== c.text) editMemory({ op: "change", id: c.id, text: said });
     else if (!c.id && said) {
       // Once: until the page shows it again, it has no id to change it by.
@@ -1647,6 +1665,7 @@ function initMemory() {
   $("memory-open").onclick = () => showTab("memory", "ai");
   for (const b of document.querySelectorAll(".memory-add")) {
     b.onclick = () => {
+      document.querySelector(".memory-empty")?.remove();
       const row = memoryCard({ kind: b.dataset.kind, text: "" }, true);
       document.querySelector(`.memory-list[data-kind="${b.dataset.kind}"]`).prepend(row);
       row.querySelector(".memory-text").focus();

@@ -37,7 +37,8 @@ fn want(text: &str) -> Want {
 
 /// What goes after the last message of `chat`. `clock`: the time, when it is worth saying
 /// again; `missed`: what the message before gave to remember wasn't noted down.
-pub fn reminder(ai: &AiConfig, chat: &[Turn], clock: &str, missed: bool) -> String {
+/// `links`: the model may open the link the user just sent.
+pub fn reminder(ai: &AiConfig, chat: &[Turn], clock: &str, missed: bool, links: bool) -> String {
     let Some(asked) = chat.last() else { return String::new() };
     let p = |key| part(&ai.prompts, key).trim();
     let mut parts = Vec::new();
@@ -46,6 +47,10 @@ pub fn reminder(ai: &AiConfig, chat: &[Turn], clock: &str, missed: bool) -> Stri
     }
     if missed {
         parts.push("用户上一句里该记的，补进 <m>".into());
+    }
+    if links {
+        // Written as a line of the prompt.
+        parts.push(p("links").trim_start_matches(['-', ' ']).trim_end_matches('。').to_owned());
     }
     parts.push(match want(&asked.text) {
         Want::Talk => fill(p("hintChat"), &[("{人设}", persona_name(ai))]),
@@ -80,10 +85,13 @@ mod tests {
     #[test]
     fn says_what_is_needed_and_no_more() {
         let ai = AiConfig { persona: "sunny".into(), ..Default::default() };
-        let of = |chat: &[Turn], clock: &str, missed| reminder(&ai, chat, clock, missed);
+        let of = |chat: &[Turn], clock: &str, missed| reminder(&ai, chat, clock, missed, false);
         assert_eq!(of(&[turn("user", "下班啦")], "18:05", false), "（现在 18:05；元气的口吻，像发消息一样短）");
         assert_eq!(of(&[turn("user", "翻译一下：你好")], "", false), "");
         assert_eq!(of(&[turn("user", "晚饭吃什么？")], "", true), "（用户上一句里该记的，补进 <m>；先给答案，说清楚就停）");
         assert_eq!(of(&[], "", false), "");
+        // The link it may open this turn, with this turn.
+        let link = [turn("user", "看看这个 https://example.com/a 讲啥？")];
+        assert_eq!(reminder(&ai, &link, "", false, true), "（对方发来链接，你可以直接打开看；先给答案，说清楚就停）");
     }
 }

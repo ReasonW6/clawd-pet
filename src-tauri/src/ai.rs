@@ -563,8 +563,21 @@ pub struct Talk {
 
 /// What goes after the last message of `history` (brief.rs): for `start`, and for the front
 /// end to keep with the message. `clock`: the time, when it is worth saying again.
-pub fn reminder(ai: &AiConfig, chat: u64, history: &[Turn], clock: &str) -> String {
-    brief::reminder(ai, history, clock, crate::memory::missed(chat))
+/// `looked`: as for `start`.
+pub fn reminder(ai: &AiConfig, chat: u64, history: &[Turn], clock: &str, looked: bool) -> String {
+    // Told only with the provider's search on (`Web::On` in `start`).
+    let links = ai.search
+        && !ai.exa
+        && target(ai, &ai.provider, true).is_ok_and(|t| !knows(&NO_SEARCH, &t.key()) && opens_links(&t, history, looked));
+    brief::reminder(ai, history, clock, crate::memory::missed(chat), links)
+}
+
+/// Whether the provider's search may open links this turn: only one the user just sent, in a
+/// chat that hasn't looked at the screen (see `Kit::links`).
+fn opens_links(t: &Target, history: &[Turn], looked: bool) -> bool {
+    let asked = history.iter().rev().find(|h| h.role == "user").is_some_and(|h| has_link(&h.text));
+    let reads_urls = matches!(t.search, Search::Tools(s) if s.contains("read_url"));
+    asked && !looked && reads_urls
 }
 
 /// Starts answering the conversation `history` (ending with the user's message) as
@@ -587,11 +600,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                     Some(_) if knows(&NO_IMAGES, &model) => Sight::NoImages,
                     Some(_) => Sight::Tool,
                 };
-                // Opening links only for a link the user just sent, in a chat that hasn't
-                // looked at the screen (see `Kit::links`).
-                let asked = history.iter().rev().find(|h| h.role == "user").is_some_and(|h| has_link(&h.text));
-                let reads_urls = matches!(t.search, Search::Tools(s) if s.contains("read_url"));
-                let links = asked && !looked && reads_urls;
+                let links = opens_links(&t, &history, looked);
                 // Exa and the provider's own search don't go together; the settings page
                 // turns one off as the other goes on.
                 let exa_key = if ai.exa { crate::secrets::key(&ai.exa_key, crate::secrets::EXA) } else { String::new() };
@@ -602,7 +611,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                     Search::None => Web::None,
                     _ if knows(&NO_SEARCH, &model) => Web::None,
                     _ if looked && opens_pages(t.search) => Web::Locked,
-                    _ => Web::On { links },
+                    _ => Web::On,
                 };
                 let persona = persona_prompt(&ai);
                 // Nothing new is noted down with the part about it emptied.
@@ -616,7 +625,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                 loop {
                     let tool_eye = if let Sight::Tool = sight { eye.as_ref() } else { None };
                     let exa = matches!(web, Web::Exa { .. }).then_some(exa_key.as_str());
-                    let search = matches!(web, Web::On { .. });
+                    let search = matches!(web, Web::On);
                     let facts =
                         Facts { nickname: &talk.nickname, birthday: &talk.birthday, now: &talk.now, memory: &memory, opener: &talk.opener };
                     let system = system_prompt(&ai.prompts, &ai.identity, &persona, &facts, setting, sight, web);

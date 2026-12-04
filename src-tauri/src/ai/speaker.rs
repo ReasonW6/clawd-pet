@@ -347,6 +347,27 @@ mod tests {
         assert_eq!(heard(&["想想 <m>我 x</m>", "</think>好", "<m></m>"]), got("好", ""));
         // Not told to write it: just text.
         assert_eq!(shown(&["看 <m>这个</m> "]), "看 <m>这个</m> ");
+        // In the middle of a line with words after it, a tag that looks like the line is the
+        // reply talking about it: nothing is taken out, nothing noted down.
+        let said = "我记事会写成 <m>我 喜欢猫</m> 这样一行，你看不到。";
+        assert_eq!(heard(&[said, "\n<m></m>"]), got(said, ""));
+        assert_eq!(heard(&["我记事会写成 <m>我 喜欢猫</m>", " 这样一行，你看不到。\n<m></m>"]), got(said, ""));
+        assert_eq!(heard(&["用 <m></m> 包起来就行"]), ("用 <m></m> 包起来就行".to_owned(), None));
+        assert_eq!(heard(&["用 <m></m> 包起来就行。\n<m></m>"]), got("用 <m></m> 包起来就行。", ""));
+        // At the end of one, it is still the line.
+        assert_eq!(heard(&["好嘞 <m>我 爱喝茶</m>", "\n"]), got("好嘞", "我 爱喝茶"));
+    }
+
+    #[test]
+    fn a_tag_named_in_passing_does_not_hold_the_rest_back() {
+        let mut out = Speaker { aside: Aside::new(true), ..Default::default() };
+        out.begin();
+        out.say("用 <m> 标");
+        out.say("签写，后面的字照常出来");
+        assert_eq!(out.said, "用 <m> 标签写，后面的字照常出来");
+        out.say("\n<m></m>");
+        out.end();
+        assert_eq!((out.said.as_str(), out.aside.got.as_deref()), ("用 <m> 标签写，后面的字照常出来", Some("")));
     }
 
     #[test]

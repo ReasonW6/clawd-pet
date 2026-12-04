@@ -2,17 +2,16 @@
 //! for the settings page: `~/.clawd-pet/usage.json`.
 
 use crate::lock::Locked;
-use crate::{log, store};
+use crate::store;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::SystemTime;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Month {
-    /// "YYYY-MM", in UTC.
+    /// "YYYY-MM", on the user's clock.
     month: String,
     /// What was sent, of that what the provider had cached, and what came back.
     sent: u64,
@@ -27,21 +26,44 @@ pub fn load(path: PathBuf) {
     *MONTH.locked() = Some((path, month));
 }
 
+/// "YYYY-MM" on the user's clock: a month starts when theirs does, not when UTC's does.
+#[cfg(windows)]
 fn this_month() -> String {
-    log::stamp(SystemTime::now())[..7].to_owned()
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: GetLocalTime only fills in the struct it is given.
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        t
+    };
+    format!("{:04}-{:02}", t.wYear, t.wMonth)
+}
+
+#[cfg(not(windows))]
+fn this_month() -> String {
+    crate::log::stamp(std::time::SystemTime::now())[..7].to_owned()
 }
 
 impl Month {
-    /// Adds what a provider says a request took, in OpenAI's or Anthropic's words.
+    /// Adds what a provider says a request took, in OpenAI's or Anthropic's words. A gateway
+    /// may give both: OpenAI's then, where what was sent includes what was cached.
     fn add(&mut self, usage: &Value) {
         let n = |v: &Value| v.as_u64().unwrap_or(0);
-        // DeepSeek's own name for it, then everyone else's.
-        let hit = n(&usage["prompt_cache_hit_tokens"]).max(n(&usage["prompt_tokens_details"]["cached_tokens"]));
-        // Anthropic counts what was cached apart from the rest.
-        let read = n(&usage["cache_read_input_tokens"]);
-        self.sent += n(&usage["prompt_tokens"]) + n(&usage["input_tokens"]) + read + n(&usage["cache_creation_input_tokens"]);
-        self.cached += hit + read;
-        self.back += n(&usage["completion_tokens"]) + n(&usage["output_tokens"]);
+        if usage["prompt_tokens"].is_u64() {
+            self.sent += n(&usage["prompt_tokens"]);
+            // DeepSeek's own name for it, the usual one, and Kimi's older one.
+            self.cached += [&usage["prompt_cache_hit_tokens"], &usage["prompt_tokens_details"]["cached_tokens"], &usage["cached_tokens"]]
+                .into_iter()
+                .map(n)
+                .max()
+                .unwrap_or(0);
+        } else {
+            // Anthropic counts what was cached apart from the rest.
+            let read = n(&usage["cache_read_input_tokens"]);
+            self.sent += n(&usage["input_tokens"]) + read + n(&usage["cache_creation_input_tokens"]);
+            self.cached += read;
+        }
+        self.back += if usage["completion_tokens"].is_u64() { n(&usage["completion_tokens"]) } else { n(&usage["output_tokens"]) };
     }
 }
 
@@ -87,5 +109,10 @@ mod tests {
             of(json!({ "input_tokens": 10, "cache_read_input_tokens": 80, "cache_creation_input_tokens": 5, "output_tokens": 7 })),
             (95, 80, 7)
         );
+        // Kimi's older place for it.
+        assert_eq!(of(json!({ "prompt_tokens": 100, "completion_tokens": 7, "cached_tokens": 40 })), (100, 40, 7));
+        // A gateway that gives both counts once.
+        let both = json!({ "prompt_tokens": 100, "input_tokens": 100, "completion_tokens": 7, "output_tokens": 7, "prompt_tokens_details": { "cached_tokens": 30 } });
+        assert_eq!(of(both), (100, 30, 7));
     }
 }

@@ -42,12 +42,18 @@ fn read(before: &str, after: &str) -> Tag {
     if line.matches('`').count() % 2 == 1 || (block && !alone) || again {
         return Tag::Text;
     }
-    let Some(end) = end else { return Tag::Open };
-    let notes = || after[..end].lines().all(|l| l.trim().is_empty() || is_note(l));
-    if !block && (alone || notes()) {
+    let Some(end) = end else {
+        // In the middle of a line, and what follows (once there is enough to tell) isn't a
+        // note: the reply naming the tag, to go on showing as it comes.
+        let head = after.trim_start();
+        let first = head.lines().next().unwrap_or_default();
+        let told = head.contains('\n') || first.trim_end().chars().count() > 2;
+        return if !alone && told && !is_note(first) { Tag::Text } else { Tag::Open };
+    };
+    if !block && alone {
         Tag::Line(end)
     } else if after[end + CLOSE.len()..].trim().is_empty() {
-        // The line if this is the end.
+        // The line if this is the end: in the middle of a line, only with nothing after it.
         Tag::Open
     } else {
         Tag::Text

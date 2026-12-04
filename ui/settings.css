@@ -1610,8 +1610,22 @@ a.back {
   font-size: 12px;
 }
 
-.memory-list + .memory-list {
+/* Lists with nothing in them aren't shown: the line goes between those that are. */
+.memory-list:not(:empty) ~ .memory-list:not(:empty),
+#memory-cards + .row {
   border-top: 1px solid var(--line);
+}
+
+.memory-empty {
+  margin: 0;
+  padding: 10px 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.memory-list .memory-over {
+  flex: none;
+  color: #c0392b;
 }
 
 .memory-list .item {

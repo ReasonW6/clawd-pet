@@ -181,7 +181,7 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
     let mut used = Value::Null;
     // Whether the reply was cut off, and (true) it is known that the chat left no room.
     let mut cut = None;
-    each_event(out.live(), resp, |data| {
+    let read = each_event(out.live(), resp, |data| {
         if data == "[DONE]" {
             return Ok(true);
         }
@@ -229,12 +229,17 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
         }
         Ok(false)
     })
-    .await?;
-    // DashScope tells of a search only in the usage. Without any, there may have been one.
-    if search && matches!(t.search, Search::Body(_)) && (used.is_null() || used["x_tools"]["search"].is_object()) {
+    .await;
+    // Billed however the stream ended: what was counted by then counts.
+    usage::add(&used);
+    read?;
+    // DashScope tells of a search only in the usage, and may tell of none as a count of 0.
+    // Without any usage, there may have been one.
+    let searches = &used["x_tools"]["search"];
+    let searched = searches.is_object() && searches["count"].as_u64().is_none_or(|n| n > 0);
+    if search && matches!(t.search, Search::Body(_)) && (used.is_null() || searched) {
         out.searched("search");
     }
-    usage::add(&used);
     if let Some(full) = cut {
         let wrote = text.chars().count() + reasoning.chars().count();
         let chat: usize = msgs.iter().filter_map(|m| m["content"].as_str()).map(|s| s.chars().count()).sum();
@@ -309,6 +314,27 @@ fn append(block: &mut Value, field: &str, s: &str) {
     block[field] = all.into();
 }
 
+/// Anthropic caches a prefix only up to a mark the request puts there. The official endpoint
+/// places one itself, after the last block, and moves it along as the chat grows; endpoints
+/// that only speak the format may not know that field, so they get the marks on the blocks:
+/// after the system prompt, and after the user's latest message (two of the four allowed).
+fn mark_cache(body: &mut Value, official: bool) {
+    let mark = json!({ "type": "ephemeral" });
+    if official {
+        body["cache_control"] = mark;
+        return;
+    }
+    if let Some(system) = body["system"].as_str().filter(|s| !s.trim().is_empty()) {
+        body["system"] = json!([{ "type": "text", "text": system, "cache_control": mark }]);
+    }
+    let Some(last) = body["messages"].as_array_mut().and_then(|m| m.last_mut()).filter(|m| m["role"] == "user") else { return };
+    if let Some(text) = last["content"].as_str().filter(|s| !s.trim().is_empty()) {
+        last["content"] = json!([{ "type": "text", "text": text, "cache_control": mark }]);
+    } else if let Some(block) = last["content"].as_array_mut().and_then(|a| a.last_mut()).filter(|b| b.is_object()) {
+        block["cache_control"] = mark;
+    }
+}
+
 async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
     let mut body = json!({
         "model": t.model,
@@ -361,6 +387,7 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
             }
         }
     }
+    mark_cache(&mut body, t.official);
     let beta = t.fallbacks().then(|| {
         body["fallbacks"] = "default".into();
         FALLBACK_BETA
@@ -373,7 +400,7 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
     let mut partial: Vec<String> = Vec::new();
     let mut stop = String::new();
     let mut used = json!({});
-    each_event(out.live(), resp, |data| {
+    let read = each_event(out.live(), resp, |data| {
         let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
         let i = v["index"].as_u64().unwrap_or(0) as usize;
         if blocks.len() <= i {
@@ -433,9 +460,10 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
         }
         Ok(false)
     })
-    .await?;
-
+    .await;
+    // Billed however the stream ended: the input is counted from the start.
     usage::add(&used);
+    read?;
     if stop == "max_tokens" || stop == "model_context_window_exceeded" {
         return Err(Fail::Cut(stop != "max_tokens"));
     }
@@ -477,4 +505,45 @@ pub async fn send(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool
     out.end();
     round.wrote = out.wrote;
     Ok(round)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anthropic_requests_mark_what_to_cache() {
+        let body = || {
+            json!({
+                "system": "你是桌宠",
+                "messages": [
+                    { "role": "user", "content": "早" },
+                    { "role": "assistant", "content": "早呀" },
+                    { "role": "user", "content": "今天干嘛" },
+                ],
+            })
+        };
+        let mark = json!({ "type": "ephemeral" });
+        // The official endpoint places the mark itself, after the last block.
+        let mut official = body();
+        mark_cache(&mut official, true);
+        assert_eq!(official["cache_control"], mark);
+        assert_eq!(official["system"], "你是桌宠");
+        // Elsewhere on the blocks: the system prompt and the latest message, nothing before.
+        let mut other = body();
+        mark_cache(&mut other, false);
+        assert!(other.get("cache_control").is_none());
+        assert_eq!(other["system"], json!([{ "type": "text", "text": "你是桌宠", "cache_control": mark }]));
+        assert_eq!(other["messages"][2]["content"], json!([{ "type": "text", "text": "今天干嘛", "cache_control": mark }]));
+        assert_eq!(other["messages"][0]["content"], "早");
+        // Tool results: on the last of them.
+        let mut tools = json!({ "system": "", "messages": [{ "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": "a", "content": "x" },
+            { "type": "tool_result", "tool_use_id": "b", "content": "y" },
+        ] }] });
+        mark_cache(&mut tools, false);
+        assert_eq!(tools["system"], "");
+        assert!(tools["messages"][0]["content"][0].get("cache_control").is_none());
+        assert_eq!(tools["messages"][0]["content"][1]["cache_control"], mark);
+    }
 }

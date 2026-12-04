@@ -547,7 +547,7 @@ fn ai_chat(
         Some(ai::Eye { hwnd, x, y })
     });
     let memory = memory::for_chat(chat, &day);
-    let tail = ai::reminder(&cfg.ai, chat, &history, &clock.unwrap_or_default());
+    let tail = ai::reminder(&cfg.ai, chat, &history, &clock.unwrap_or_default(), looked);
     if let Some(last) = history.last_mut() {
         last.tail = tail.clone();
     }

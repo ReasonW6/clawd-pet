@@ -578,8 +578,10 @@ function wakeUp(date) {
   });
   if (!config.chatty || quiet()) return;
   const hello = date.getHours() < 11 ? `早上好${nick()}！新的一天开始啦～` : "睡醒啦，继续开工～";
+  // Nobody there to answer: asking would use the question up.
+  if (leftAlone) return toastText || toast(hello);
   // How yesterday went, if there was something to ask about.
-  bringUp(false).then((said) => said || toastText || toast(hello));
+  bringUp(false).then((said) => (said ? topicSaid() : toastText || toast(hello)));
 }
 
 function holidaysToday(date) {
@@ -787,6 +789,14 @@ const TOPIC_GAP_MS = 2 * 60 * MIN;
 let topicsSaid = { day: null, n: 0, at: 0 };
 let nextTopicTry = now() + 10 * MIN;
 
+/** Counts a topic brought up, today's, for the next to keep its distance. */
+function topicSaid() {
+  const day = memDay();
+  if (topicsSaid.day !== day) topicsSaid = { day, n: 0, at: 0 };
+  topicsSaid.n++;
+  topicsSaid.at = now();
+}
+
 /** What the pet does on its own while nothing is going on. */
 function idleLife(t, d) {
   const today = d.toDateString();
@@ -823,11 +833,7 @@ function idleLife(t, d) {
     const day = memDay();
     if (topicsSaid.day !== day) topicsSaid = { day, n: 0, at: 0 };
     if (topicsSaid.n < TOPICS_PER_DAY && t - topicsSaid.at >= TOPIC_GAP_MS) {
-      bringUp(true).then((said) => {
-        if (!said) return;
-        topicsSaid.n++;
-        topicsSaid.at = now();
-      });
+      bringUp(true).then((said) => said && topicSaid());
     }
   }
 
