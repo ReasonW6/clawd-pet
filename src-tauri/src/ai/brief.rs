@@ -49,8 +49,7 @@ pub fn reminder(ai: &AiConfig, chat: &[Turn], clock: &str, missed: bool, links: 
         parts.push("用户上一句里该记的，补进 <m>".into());
     }
     if links {
-        // Written as a line of the prompt.
-        parts.push(p("links").trim_start_matches(['-', ' ']).trim_end_matches('。').to_owned());
+        parts.push(links_note(ai));
     }
     parts.push(match want(&asked.text) {
         Want::Talk => fill(p("hintChat"), &[("{人设}", persona_name(ai))]),
@@ -63,6 +62,27 @@ pub fn reminder(ai: &AiConfig, chat: &[Turn], clock: &str, missed: bool, links: 
     } else {
         format!("（{}）", parts.join("；"))
     }
+}
+
+/// What the reminder says about opening the link: the prompt's line, made a clause.
+fn links_note(ai: &AiConfig) -> String {
+    part(&ai.prompts, "links").trim().trim_start_matches(['-', ' ']).trim_end_matches('。').to_owned()
+}
+
+/// `tail` without what it says about opening the link: for the turn whose search the
+/// provider turned down, so that the model isn't told of a tool it no longer has.
+pub fn without_links(ai: &AiConfig, tail: &str) -> String {
+    let note = links_note(ai);
+    if note.is_empty() || !tail.contains(&note) {
+        return tail.to_owned();
+    }
+    // Whichever side of it the others stand.
+    for cut in [format!("{note}；"), format!("；{note}"), format!("（{note}）")] {
+        if tail.contains(&cut) {
+            return tail.replacen(&cut, "", 1);
+        }
+    }
+    tail.to_owned()
 }
 
 #[cfg(test)]
@@ -93,5 +113,12 @@ mod tests {
         // The link it may open this turn, with this turn.
         let link = [turn("user", "看看这个 https://example.com/a 讲啥？")];
         assert_eq!(reminder(&ai, &link, "", false, true), "（对方发来链接，你可以直接打开看；先给答案，说清楚就停）");
+        // Taken out again when the provider turns the search down, wherever it stands.
+        assert_eq!(without_links(&ai, &reminder(&ai, &link, "", false, true)), reminder(&ai, &link, "", false, false));
+        assert_eq!(without_links(&ai, &reminder(&ai, &link, "9:00", false, true)), reminder(&ai, &link, "9:00", false, false));
+        let long = [turn("user", "详细讲讲 https://example.com/a")];
+        assert_eq!(reminder(&ai, &long, "", false, true), "（对方发来链接，你可以直接打开看）");
+        assert_eq!(without_links(&ai, &reminder(&ai, &long, "", false, true)), "");
+        assert_eq!(without_links(&ai, "（现在 9:00）"), "（现在 9:00）");
     }
 }

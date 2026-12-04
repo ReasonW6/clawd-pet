@@ -357,7 +357,7 @@ function sendChat(m) {
   chat.phase = "waiting";
   chat.req = ++chatReq;
   // What went to the model after the message stays with it, so that the chat sent along next
-  // time starts the same.
+  // time starts the same; changed on the way ("asked-tail"), it is that instead.
   invoke("ai_chat", {
     id: chat.req,
     chat: chat.seq,
@@ -367,7 +367,7 @@ function sendChat(m) {
     clock: clock(),
     looked: chat.looked,
     opener: chat.opener || null,
-  }).then((tail) => (asked.tail = tail || ""));
+  }).then((tail) => (asked.tail ??= tail || ""));
   layoutChat();
   pet.render();
 }
@@ -483,6 +483,10 @@ export function onAi({ id, kind, text }) {
     setChip(r, chipFor(r));
   } else if (kind === "tail") {
     r.tail = text;
+  } else if (kind === "asked-tail") {
+    // The reminder sent with the question, changed on the way (its search turned down).
+    const asked = chat.history.findLast((h) => h.role === "user");
+    if (asked) asked.tail = text;
   } else if (kind === "setting") {
     r.set = true;
     setChip(r, chipFor(r));

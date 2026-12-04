@@ -600,7 +600,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                     Some(_) if knows(&NO_IMAGES, &model) => Sight::NoImages,
                     Some(_) => Sight::Tool,
                 };
-                let links = opens_links(&t, &history, looked);
+                let mut links = opens_links(&t, &history, looked);
                 // Exa and the provider's own search don't go together; the settings page
                 // turns one off as the other goes on.
                 let exa_key = if ai.exa { crate::secrets::key(&ai.exa_key, crate::secrets::EXA) } else { String::new() };
@@ -635,6 +635,16 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                         Err(Fail::NoSearch) => {
                             remember(&NO_SEARCH, model.clone());
                             web = Web::None;
+                            // The reminder with the message said it could open the link.
+                            if std::mem::take(&mut links) {
+                                if let Some(last) = history.last_mut() {
+                                    let tail = brief::without_links(&ai, &last.tail);
+                                    if tail != last.tail {
+                                        last.tail = tail;
+                                        emit(&app, id, "asked-tail", &last.tail);
+                                    }
+                                }
+                            }
                         }
                         Err(Fail::NoTools) => {
                             remember(&NO_TOOLS, model.clone());

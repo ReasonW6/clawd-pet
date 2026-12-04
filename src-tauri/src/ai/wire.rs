@@ -171,6 +171,7 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
         }
     }
     reasoning(t, &mut body);
+    mark_cache_openrouter(&t.base, &t.model, &mut body);
     let resp = post_counted(t, &mut body).await?;
 
     let mut text = String::new();
@@ -319,19 +320,46 @@ fn append(block: &mut Value, field: &str, s: &str) {
 /// that only speak the format may not know that field, so they get the marks on the blocks:
 /// after the system prompt, and after the user's latest message (two of the four allowed).
 fn mark_cache(body: &mut Value, official: bool) {
-    let mark = json!({ "type": "ephemeral" });
     if official {
-        body["cache_control"] = mark;
+        body["cache_control"] = json!({ "type": "ephemeral" });
         return;
     }
-    if let Some(system) = body["system"].as_str().filter(|s| !s.trim().is_empty()) {
-        body["system"] = json!([{ "type": "text", "text": system, "cache_control": mark }]);
+    mark_text(&mut body["system"]);
+    mark_last_user(&mut body["messages"], false);
+}
+
+/// OpenRouter passes the same marks on to Claude in the OpenAI format, and Claude caches
+/// nothing without them: after the system message, and after the user's latest text.
+fn mark_cache_openrouter(base: &str, model: &str, body: &mut Value) {
+    let host = reqwest::Url::parse(base).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+    let claude = model.trim_start_matches('~').starts_with("anthropic/");
+    if host.as_deref() != Some("openrouter.ai") || !claude {
+        return;
     }
-    let Some(last) = body["messages"].as_array_mut().and_then(|m| m.last_mut()).filter(|m| m["role"] == "user") else { return };
-    if let Some(text) = last["content"].as_str().filter(|s| !s.trim().is_empty()) {
-        last["content"] = json!([{ "type": "text", "text": text, "cache_control": mark }]);
-    } else if let Some(block) = last["content"].as_array_mut().and_then(|a| a.last_mut()).filter(|b| b.is_object()) {
-        block["cache_control"] = mark;
+    if let Some(first) = body["messages"].as_array_mut().and_then(|m| m.first_mut()).filter(|m| m["role"] == "system") {
+        mark_text(&mut first["content"]);
+    }
+    mark_last_user(&mut body["messages"], true);
+}
+
+/// A text given as a string becomes one marked block; an empty one is left alone.
+fn mark_text(content: &mut Value) {
+    if let Some(text) = content.as_str().filter(|s| !s.trim().is_empty()) {
+        *content = json!([{ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } }]);
+    }
+}
+
+/// Marks the last message when it is the user's: its text, or its last block (`text_only`:
+/// its last text block, as the OpenAI format's pictures don't take the mark).
+fn mark_last_user(messages: &mut Value, text_only: bool) {
+    let Some(last) = messages.as_array_mut().and_then(|m| m.last_mut()).filter(|m| m["role"] == "user") else { return };
+    if last["content"].is_string() {
+        mark_text(&mut last["content"]);
+    } else if let Some(blocks) = last["content"].as_array_mut() {
+        let block = blocks.iter_mut().rev().find(|b| b.is_object() && (!text_only || b["type"] == "text"));
+        if let Some(block) = block {
+            block["cache_control"] = json!({ "type": "ephemeral" });
+        }
     }
 }
 
@@ -545,5 +573,30 @@ mod tests {
         assert_eq!(tools["system"], "");
         assert!(tools["messages"][0]["content"][0].get("cache_control").is_none());
         assert_eq!(tools["messages"][0]["content"][1]["cache_control"], mark);
+    }
+
+    #[test]
+    fn openrouter_marks_what_claude_caches() {
+        let body = || {
+            json!({ "messages": [
+                { "role": "system", "content": "你是桌宠" },
+                { "role": "user", "content": [
+                    { "type": "text", "text": "看这个" },
+                    { "type": "image_url", "image_url": { "url": "data:," } },
+                ] },
+            ] })
+        };
+        let mark = json!({ "type": "ephemeral" });
+        let mut claude = body();
+        mark_cache_openrouter("https://openrouter.ai/api/v1", "anthropic/claude-opus-5.5", &mut claude);
+        assert_eq!(claude["messages"][0]["content"], json!([{ "type": "text", "text": "你是桌宠", "cache_control": mark }]));
+        assert_eq!(claude["messages"][1]["content"][0]["cache_control"], mark);
+        assert!(claude["messages"][1]["content"][1].get("cache_control").is_none());
+        // Other models there, and Claude elsewhere, are left as they were.
+        for (base, model) in [("https://openrouter.ai/api/v1", "openai/gpt-5"), ("https://example.com/v1", "anthropic/claude-opus-5.5")] {
+            let mut other = body();
+            mark_cache_openrouter(base, model, &mut other);
+            assert_eq!(other, body());
+        }
     }
 }
