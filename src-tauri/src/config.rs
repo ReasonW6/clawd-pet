@@ -96,10 +96,6 @@ impl Default for SysConfig {
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AiProfile {
-    /// Only while the Credential Manager couldn't take it (secrets.rs); never written
-    /// out empty, so neither config.json nor the front end has the field.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub api_key: String,
     /// Empty = the provider's own address.
     pub base_url: String,
     /// Empty = the provider's default model.
@@ -153,10 +149,6 @@ pub struct AiConfig {
     /// turns `search` off as this goes on and the other way round (unless the provider has
     /// no search of its own); with both on, the chat uses Exa.
     pub exa: bool,
-    /// Only while the Credential Manager couldn't take it, as for `AiProfile::api_key`;
-    /// no key there either means Exa's free way.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub exa_key: String,
     /// Who the pet believes it is, as the user rewrote it; empty for `ai::IDENTITY`.
     pub identity: String,
     /// Who the pet chats as: an id from `ai::PERSONAS`, or of one in `custom_personas`.
@@ -182,7 +174,6 @@ impl Default for AiConfig {
             screen: false,
             search: false,
             exa: false,
-            exa_key: String::new(),
             identity: String::new(),
             persona: "default".into(),
             persona_prompts: BTreeMap::new(),
@@ -268,7 +259,6 @@ pub struct Config {
     pub sleep_enabled: bool,
     pub sleep_windows: Vec<SleepWindow>,
     /// Minutes without keyboard/mouse input before the pet starts amusing itself.
-    #[serde(alias = "awayMinutes")]
     pub alone_minutes: u32,
     /// Hide while a full-screen game or video has the pet's monitor.
     pub hide_in_fullscreen: bool,

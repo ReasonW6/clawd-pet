@@ -1312,22 +1312,6 @@ input.wide,
   color: #fff;
 }
 
-/* Still in config.json: the vault turned it down. */
-.vault.plain .vault-saved {
-  border-style: dashed;
-  border-color: #c0392b;
-}
-
-.vault.plain .glyph-lock {
-  background: #c0392b;
-}
-
-.vault.plain .glyph-lock::before {
-  border-color: #c0392b;
-  height: 8px;
-  left: 4px;
-}
-
 /* A padlock: a shackle over a body with a keyhole, in the pet's orange. */
 .glyph-lock {
   position: relative;

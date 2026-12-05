@@ -129,13 +129,6 @@ pub fn key_address(ai: &AiConfig, provider: &str) -> Option<String> {
     (!own.is_empty() || !p.base_url.is_empty()).then(|| own.to_string())
 }
 
-/// Whether `bound`, where an earlier build tied `provider`'s key, is the provider's
-/// built-in address while the provider still uses that one: what is now tied as "".
-pub fn builtin_bound(ai: &AiConfig, provider: &str, bound: &str) -> bool {
-    key_address(ai, provider).is_some_and(|a| a.is_empty())
-        && provider_of(ai, provider).is_some_and(|p| crate::secrets::may_go(bound, p.base_url))
-}
-
 /// The address requests for `provider` go to: the one set for it, or the provider's
 /// own; empty for none.
 fn base_for(ai: &AiConfig, provider: &str) -> Option<String> {
@@ -145,6 +138,11 @@ fn base_for(ai: &AiConfig, provider: &str) -> Option<String> {
 }
 
 pub fn target(ai: &AiConfig, provider: &str, need_model: bool) -> Result<Target, String> {
+    target_with(ai, provider, need_model, crate::secrets::key(provider))
+}
+
+/// `target`, with `key` as `provider`'s key (empty for none).
+fn target_with(ai: &AiConfig, provider: &str, need_model: bool, key: String) -> Result<Target, String> {
     let p = provider_of(ai, provider).ok_or("不认识这个服务商")?;
     let empty = AiProfile::default();
     let profile = ai.profiles.get(provider).unwrap_or(&empty);
@@ -153,7 +151,6 @@ pub fn target(ai: &AiConfig, provider: &str, need_model: bool) -> Result<Target,
     if base.is_empty() {
         return Err("先在设置里填上 API 地址吧～".into());
     }
-    let key = crate::secrets::key(&profile.api_key, provider);
     if p.needs_key && key.is_empty() {
         return Err("先在设置里填上 API 密钥吧～".into());
     }
@@ -167,8 +164,7 @@ pub fn target(ai: &AiConfig, provider: &str, need_model: bool) -> Result<Target,
                     "API 地址改过了，现在是 {base}。密钥只发给填它时的那个地址：确认这个地址没问题，再在设置里把密钥重新填一次吧～"
                 ))
             }
-            // Not bound at start (`secrets::bind_unbound`): nothing to tell where it may
-            // go, so it goes nowhere until it's typed in again.
+            // Nothing to tell where it may go, so it goes nowhere until it's typed in again.
             (None, _) => {
                 return Err(format!("这个密钥还没记下能发去哪个地址。现在的 API 地址是 {base}：确认没问题，再在设置里把密钥重新填一次吧～"))
             }
@@ -191,7 +187,7 @@ pub fn target(ai: &AiConfig, provider: &str, need_model: bool) -> Result<Target,
     Ok(Target {
         wire: p.wire,
         base: base.to_string(),
-        key: key.to_string(),
+        key,
         model: model.to_string(),
         official: p.id == "anthropic" && base == p.base_url,
         search: p.search,
@@ -251,7 +247,7 @@ mod tests {
 
     fn test_bindings() {
         static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| crate::secrets::load_bindings(&bindings_dir(), |_, _| false));
+        ONCE.call_once(|| crate::secrets::load_bindings(&bindings_dir()));
     }
 
     fn drop_bindings() {
@@ -262,8 +258,8 @@ mod tests {
     fn a_key_goes_only_to_the_address_it_was_saved_for() {
         test_bindings();
         let mut ai = AiConfig { provider: "moonshot".into(), ..Default::default() };
-        ai.profiles.insert("moonshot".into(), AiProfile { api_key: "k".into(), ..Default::default() });
-        let err = |ai: &AiConfig| target(ai, "moonshot", false).err().unwrap_or_default();
+        ai.profiles.insert("moonshot".into(), AiProfile::default());
+        let err = |ai: &AiConfig| target_with(ai, "moonshot", false, "k".into()).err().unwrap_or_default();
         // Not tied to anything: goes nowhere.
         crate::secrets::unbind("moonshot");
         assert!(err(&ai).contains("还没记下"), "{}", err(&ai));
@@ -284,28 +280,13 @@ mod tests {
     }
 
     #[test]
-    fn an_old_binding_to_the_built_in_address_reads_as_the_built_in_one() {
-        let mut ai = AiConfig::default();
-        let builtin = provider_of(&ai, "moonshot").unwrap().base_url;
-        assert!(!builtin.is_empty());
-        assert!(builtin_bound(&ai, "moonshot", builtin));
-        assert!(builtin_bound(&ai, "moonshot", &format!("{}/", builtin.to_uppercase())));
-        assert!(!builtin_bound(&ai, "moonshot", "https://elsewhere.example/v1"));
-        // Typed in by the user, the same address stays what it was.
-        ai.profiles.insert("moonshot".into(), AiProfile { base_url: builtin.into(), ..Default::default() });
-        assert!(!builtin_bound(&ai, "moonshot", builtin));
-        // No such provider.
-        assert!(!builtin_bound(&ai, "nobody", builtin));
-    }
-
-    #[test]
     fn a_guessed_level_goes_only_to_the_model_it_was_picked_for() {
         test_bindings();
         crate::secrets::bind("mistral", "");
         let mut ai = AiConfig { provider: "mistral".into(), ..Default::default() };
-        let mine = AiProfile { api_key: "k".into(), model: "codestral-9".into(), reasoning: "high".into(), ..Default::default() };
+        let mine = AiProfile { model: "codestral-9".into(), reasoning: "high".into(), ..Default::default() };
         ai.profiles.insert("mistral".into(), mine);
-        let level = |ai: &AiConfig| target(ai, "mistral", true).map(|t| t.level).unwrap_or_default();
+        let level = |ai: &AiConfig| target_with(ai, "mistral", true, "k".into()).map(|t| t.level).unwrap_or_default();
         // Kept from before, or picked for another model.
         assert_eq!(level(&ai), "");
         ai.profiles.get_mut("mistral").unwrap().reasoning_model = "Codestral-9".into();

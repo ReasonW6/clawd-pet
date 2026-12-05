@@ -718,30 +718,9 @@ function provider() {
 
 const profile = () => (config.ai.profiles[provider().id] ??= { baseUrl: "", model: "", reasoning: "", reasoningModel: "" });
 
-/** Settings from before providers of one's own: what was set for a template becomes one. */
-async function migrateCustom() {
-  for (const [kind, name] of [["custom", "自定义"], ["custom-anthropic", "自定义（Anthropic）"]]) {
-    const old = config.ai.profiles[kind];
-    // Anything set (a key alone too) would be out of reach once the templates aren't listed.
-    if (config.ai.provider !== kind && !Object.values(old ?? {}).some(Boolean) && !keys[kind]) continue;
-    const mine = { id: `my-${kind}-${Date.now().toString(36)}`, name, kind };
-    if (keys[kind]) {
-      // Left as it was if the key can't move: the next time the page opens tries again.
-      if (!(await invoke("ai_key_move", { from: kind, to: mine.id }).then(() => true, () => false))) continue;
-      showKeys(await invoke("ai_keys"));
-    }
-    config.ai.customProviders.push(mine);
-    if (old) config.ai.profiles[mine.id] = old;
-    delete config.ai.profiles[kind];
-    if (config.ai.provider === kind) config.ai.provider = mine.id;
-    save();
-  }
-}
-
 async function initAi() {
   providers = await invoke("ai_providers");
   showKeys(await invoke("ai_keys"));
-  await migrateCustom();
   $("ai-provider").onchange = () => {
     const id = $("ai-provider").value;
     if (id === ADD) addProvider();
@@ -939,16 +918,13 @@ function showSummary() {
 // ---- API keys: in the Windows Credential Manager, never in the config; the page only
 // learns which there are (`ai_keys`), by their last few characters.
 
-/** By provider id ("exa" for Exa's): { tail, plain }, plain while the vault couldn't take it. */
+/** By provider id ("exa" for Exa's): { tail }. */
 let keys = {};
-/** Why the vault turned a key down. */
-let keyTrouble = null;
 const vaults = [];
 let providerVault;
 
 function showKeys(status) {
   keys = status.keys;
-  keyTrouble = status.trouble;
   for (const v of vaults) v.show();
 }
 
@@ -974,15 +950,10 @@ function vault(box, which, placeholder) {
   const show = () => {
     const key = keys[which()];
     box.classList.toggle("saved", !!key && !editing);
-    box.classList.toggle("plain", !!key?.plain);
-    box.querySelector(".vault-where").textContent = key?.plain ? "明文保存" : "凭据管理器";
     box.querySelector(".vault-tail").textContent = key?.tail || "••••";
-    box.querySelector(".vault-saved").title = key?.plain
-      ? "Windows 凭据管理器没能存下，还以明文放在 config.json 里"
-      : `存在 Windows 凭据管理器里，名字是 clawd-pet/${which()}`;
+    box.querySelector(".vault-saved").title = `存在 Windows 凭据管理器里，名字是 clawd-pet/${which()}`;
     input.placeholder = key ? "粘贴新的密钥，回车保存，Esc 保留原来的" : placeholder();
-    const plain = key?.plain ? `Windows 凭据管理器没能存下这个密钥${keyTrouble ? `：${keyTrouble}` : ""}。它还以明文放在 config.json 里，重新填一次或者重启桌宠时会再试。` : "";
-    warn.textContent = failed || plain;
+    warn.textContent = failed;
     warn.hidden = !warn.textContent;
     disarm();
   };

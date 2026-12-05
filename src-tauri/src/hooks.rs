@@ -93,20 +93,16 @@ fn add_token(hooks: &mut Map<String, Value>) -> bool {
     changed
 }
 
-/// At start: hooks the user installed with an older pet, or before the token file was
-/// made again, get the token. The only change made to settings.json without the user
-/// turning a setting on or off, and only to hooks they have turned on. Gives back
-/// whether there were such hooks: sessions running now still send what they read
-/// when they started (token.rs).
-pub fn upgrade() -> bool {
+/// At start: hooks the user installed before the token file was made again get the
+/// token. The only change made to settings.json without the user turning a setting on
+/// or off, and only to hooks they have turned on.
+pub fn upgrade() {
     let _lock = lock_settings();
-    let Ok(mut v) = read_settings() else { return false };
-    let Some(hooks) = v.get_mut("hooks").and_then(Value::as_object_mut) else { return false };
-    if !add_token(hooks) {
-        return false;
+    let Ok(mut v) = read_settings() else { return };
+    let Some(hooks) = v.get_mut("hooks").and_then(Value::as_object_mut) else { return };
+    if add_token(hooks) {
+        write_settings(&v).or_log("add the token to the hooks");
     }
-    write_settings(&v).or_log("add the token to the hooks");
-    true
 }
 
 fn is_ours(h: &Value) -> bool {

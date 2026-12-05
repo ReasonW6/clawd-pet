@@ -3,28 +3,14 @@
 //! and the status line relay are meant to. Kept in `~/.clawd-pet/hook-token`, made at
 //! the first start; the hooks carry it as `X-Clawd-Token`, the relay script has it
 //! written in.
-//!
-//! Hooks installed before the token existed send none. They are brought up to date at
-//! start (`hooks::upgrade`), but a Claude Code session reads its hooks when it starts,
-//! so the ones already running keep sending none: for `GRACE` after such an upgrade
-//! (`allow_missing`), a request without the header still counts. Not cut short when the
-//! first request with the token arrives: that only shows one new session, and the
-//! Desktop app keeps sessions open for long. Web pages are kept out by the Host and
-//! Origin checks meanwhile; what the grace lets in is only other programs on the machine.
 
-use crate::lock::Locked;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
 
 pub const HEADER: &str = "X-Clawd-Token";
 const FILE: &str = "hook-token";
-/// How long requests without the header count after the hooks were upgraded.
-pub const GRACE: Duration = Duration::from_secs(12 * 60 * 60);
 
 static TOKEN: OnceLock<String> = OnceLock::new();
-/// Until when a request without the header counts.
-static MISSING_OK_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Reads the token from `dir`, or makes one and writes it there. Without a file to
 /// keep it in, the token lives for this run only; hooks written now then fail after a
@@ -61,21 +47,13 @@ fn fresh() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Lets requests without the header count for `GRACE` from now.
-pub fn allow_missing() {
-    *MISSING_OK_UNTIL.locked() = Some(Instant::now() + GRACE);
-}
-
 /// Whether a request carrying `header` (the value of `X-Clawd-Token`, if any) may in.
 pub fn admits(header: Option<&str>) -> bool {
-    admits_with(get(), header, &MISSING_OK_UNTIL, Instant::now())
+    admits_with(get(), header)
 }
 
-fn admits_with(token: &str, header: Option<&str>, missing_ok: &Mutex<Option<Instant>>, now: Instant) -> bool {
-    match header {
-        Some(h) => !token.is_empty() && same(h.trim().as_bytes(), token.as_bytes()),
-        None => missing_ok.locked().is_some_and(|t| now < t),
-    }
+fn admits_with(token: &str, header: Option<&str>) -> bool {
+    header.is_some_and(|h| !token.is_empty() && same(h.trim().as_bytes(), token.as_bytes()))
 }
 
 /// Compares without stopping at the first difference, so how long it takes doesn't
@@ -107,27 +85,13 @@ mod tests {
 
     #[test]
     fn only_the_token_gets_in() {
-        let none = Mutex::new(None);
-        let now = Instant::now();
-        assert!(admits_with(T, Some(T), &none, now));
-        assert!(admits_with(T, Some(&format!(" {T} ")), &none, now));
-        assert!(!admits_with(T, Some(&T[1..]), &none, now));
-        assert!(!admits_with(T, Some(&T.to_uppercase()), &none, now));
-        assert!(!admits_with(T, Some(""), &none, now));
-        assert!(!admits_with(T, None, &none, now));
+        assert!(admits_with(T, Some(T)));
+        assert!(admits_with(T, Some(&format!(" {T} "))));
+        assert!(!admits_with(T, Some(&T[1..])));
+        assert!(!admits_with(T, Some(&T.to_uppercase())));
+        assert!(!admits_with(T, Some("")));
+        assert!(!admits_with(T, None));
         // Before `init` nothing gets in, not even an empty header.
-        assert!(!admits_with("", Some(""), &none, now));
-    }
-
-    #[test]
-    fn missing_header_counts_for_the_whole_grace() {
-        let now = Instant::now();
-        let grace = Mutex::new(Some(now + GRACE));
-        assert!(admits_with(T, None, &grace, now));
-        assert!(!admits_with(T, None, &grace, now + GRACE));
-        // A session with the new hooks doesn't end it for the old ones still open.
-        assert!(!admits_with(T, Some("nope"), &grace, now));
-        assert!(admits_with(T, Some(T), &grace, now));
-        assert!(admits_with(T, None, &grace, now + GRACE / 2));
+        assert!(!admits_with("", Some("")));
     }
 }

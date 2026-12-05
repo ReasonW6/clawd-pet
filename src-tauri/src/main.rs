@@ -60,8 +60,6 @@ struct AppState {
     downloads: Option<PathBuf>,
     /// Where git reports the commands it runs, once the user has turned that on.
     git_trace: PathBuf,
-    /// Where `git_trace` used to be; a git config still pointing there counts as ours.
-    old_git_trace: PathBuf,
     /// Interactive regions (x, y, w, h) in logical px; everything else is click-through.
     hit_rects: Mutex<Vec<[f64; 4]>>,
     /// The user is dragging the pet around.
@@ -136,7 +134,7 @@ fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
 
 #[tauri::command]
 fn get_config(state: State<AppState>) -> Config {
-    secrets::hide(state.config.locked().clone())
+    state.config.locked().clone()
 }
 
 /// Off the main thread, as the other commands that write a file: it waits for the disk.
@@ -157,8 +155,6 @@ fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings:
         config.y = current.y;
         config.width = current.width;
         config.peek = current.peek;
-        // The page never has the keys (`secrets::hide`).
-        secrets::keep(&mut config.ai, &current.ai);
         std::mem::replace(&mut *current, config.clone())
     };
     state.shared.bubbles.store(config.bubbles, Ordering::SeqCst);
@@ -181,7 +177,6 @@ fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings:
         tauri::async_runtime::spawn(update::check(app.clone()));
     }
     state.save();
-    let config = secrets::hide(config);
     if settings { app.emit("config", config) } else { app.emit_to("main", "config", config) }.or_log("emit config");
     if let Some(w) = main_window(app) {
         step_aside(app, state, &w);
@@ -486,7 +481,7 @@ fn git_watch_get(state: State<AppState>) -> bool {
 
 #[tauri::command(async)]
 fn git_watch_set(on: bool, state: State<AppState>) -> Result<bool, String> {
-    if on { git::install(&state.git_trace, &state.old_git_trace) } else { git::uninstall(&state.git_trace) }
+    if on { git::install(&state.git_trace) } else { git::uninstall(&state.git_trace) }
         .inspect_err(|e| log::error(format_args!("change the git settings: {e}")))?;
     Ok(git::is_installed(&state.git_trace))
 }
@@ -654,44 +649,27 @@ fn ai_key_page(provider: String) {
 
 /// Which API keys there are, for the settings page (`secrets::status`).
 #[tauri::command]
-fn ai_keys(state: State<AppState>) -> serde_json::Value {
-    secrets::status(&state.config.locked().ai)
+fn ai_keys() -> serde_json::Value {
+    secrets::status()
 }
 
 /// Saves the API key for `which` (a provider id, or "exa") in the Credential Manager;
 /// an empty one removes it. Gives back the keys there are then.
 #[tauri::command(async)]
 fn ai_key_set(which: String, key: String, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let mut cfg = state.config.locked();
+    let cfg = state.config.locked();
     // The key goes only to the address set when it was filled in (the Exa key has no
     // address to set). Without one there's nothing to tie it to.
     let address = (which != secrets::EXA).then(|| ai::key_address(&cfg.ai, &which));
     if !key.trim().is_empty() && address == Some(None) {
         return Err("先填上 API 地址，再存密钥吧～".into());
     }
-    let (changed, done) = secrets::set(&mut cfg.ai, &which, &key);
-    if done.is_ok() {
-        match address.flatten() {
-            Some(address) if !key.trim().is_empty() => secrets::bind(&which, &address),
-            _ => secrets::unbind(&which),
-        }
+    secrets::set(&which, &key)?;
+    match address.flatten() {
+        Some(address) if !key.trim().is_empty() => secrets::bind(&which, &address),
+        _ => secrets::unbind(&which),
     }
-    let keys = done.map(|()| secrets::status(&cfg.ai));
-    drop(cfg);
-    if changed {
-        state.save();
-    }
-    keys
-}
-
-/// Moves the API key of provider `from` to provider `to` (`secrets::rename`).
-#[tauri::command(async)]
-fn ai_key_move(from: String, to: String, state: State<'_, AppState>) -> Result<(), String> {
-    let changed = secrets::rename(&mut state.config.locked().ai, &from, &to)?;
-    if changed {
-        state.save();
-    }
-    Ok(())
+    Ok(secrets::status())
 }
 
 /// Opens a link from a chat reply in the default browser; only web and mail links.
@@ -1110,10 +1088,6 @@ fn clean_up() {
         hooks::uninstall().or_log("take out the hooks");
     }
     git::uninstall(&dir.join("git-trace")).or_log("take out the git settings");
-    // Where early versions had it.
-    if let Some(data) = std::env::var_os("APPDATA") {
-        git::uninstall(&std::path::Path::new(&data).join("dev.clawd.pet").join("git-trace")).or_log("take out the old git settings");
-    }
 }
 
 /// Has the pages in it, so there is one of it only.
@@ -1178,7 +1152,6 @@ fn main() {
             ai_key_page,
             ai_keys,
             ai_key_set,
-            ai_key_move,
             open_link,
             chat_focus,
             memory_event,
@@ -1209,27 +1182,11 @@ fn main() {
             // there (`npm run dev`) would get a config of its own, and git run from there
             // would report to a folder the pet never sees. The user profile itself is shared.
             let data_dir = app.path().home_dir()?.join(".clawd-pet");
-            let old_dir = app.path().app_config_dir()?;
             std::fs::create_dir_all(&data_dir).or_log("create the data folder");
             log::init(&data_dir);
             let config_path = data_dir.join("config.json");
-            if !config_path.exists() && old_dir.join("config.json").exists() {
-                std::fs::copy(old_dir.join("config.json"), &config_path).or_log("copy config.json from the old location");
-            }
             let mut cfg = Config::load(&config_path);
-            secrets::load_bindings(&data_dir, |which, bound| ai::builtin_bound(&cfg.ai, which, bound));
-            // Keys still in config.json go to the Credential Manager, and out of the file
-            // once there; any the vault turns down stay where they were.
-            if secrets::migrate(&mut cfg.ai) {
-                cfg.save(&config_path);
-            }
-            // The old location's copy, and one that didn't parse, would keep them in plain
-            // text: once the vault has them all, they go from there too.
-            if !secrets::any_plain(&cfg.ai) {
-                secrets::strip_file(&old_dir.join("config.json"));
-                store::set_aside(&config_path).iter().for_each(|p| secrets::blank_keys(p));
-            }
-            secrets::bind_unbound(&cfg.ai, |which| ai::key_address(&cfg.ai, which));
+            secrets::load_bindings(&data_dir);
             if cfg.sys.folders.is_none() {
                 cfg.sys.folders = Some(default_folders(&handle));
                 cfg.save(&config_path);
@@ -1237,9 +1194,7 @@ fn main() {
             let config = Arc::new(Mutex::new(cfg.clone()));
             // Before anything writes hooks or the relay, which carry it.
             token::init(&data_dir);
-            if hooks::upgrade() {
-                token::allow_missing();
-            }
+            hooks::upgrade();
             memory::load(data_dir.join("memory"), config.clone());
             ai::usage::load(data_dir.join("usage.json"));
             quota::init(handle.clone(), data_dir.clone());
@@ -1251,7 +1206,6 @@ fn main() {
             transcript::show_replies(cfg.replies);
             let events = sysmon::Events::new(handle.clone());
             let git_trace = data_dir.join("git-trace");
-            let old_git_trace = old_dir.join("git-trace");
             std::fs::create_dir_all(&git_trace).or_log("create the git-trace folder");
             git::clear(&git_trace);
             app.manage(AppState {
@@ -1262,7 +1216,6 @@ fn main() {
                 watcher: Mutex::new(None),
                 downloads: app.path().download_dir().ok(),
                 git_trace,
-                old_git_trace,
                 hit_rects: Mutex::new(Vec::new()),
                 dragging: AtomicBool::new(false),
                 dirty: AtomicBool::new(false),

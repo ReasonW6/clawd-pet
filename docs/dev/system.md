@@ -8,7 +8,7 @@
 |---|---|
 | 前台窗口切换、进出全屏 | `SetWinEventHook`，再把一个隐形窗口注册成 appbar，接收 `ABN_FULLSCREENAPP`；150 ms 去抖 |
 | 文件夹、回收站 | `notify` 文件监听；回收站看各盘 `$Recycle.Bin\<SID>` 里 `$I*` 文件的增减 |
-| Git | 设置里的开关在**全局 git 配置**里写入 `trace2.eventTarget` 等 4 项，git 把每条命令写成一个文件放进 `%USERPROFILE%\.clawd-pet\git-trace`（不放在 AppData 里，见 `tooling.md` 的 MSIX 容器那条；配置还指向旧位置 `%APPDATA%\dev.clawd.pet\git-trace` 时，打开开关会把它改过来）；`git::read` 读完即删，只认用户直接执行且成功的命令 |
+| Git | 设置里的开关在**全局 git 配置**里写入 `trace2.eventTarget` 等 4 项，git 把每条命令写成一个文件放进 `%USERPROFILE%\.clawd-pet\git-trace`（不放在 AppData 里，见 `tooling.md` 的 MSIX 容器那条）；`git::read` 读完即删，只认用户直接执行且成功的命令 |
 | 键鼠空闲、剪贴板序号、网络、电量 | 1 秒一次的轮询线程，只做读一个数的廉价调用 |
 | Claude 桌面版启动、退出 | 启动时用进程快照找已经开着的主进程（不算启动）；之后前台窗口属于一个没在跟踪的桌面版主进程（路径在 `WindowsApps\Claude_` 或 `AnthropicClaude` 下，不是 Claude Code 的 `claude.exe`）就是 `claude-open`。跟踪靠一个线程 `WaitForSingleObject` 等进程结束，结束发 `claude-quit`，前端顺带清掉 `claude-desktop` 的会话。会话的 `SessionStart` / `SessionEnd` 本身不播动画（桌面版会自己随时启停会话进程） |
 
@@ -30,7 +30,7 @@
 
 ## 卸载（`main.rs` 的 `clean_up`、`installer/hooks.nsh`）
 
-- 卸载程序先请用户关掉桌宠（`CheckIfAppIsRunning`，点「取消」就什么都不动），再运行 `clawd-pet.exe --uninstall`：拿掉 settings.json 里桌宠的 hook 和状态栏中继（原来的状态栏换回去；它的备份读不出来就从中继脚本里取回命令，脚本也读不出来才都留着）、全局 git 配置里的 4 项（连同早期版本指向 AppData 的），不建窗口、不占端口，做完就退出；再删掉自启动的注册表值。`~/.clawd-pet` 和凭据管理器里的密钥留着。
+- 卸载程序先请用户关掉桌宠（`CheckIfAppIsRunning`，点「取消」就什么都不动），再运行 `clawd-pet.exe --uninstall`：拿掉 settings.json 里桌宠的 hook 和状态栏中继（原来的状态栏换回去；它的备份读不出来就从中继脚本里取回命令，脚本也读不出来才都留着）、全局 git 配置里的 4 项，不建窗口、不占端口，做完就退出；再删掉自启动的注册表值。`~/.clawd-pet` 和凭据管理器里的密钥留着。
 - 更新也会跑卸载程序，那时不能拿掉：`$UpdateMode` 是 1 的不清理；安装包先卸旧版本时是在安装目录里直接运行卸载程序（`$EXEDIR` 就是 `$INSTDIR`，用户自己卸载时 NSIS 会先把它复制到临时目录），也不清理。
 
 ## 更新（`update.rs`）
@@ -45,4 +45,4 @@
 - 结构体带 `#[serde(default, rename_all = "camelCase")]`：新增字段会自动取默认值，改名时用 `#[serde(alias = ...)]` 兼容旧配置。
 - 改默认值不会影响已经存在的配置文件。
 - `tools/preview/config-dump` 用 `#[path]` 单独编译 `config.rs`，它往外引用的 `crate::` 模块（现在是 `edges::Side`，`store` 的 `load` 和 `write`）要在那边垫上，否则预览和 Self-check 的页面截图都跑不起来。
-- `set_config` 是设置页的唯一写入口；它会按需重设窗口大小、重建文件监听（`rewatch`），并重新判断全屏让开。它和 `memory_edit`、`ai_key_set`、`ai_key_move` 一样是 `#[tauri::command(async)]`：`store::write` 要等落盘，不在主线程上等。这样几次保存可能落在不同线程上，所以设置页把 `set_config` 一个接一个地发（`after`），后一次不会先到。
+- `set_config` 是设置页的唯一写入口；它会按需重设窗口大小、重建文件监听（`rewatch`），并重新判断全屏让开。它和 `memory_edit`、`ai_key_set` 一样是 `#[tauri::command(async)]`：`store::write` 要等落盘，不在主线程上等。这样几次保存可能落在不同线程上，所以设置页把 `set_config` 一个接一个地发（`after`），后一次不会先到。

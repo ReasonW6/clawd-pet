@@ -53,7 +53,7 @@ use speaker::Speaker;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-pub use target::{builtin_bound, key_address};
+pub use target::key_address;
 use target::{client, target, Target};
 use tauri::{AppHandle, Emitter};
 use tools::{has_link, opens_pages, Kit, FETCH_TOOL, SEARCH_TOOL, SETTING_TOOL, TOOL};
@@ -603,7 +603,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                 let mut links = opens_links(&t, &history, looked);
                 // Exa and the provider's own search don't go together; the settings page
                 // turns one off as the other goes on.
-                let exa_key = if ai.exa { crate::secrets::key(&ai.exa_key, crate::secrets::EXA) } else { String::new() };
+                let exa_key = if ai.exa { crate::secrets::key(crate::secrets::EXA) } else { String::new() };
                 let mut web = match t.search {
                     _ if ai.exa && knows(&NO_TOOLS, &model) => Web::NoTools,
                     _ if ai.exa => Web::Exa { key: !exa_key.is_empty() },
