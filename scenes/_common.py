@@ -85,7 +85,8 @@ HANZI = {
 
 
 def hanzi(f, s, x, y, c='K'):
-    """Writes `s` (characters from HANZI) where P.cjk(f, s, x, y, c) would."""
+    """Writes `s` (characters from HANZI), each character 12 columns wide and filling the
+    12 rows from y down."""
     for i, ch in enumerate(s):
         for j, row in enumerate(HANZI[ch]):
             for k, p in enumerate(row):
@@ -94,11 +95,12 @@ def hanzi(f, s, x, y, c='K'):
 
 
 def board(f, x, y, text, c='T', edge='N', tc='K'):
-    """A sign board with `text` (from HANZI) on it, as P.sign(..., stick=False)."""
+    """A 14-row sign board with `text` (from HANZI) inside its edge, like P.sign(...,
+    stick=False)."""
     w = 12 * len(text) + 4
     f.rect(x, y, w, 14, c)
     f.box(x, y, w, 14, edge)
-    hanzi(f, text, x + 2, y + 2, tc)
+    hanzi(f, text, x + 2, y + 1, tc)
 
 
 def land_dust(f, x0, x1, p):

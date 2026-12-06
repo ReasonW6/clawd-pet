@@ -390,8 +390,8 @@ def calligraphy(f, t, n):
     f.rect(22, GROUND - 3, 16, 3, 'W')
     f.box(22, GROUND - 3, 16, 3, 'G')
     L = Canvas()
-    hanzi(L, '永', 24, 17)
-    show = 17 + min(14, k * 2)
+    hanzi(L, '永', 24, 16)
+    show = 16 + min(14, k * 2)
     for y in range(show, L.h):
         L.px[y] = [None] * L.w
     big = Canvas()
