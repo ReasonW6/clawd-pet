@@ -2099,8 +2099,9 @@ function onDragEnd() {
 }
 
 // Clicks are judged once they stop coming, so a double click never flashes the
-// single-click reaction first. Five clicks within CLICK_SPAM_MS annoy the pet at
-// once, and it ignores further clicks until that tantrum has played out.
+// single-click reaction first, nor opens the chat on the way to five. Five clicks
+// within CLICK_SPAM_MS annoy the pet at once, and it ignores further clicks until that
+// tantrum has played out.
 function onPetClick() {
   const t = now();
   squish();
@@ -2127,16 +2128,15 @@ function onPetClick() {
     return;
   }
   burst++;
-  // With the AI chat on, a double click opens it straight away.
-  if (burst === 2 && config.ai.enabled) {
-    burst = 0;
-    clicks = [];
-    return openChat();
-  }
   clickTimer = setTimeout(() => {
     const n = burst;
     burst = 0;
-    if (n === 2) playRandom();
+    // With the AI chat on, two to four clicks open it (a third or fourth click used to
+    // land in the chat just opened); without it, two are a random turn.
+    if (n >= 2 && config.ai.enabled) {
+      clicks = [];
+      openChat();
+    } else if (n === 2) playRandom();
     else playOnce(pick(ANIMS.click), { force: true, minMs: 1200 });
   }, CLICK_SETTLE_MS);
 }
