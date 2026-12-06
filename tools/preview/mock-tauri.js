@@ -63,7 +63,7 @@
     ai_personas: () => [{ id: "preview", name: "预览人设", prompt: "说话短，爱用颜文字。" }],
     ai_prompts: () => [],
     ai_identity: () => "你是住在用户桌面上的像素小螃蟹 Clawd。",
-    ai_keys: () => ({ keys: {}, trouble: null }),
+    ai_keys: () => ({ keys: {} }),
     autostart_get: () => [false, false],
     update_get: () => ({ current: "0.1.0", available: false, checked: null, phase: "idle" }),
     update_idle: () => true,

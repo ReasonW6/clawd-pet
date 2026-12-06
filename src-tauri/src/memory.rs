@@ -125,32 +125,6 @@ pub struct Day {
     pub milestones: Vec<String>,
 }
 
-impl Day {
-    /// Adds what happened in `o`, on the same day.
-    fn absorb(&mut self, o: Day) {
-        for (k, [n, m]) in o.projects {
-            let e = self.projects.entry(k).or_default();
-            e[0] += n;
-            e[1] += m;
-        }
-        for (k, n) in o.git {
-            *self.git.entry(k).or_default() += n;
-        }
-        self.big += o.big;
-        self.rough += o.rough;
-        self.late = self.late.clone().max(o.late);
-        self.petted += o.petted;
-        self.grumpy += o.grumpy;
-        self.chats += o.chats;
-        for h in o.holidays {
-            if !self.holidays.contains(&h) {
-                self.holidays.push(h);
-            }
-        }
-        self.milestones.extend(o.milestones);
-    }
-}
-
 /// One thing it remembers.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -206,8 +180,6 @@ struct State {
     /// The last card's number. Never goes back, so that tidying under way doesn't take a new
     /// card for an old one.
     last_id: u64,
-    /// The note of earlier versions (note.md) is in the cards. The file stays as it was.
-    note_taken: bool,
     /// Changes to the cards since they were last put in order.
     changes: u32,
     /// Something new since it last dreamed.
@@ -222,12 +194,6 @@ struct State {
     wondered: bool,
     /// `QUESTIONS` asked so far.
     questions: usize,
-    /// Changes earlier versions had yet to write into the note.
-    #[serde(skip_serializing)]
-    memos: Vec<Value>,
-    /// Days an earlier version was dreaming about when it quit: still to be dreamed about.
-    #[serde(skip_serializing)]
-    dreaming: BTreeMap<String, Day>,
 }
 
 struct Store {
@@ -312,70 +278,16 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> Option<R> {
 /// Reads what was remembered, at startup.
 pub fn load(dir: PathBuf, config: Arc<Mutex<Config>>) {
     let _ = CONFIG.set(config);
-    let mut s = Store { state: store::load(&dir.join("state.json")), dir, dirty: false, dropped: None };
-    s.take_dreaming();
-    if !s.state.note_taken {
-        // Written once something else changes: until then it comes out the same each time.
-        s.take_note(&store::load_text(&s.dir.join("note.md")));
-    }
+    let s = Store { state: store::load(&dir.join("state.json")), dir, dirty: false, dropped: None };
     *STORE.locked() = Some(s);
 }
 
 impl Store {
-    /// The days an earlier version quit dreaming about go back with those still to come.
-    fn take_dreaming(&mut self) {
-        let days = std::mem::take(&mut self.state.dreaming);
-        self.dirty |= !days.is_empty();
-        for (day, d) in days {
-            self.state.pending.entry(day).or_default().absorb(d);
-        }
-    }
-
     /// Kept dirty if it doesn't go through (a virus scanner holding the file): the next
     /// flush tries again.
     fn save(&mut self) {
         let Ok(text) = serde_json::to_string_pretty(&self.state) else { return };
         self.dirty = store::write(&self.dir.join("state.json"), &text).is_err();
-    }
-
-    /// The note earlier versions kept, five sections of prose, as cards: a sentence each.
-    fn take_note(&mut self, note: &str) {
-        self.state.note_taken = true;
-        let today = self.state.bond.last_day.clone();
-        let soon = |due: &String| day_number(due).zip(day_number(&today)).is_some_and(|(due, now)| (0..183).contains(&(due - now)));
-        let mut cards = Vec::new();
-        for (i, section) in note.split('【').enumerate() {
-            // The user may have written anything into it.
-            let (name, text) = section.split_once('】').filter(|_| i > 0).unwrap_or(("", section));
-            let kind = match name {
-                "相处约定" => Kind::Rule,
-                "最近" => Kind::Recent,
-                "我们之间" => Kind::Us,
-                _ => Kind::About,
-            };
-            for text in pieces(text).into_iter().filter(|l| !l.contains("（暂无）")) {
-                let mut card = Card { kind, day: today.clone(), ..Default::default() };
-                // Plans were in with the rest: one still to come isn't to go after two weeks.
-                if let Some(due) = (kind == Kind::Recent).then(|| date_in(&text, &today)).flatten().filter(soon) {
-                    (card.kind, card.due) = (Kind::Plan, due);
-                }
-                cards.push(Card { text, ..card });
-            }
-        }
-        // Put in order the first night if they are too many for the chat.
-        self.state.changes += u32::from(!cards.is_empty());
-        // The first of them, who the user is, as the latest: the chat is told those first.
-        for card in cards.into_iter().rev() {
-            self.push(card);
-        }
-        for memo in std::mem::take(&mut self.state.memos) {
-            let text = memo["text"].as_str().unwrap_or_default();
-            if memo["action"] == "forget" {
-                self.forget_card(text);
-            } else if !text.is_empty() {
-                self.push(Card { text: text.to_owned(), day: today.clone(), ..Default::default() });
-            }
-        }
     }
 
     fn push(&mut self, card: Card) {
@@ -436,12 +348,6 @@ impl Store {
         let old = |d: &str, n| day_number(d).is_some_and(|d| today - d > n);
         let st = &mut self.state;
         let before = (st.cards.len(), st.pending.len());
-        // Cards from earlier versions may have come without a day: from today, then.
-        let mut dated = false;
-        for c in st.cards.iter_mut().filter(|c| c.day.is_empty()) {
-            c.day = day.to_owned();
-            dated = true;
-        }
         st.cards.retain(|c| match c.kind {
             Kind::Recent => c.mine || !old(&c.day, RECENT_DAYS),
             // A day that is over is over, whoever wrote it.
@@ -449,7 +355,7 @@ impl Store {
             _ => true,
         });
         st.pending.retain(|d, _| !old(d, RECENT_DAYS));
-        self.dirty |= dated || before != (st.cards.len(), st.pending.len());
+        self.dirty |= before != (st.cards.len(), st.pending.len());
     }
 
     /// The cards, as the chat is told them: all the user wrote, and for each kind as much of the
@@ -523,9 +429,10 @@ impl Store {
     }
 
     fn forget(&mut self) {
-        self.state = State { last_id: self.state.last_id, note_taken: true, ..State::default() };
+        self.state = State { last_id: self.state.last_id, ..State::default() };
         self.dropped = None;
         self.save();
+        // The note early versions kept, which may still be there.
         let note = self.dir.join("note.md");
         for p in store::set_aside(&note).iter().chain(&store::set_aside(&self.dir.join("state.json"))).chain([&note]) {
             store::remove(p);
@@ -558,23 +465,6 @@ fn changed(app: &AppHandle) {
 }
 
 // ---------------------------------------------------------------- comparing
-
-/// The sentences of a text, long ones cut at their commas to fit a card each.
-fn pieces(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for sentence in text.split(['。', '\n']) {
-        let mut piece = String::new();
-        for part in sentence.trim().split_inclusive(['，', '；', ',', ';']) {
-            if !piece.is_empty() && piece.chars().count() + part.chars().count() > CARD_MAX {
-                out.push(std::mem::take(&mut piece));
-            }
-            piece.push_str(part);
-        }
-        out.push(piece);
-    }
-    out.retain(|p| !p.is_empty());
-    out
-}
 
 /// What a text says, without punctuation and the words that only colour it.
 fn plain(s: &str) -> String {
@@ -643,13 +533,6 @@ fn leading_date<'a>(s: &'a str, today: &str) -> Option<(String, &'a str)> {
     let (year, now) = (today.get(..4)?.parse::<i32>().ok()?, day_number(today)?);
     let mut days = (year - 1..=year + 1).map(|y| format!("{y:04}-{m:02}-{d:02}"));
     days.find(|day| day_number(day).is_some_and(|n| now - n <= 60)).map(|day| (day, rest))
-}
-
-/// A day written like "12 月 8 日" anywhere in `text`.
-fn date_in(text: &str, today: &str) -> Option<String> {
-    let starts = text.char_indices().filter(|(i, c)| c.is_ascii_digit() && !text[..*i].ends_with(|c: char| c.is_ascii_digit()));
-    let month = |s: &str| s.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().starts_with('月');
-    starts.map(|(i, _)| &text[i..]).filter(|s| month(s)).find_map(|s| leading_date(s, today)).map(|(day, _)| day)
 }
 
 // ---------------------------------------------------------------- events
@@ -1560,38 +1443,6 @@ mod tests {
         assert_eq!(day("12-08号 面试").as_deref(), Some("2026-12-08|面试"));
         assert_eq!(day("下周面试"), None);
         assert_eq!(day("13-40 x"), None);
-        assert_eq!(date_in("用户 3 天后的 12 月 8 日有面试", TODAY).as_deref(), Some("2026-12-08"));
-        assert_eq!(date_in("用户写了 3 个版本", TODAY), None);
-    }
-
-    #[test]
-    fn the_old_note_becomes_cards() {
-        let mut s = store_in("note");
-        s.state.bond.last_day = TODAY.into();
-        s.state.memos = vec![json!({ "action": "add", "text": "用户爱喝茶" }), json!({ "action": "forget", "text": "一起过了生日" })];
-        s.take_note("【用户是谁】用户写代码。用户在做桌宠。\n\n【喜好与习惯】（暂无）\n【相处约定】不叫用户宝宝。\n【最近】用户 12 月 20 日面试。用户 9 月 20 日入职。\n【我们之间】一起过了生日。");
-        // The first is the latest.
-        let mut kinds: Vec<(Kind, &str)> = s.state.cards.iter().map(|c| (c.kind, c.text.as_str())).collect();
-        assert_eq!(kinds.pop(), Some((Kind::About, "用户爱喝茶")));
-        kinds.reverse();
-        assert_eq!(
-            kinds,
-            [
-                (Kind::About, "用户写代码"),
-                (Kind::About, "用户在做桌宠"),
-                (Kind::Rule, "不叫用户宝宝"),
-                (Kind::Plan, "用户 12 月 20 日面试"),
-                (Kind::Recent, "用户 9 月 20 日入职"),
-            ]
-        );
-        assert!(s.state.note_taken);
-        // Whatever the user made of it, nothing is lost.
-        let mut s = Store { dir: s.dir, state: State::default(), dirty: false, dropped: None };
-        s.take_note(&format!("我养了两只猫，别叫我宝宝\n【随便】{}", "一二三四五六七八九，".repeat(25)));
-        assert_eq!(s.state.cards.len(), 4);
-        assert_eq!(texts(&s)[3], "我养了两只猫，别叫我宝宝");
-        assert_eq!(s.state.cards.iter().map(|c| c.text.chars().count()).collect::<Vec<_>>(), [50, 100, 100, 12]);
-        std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
     #[test]
@@ -1685,29 +1536,6 @@ mod tests {
         s.edit(Edit::Change { id: 1, text: "养了\n两只猫\r\n 都很乖".into() });
         assert_eq!(texts(&s)[0], "养了 两只猫 都很乖");
         assert!(s.take(lines("忘 我 养了 两只猫 都很乖", TODAY)) && texts(&s) == ["别叫宝宝"]);
-        std::fs::remove_dir_all(&s.dir).unwrap();
-    }
-
-    #[test]
-    fn what_earlier_versions_left_is_kept() {
-        let s = store_in("earlier");
-        // Quit in the middle of a dream: those days are still to come.
-        let old = r#"{ "noteTaken": true, "pending": { "2026-12-03": { "chats": 1, "git": { "push": 1 } } },
-            "dreaming": { "2026-12-03": { "chats": 2, "git": { "push": 2 } }, "2026-12-02": { "petted": 3 } },
-            "cards": [{ "id": 1, "kind": "recent", "text": "在搬家" }] }"#;
-        std::fs::write(s.dir.join("state.json"), old).unwrap();
-        let mut s = Store { state: store::load(&s.dir.join("state.json")), dir: s.dir, dirty: false, dropped: None };
-        s.take_dreaming();
-        assert!(s.dirty && s.state.dreaming.is_empty());
-        let day = &s.state.pending["2026-12-03"];
-        assert_eq!((day.chats, day.git["push"], s.state.pending["2026-12-02"].petted), (3, 3, 3));
-        s.save();
-        assert!(!std::fs::read_to_string(s.dir.join("state.json")).unwrap().contains("dreaming"));
-        // A card without a day is from the first day it is looked at, and goes in its time.
-        s.expire(TODAY);
-        assert_eq!(s.state.cards[0].day, TODAY);
-        s.expire("2026-12-30");
-        assert!(s.state.cards.is_empty());
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
