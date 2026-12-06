@@ -408,13 +408,16 @@ body {
   overflow-wrap: anywhere;
 }
 
-/* Gives way first when there is little room above the pet. */
+/* A few lines are enough to see what it is; the rest scrolls. Gives way first when there
+   is little room above the pet. */
 .perm pre {
   flex: 0 1 auto;
   min-height: 34px;
   max-height: 96px;
   margin: 0 0 8px;
   overflow: auto;
+  /* As .ask .what: a scrollbar from while the room was short doesn't stay. */
+  scrollbar-gutter: stable;
   padding: 6px 8px;
   background: #2b2b2b;
   color: #f3e9dc;
@@ -449,6 +452,7 @@ body {
 
 .perm .actions {
   display: flex;
+  align-items: center;
   gap: 6px;
   justify-content: flex-end;
 }
@@ -478,25 +482,23 @@ body {
   background: #f1f1f1;
 }
 
-.perm .foot {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 6px;
-  font-size: 11px;
-  color: #8a8a8a;
-}
-
-.perm .foot a {
-  color: #8a8a8a;
-  cursor: pointer;
-  text-decoration: underline;
-}
-
 /* ---- a question from Claude (AskUserQuestion), one page per question */
 
-/* Only the options give way when there is little room. */
+/* Only the options, and then the question, give way when the screen is too short for
+   all of it: the room grows for the card otherwise (pet.js). */
 .ask > * {
   flex: none;
+}
+
+.ask .what {
+  flex: 0 1 auto;
+  min-height: 1.4em;
+  overflow-y: auto;
+  /* Room kept for the scrollbar whether or not it shows: one that came while the room was
+     still short would otherwise stay, the text wrapping narrower under it. */
+  scrollbar-gutter: stable;
+  /* Claude writes lists in a question line by line. */
+  white-space: pre-line;
 }
 
 .ask .top {
@@ -571,6 +573,7 @@ body {
   flex: 0 1 auto;
   min-height: 40px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -579,10 +582,12 @@ body {
   padding: 1px 4px 3px;
 }
 
+.ask .what::-webkit-scrollbar,
 .ask .opts::-webkit-scrollbar {
   width: 8px;
 }
 
+.ask .what::-webkit-scrollbar-thumb,
 .ask .opts::-webkit-scrollbar-thumb {
   background: rgba(43, 43, 43, 0.22);
   background-clip: padding-box;
@@ -674,16 +679,7 @@ body {
   font-size: 11px;
   line-height: 1.35;
   color: #7d7d7d;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
   overflow-wrap: anywhere;
-}
-
-/* One line each, so more options fit; the one picked says it all. */
-.ask .on .desc {
-  -webkit-line-clamp: 4;
 }
 
 /* One's own answer: a row like the others, with a box to write in. */
@@ -740,11 +736,9 @@ body {
   color: #8a8a8a;
 }
 
-.ask .actions {
-  align-items: center;
-}
-
-.ask .side {
+/* Handing it back to the native UI, and how many more are waiting: on the left, the
+   buttons on the right. */
+.perm .side {
   display: flex;
   flex-direction: column;
   margin-right: auto;
@@ -753,7 +747,7 @@ body {
   color: #8a8a8a;
 }
 
-.ask .side a {
+.perm .side a {
   cursor: pointer;
   text-decoration: underline;
 }
@@ -769,11 +763,88 @@ body {
   transform: none;
 }
 
+/* ---- the pet's own menu (right click), drawn like its bubbles */
+
+#menu {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 136px;
+  padding: 5px;
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  filter: drop-shadow(2px 3px 0 rgba(0, 0, 0, 0.13));
+  animation: menu-pop 0.12s ease-out;
+}
+
+#menu[hidden] {
+  display: none;
+}
+
+@keyframes menu-pop {
+  from {
+    transform: scale(0.9);
+    opacity: 0;
+  }
+}
+
+#menu .item {
+  position: relative;
+  padding: 5px 14px 5px 20px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 17px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* A little pixel square of the crab's orange by the item under the cursor. */
+#menu .item::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  margin-top: -2px;
+  background: var(--clawd);
+  opacity: 0;
+}
+
+#menu .item:hover,
+#menu .item:focus-visible {
+  background: #ffe9dc;
+  color: #c4612f;
+  outline: none;
+}
+
+#menu .item:hover::before,
+#menu .item:focus-visible::before {
+  opacity: 1;
+}
+
+#menu .item:active {
+  background: #ffd3ba;
+}
+
+#menu .sep {
+  margin: 4px 8px;
+  border-top: 2px dashed rgba(43, 43, 43, 0.16);
+}
+
 /* On its way out as the app quits (pet.js, farewell): only the pet itself. */
 body.leaving #bubble-area,
 body.leaving #chat,
 body.leaving #status,
-body.leaving #quota-card {
+body.leaving #quota-card,
+body.leaving #menu {
   visibility: hidden;
 }
 

@@ -1544,12 +1544,22 @@ async function showMemory() {
   if (!$("memory-cards").contains(document.activeElement)) showCards(on);
   // Only while there is one to bring back: the backend keeps the last one dropped.
   $("memory-undo").hidden = !(on && memory.undo);
+  $("memory-last").textContent = on ? lastTidied(memory) : "";
   $("memory-error").hidden = !memory.lastError;
   $("memory-error").textContent = memory.lastError ? `上次整理没成功：${memory.lastError}` : "";
   // Also one asked for before the page was reopened.
   const busy = dreaming || memory.dreaming;
   $("memory-dream").textContent = busy ? "整理中…" : "现在整理一次";
   $("memory-dream").disabled = busy || !on;
+}
+
+/** When the cards were last put in order, to the second; only the day for a tidy from
+ *  before the time was kept. */
+function lastTidied(memory) {
+  if (!memory.lastTidied) return memory.lastDream ? `上次整理：${memory.lastDream}` : "还没整理过";
+  const d = new Date(memory.lastTidied);
+  const p = (n) => String(n).padStart(2, "0");
+  return `上次整理：${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 /** As long as a card can be (`CARD_MAX` in memory.rs). */

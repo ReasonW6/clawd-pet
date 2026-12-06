@@ -1655,6 +1655,19 @@ a.back {
   margin-left: auto;
 }
 
+/* Under the button that tidies, to the second. */
+#memory-last {
+  margin-top: -4px;
+  padding: 0 14px 9px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+
+#memory-last:empty {
+  display: none;
+}
+
 #memory-undo[hidden] {
   display: none;
 }
