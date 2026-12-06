@@ -920,11 +920,14 @@ function showSummary() {
 
 /** By provider id ("exa" for Exa's): { tail }. */
 let keys = {};
+/** Why the Credential Manager couldn't be read, if it couldn't; `keys` is empty then. */
+let keyTrouble = null;
 const vaults = [];
 let providerVault;
 
 function showKeys(status) {
   keys = status.keys;
+  keyTrouble = status.trouble || null;
   for (const v of vaults) v.show();
 }
 
@@ -953,7 +956,8 @@ function vault(box, which, placeholder) {
     box.querySelector(".vault-tail").textContent = key?.tail || "••••";
     box.querySelector(".vault-saved").title = `存在 Windows 凭据管理器里，名字是 clawd-pet/${which()}`;
     input.placeholder = key ? "粘贴新的密钥，回车保存，Esc 保留原来的" : placeholder();
-    warn.textContent = failed;
+    const trouble = keyTrouble ? `读不了 Windows 凭据管理器：${keyTrouble}。密钥可能其实存着，只是这会儿看不到，先别急着重填。` : "";
+    warn.textContent = failed || trouble;
     warn.hidden = !warn.textContent;
     disarm();
   };

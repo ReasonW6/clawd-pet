@@ -119,13 +119,24 @@ fn tail(key: &str) -> String {
     chars[chars.len() - 4..].iter().collect()
 }
 
-/// The keys there are, for the settings page: `{ keys: { <which>: { tail } } }`.
+/// The keys there are, for the settings page: `{ keys: { <which>: { tail } }, trouble }`,
+/// where `trouble` says why the vault couldn't be read (then `keys` is empty, but there
+/// may well be keys in it).
 pub fn status() -> Value {
     let mut keys = Map::new();
-    for (which, key) in cred::list(PREFIX).or_log("list the keys").unwrap_or_default() {
-        keys.insert(which, json!({ "tail": tail(&key) }));
-    }
-    json!({ "keys": keys })
+    let trouble = match cred::list(PREFIX) {
+        Ok(list) => {
+            for (which, key) in list {
+                keys.insert(which, json!({ "tail": tail(&key) }));
+            }
+            None
+        }
+        Err(e) => {
+            crate::log::error(format_args!("list the keys: {e}"));
+            Some(e)
+        }
+    };
+    json!({ "keys": keys, "trouble": trouble })
 }
 
 /// The Win32 credential calls. A key goes in as UTF-16, as cmdkey writes one.
