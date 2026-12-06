@@ -399,6 +399,9 @@ function setQuiet(until) {
 
 let dragging = false;
 let dragAnim = null;
+/** The drag in progress (DRAG in anims.js): how it was doing as it was picked up, the
+ *  hold it goes on to after the lift, since when, and whether it got shaken about. */
+let drag = null; // { feel, hold, since, liftTimer, shaken, last, turns }
 
 /** Still looping its own waiting animation? Once PATIENT_MS is up it finishes the
  *  loop on screen before turning impatient, rather than cutting it off. */
@@ -556,18 +559,17 @@ function fallAsleep(win) {
   if (first && config.chatty && !quiet()) toast(nap ? "午休时间，我眯一会儿～" : `我先睡啦${nick()}，你也早点休息哦～ 💤`);
   // Its first sleep in a window is when it dreams about what is new (the "dream" event).
   if (first && memOn()) invoke("memory_dream", { day: memDay(), why: nap ? "nap" : "night" });
-  const yawn = () =>
-    playOnce(pick(ANIMS.yawn), {
-      minMs: 3000,
-      then: () => {
-        if (anyBusy() || !sleepWindowAt(new Date())) return;
-        asleep = true;
-        napping = nap;
-        sleepAnim = pick(nap ? ANIMS.sleepNap : ANIMS.sleepNight);
-      },
-    });
-  if (first && !nap) playOnce(pick(ANIMS.bedtime), { minMs: 4000, then: yawn });
-  else yawn();
+  const sleep = () => {
+    if (anyBusy() || !sleepWindowAt(new Date())) return;
+    asleep = true;
+    napping = nap;
+    sleepAnim = pick(nap ? ANIMS.sleepNap : ANIMS.sleepNight);
+  };
+  const yawn = () => playOnce(pick(ANIMS.yawn), { minMs: 3000, then: sleep });
+  if (!first || nap) return yawn();
+  // Ready for bed and a yawn, or tucked up in it already.
+  if (Math.random() < 0.5) playOnce(pick(ANIMS.bedtime), { minMs: 4000, then: yawn });
+  else playOnce(pick(ANIMS.bedtimeInBed), { minMs: 0, then: sleep });
 }
 
 function wakeUp(date) {
@@ -596,16 +598,52 @@ function celebrate(holiday) {
 
 let greetedDay = null;
 
+/** One of `table`'s ways of coming or going (ARRIVE, LEAVE) at `date`: the part of the
+ *  day's own half the time. */
+function comeOrGo(table, date) {
+  const own = table[partOfDay(date)];
+  return pick(own && Math.random() < 0.5 ? own : table.any);
+}
+
+/** Starting up, it makes its entrance, then says hello (or celebrates the day). */
 function greet() {
   const d = new Date();
   greetedDay = d.toDateString();
   const [holiday] = holidaysToday(d);
-  if (holiday) return celebrate(holiday);
-  playOnce(pick(ANIMS.hello));
-  if (!config.chatty) return;
-  const h = d.getHours();
-  const hello = h < 5 ? "夜深啦" : h < 11 ? "早上好" : h < 13 ? "中午好" : h < 18 ? "下午好" : "晚上好";
-  toast(`${hello}${nick()}～`);
+  playOnce(comeOrGo(ARRIVE, d), {
+    force: true,
+    minMs: 0,
+    then: () => {
+      if (holiday) return celebrate(holiday);
+      if (!config.chatty) return;
+      const h = d.getHours();
+      const hello = h < 5 ? "夜深啦" : h < 11 ? "早上好" : h < 13 ? "中午好" : h < 18 ? "下午好" : "晚上好";
+      toast(`${hello}${nick()}～`);
+    },
+  });
+}
+
+// Quitting from the menu, main.rs asks it to leave first ("farewell"): it plays a way of
+// going, everything else put away, and then has the app quit (`quit_now`). main.rs goes
+// anyway if that doesn't come.
+let leaving = null;
+
+function farewell() {
+  if (leaving) return;
+  // Out of sight, or tucked behind an edge where it would be cut off: it just goes.
+  if (!shown || tucked()) return invoke("quit_now");
+  cancelLife();
+  if (chat) closeChat();
+  clearToast();
+  hush();
+  document.body.classList.add("leaving");
+  leaving = comeOrGo(LEAVE, new Date());
+  render();
+  // Each ends on an empty frame: by then there is nothing left to see.
+  setTimeout(() => {
+    sprite.removeAttribute("src");
+    invoke("quit_now");
+  }, durationOf(leaving));
 }
 
 // Its idle life: one scene after another (see LIFE in anims.js), resting in between.
@@ -865,6 +903,8 @@ function idleLife(t, d) {
 
 const cooldowns = {};
 let lastAppCategory = null;
+/** Seconds before switching back to the same kind of app gets a reaction again. */
+const APP_COOLDOWN_S = 600;
 
 function onUserEvent({ kind, detail }) {
   if (kind === "alone") {
@@ -889,7 +929,7 @@ function onUserEvent({ kind, detail }) {
     render();
   } else if (kind === "app") {
     const category = Object.keys(APP_CATEGORIES).find((c) => APP_CATEGORIES[c].includes(detail)) || null;
-    if (category && category !== lastAppCategory) reactTo(`app:${category}`, { anims: APP_ANIMS[category], cooldown: 120 });
+    if (category && category !== lastAppCategory) reactTo(`app:${category}`, { anims: APP_ANIMS[category], cooldown: APP_COOLDOWN_S });
     lastAppCategory = category;
   } else {
     if (kind.startsWith("git-")) remember("git", kind.slice(4));
@@ -932,6 +972,7 @@ function desiredSlug() {
   const lead = leader();
   return pickSlug({
     anims: ANIMS,
+    leaving,
     dragging,
     dragAnim,
     perms,
@@ -1972,10 +2013,43 @@ document.addEventListener("contextmenu", (e) => {
   invoke("show_menu");
 });
 
+/** How it is doing as it is picked up: a key of DRAG's tables. */
+function dragFeel() {
+  if (asleep) return "asleep";
+  const m = mood();
+  if (m === "sleepy") return "sleepy";
+  if (anyBusy() || perms.length) return "busy";
+  return { happy: "happy", proud: "happy", loved: "happy", grumpy: "grumpy", down: "down", lonely: "down" }[m] || "any";
+}
+
+/** One of `table`'s animations for `feel`: from its own list two times in three (always,
+ *  asleep), else from "any". */
+function dragPick(table, feel) {
+  const own = table[feel];
+  return pick(own && (feel === "asleep" || Math.random() < 2 / 3) ? own : table.any);
+}
+
+/** Held up longer than this, it lands as if it had been up there a while. */
+const DRAG_LONG_MS = 8000;
+/** Shaken about = the window turning back sideways this many times within SHAKE_MS, each
+ *  leg at least SHAKE_PX long (physical pixels). */
+const SHAKE_TURNS = 4;
+const SHAKE_MS = 1200;
+const SHAKE_PX = 12;
+
 function startDrag() {
   down = null;
   dragging = true;
-  dragAnim = pick(ANIMS.dragged);
+  const feel = dragFeel();
+  drag = { feel, hold: dragPick(DRAG.hold, feel), since: now(), liftTimer: 0, shaken: false, last: null, turns: [] };
+  // The lift plays once, then it hangs there.
+  dragAnim = dragPick(DRAG.lift, feel);
+  const d = drag;
+  d.liftTimer = setTimeout(() => {
+    if (drag !== d || d.shaken) return;
+    dragAnim = d.hold;
+    render();
+  }, durationOf(dragAnim));
   clearTimeout(noticeTimer);
   invoke("drag_started"); // also out of peeking at an edge, in edges.rs
   peekSide = null;
@@ -1986,19 +2060,48 @@ function startDrag() {
   render();
 }
 
+/** The window moved (main.rs moves it along while it is dragged): shaken about? */
+function onDragMove({ x }) {
+  if (!dragging || !drag || drag.shaken) return;
+  const last = drag.last;
+  if (!last) return void (drag.last = { x, dir: 0 });
+  if (Math.abs(x - last.x) < SHAKE_PX) return;
+  const dir = Math.sign(x - last.x);
+  drag.last = { x, dir };
+  if (!last.dir || dir === last.dir) return;
+  const t = now();
+  drag.turns = [...drag.turns.filter((at) => t - at < SHAKE_MS), t];
+  if (drag.turns.length < SHAKE_TURNS) return;
+  drag.shaken = true;
+  dragAnim = pick(DRAG.shaken);
+  render();
+}
+
 function onDragEnd() {
+  const d = drag;
   dragging = false;
-  stir(AWAKE_AFTER_POKE_MS);
+  drag = null;
+  if (!d) return;
+  clearTimeout(d.liftTimer);
+  // Carried about asleep, it sleeps on, unless it got shaken awake.
+  if (!asleep || d.shaken) stir(AWAKE_AFTER_POKE_MS);
   // Dropped while pushed hard against a side of the screen: it tucks itself in there.
   const side = peekPush;
   peekPush = null;
   if (side) return enterPeek(side);
-  playOnce(pick(ANIMS.dropped), { force: true, minMs: 1500 });
+  // Shaken, it lands dizzy; a hold may land its own way; up there a long while, it
+  // lands looking about; else as it felt.
+  const hung = dragAnim === d.hold;
+  const landing = d.shaken
+    ? DRAG.drop.shaken
+    : (hung && DRAG.after[d.hold]) || (d.feel !== "asleep" && now() - d.since > DRAG_LONG_MS && DRAG.drop.long);
+  playOnce(landing ? pick(landing) : dragPick(DRAG.drop, d.feel), { force: true, minMs: 0 });
 }
 
 // Clicks are judged once they stop coming, so a double click never flashes the
-// single-click reaction first. Five clicks within CLICK_SPAM_MS annoy the pet at
-// once, and it ignores further clicks until that tantrum has played out.
+// single-click reaction first, nor opens the chat on the way to five. Five clicks
+// within CLICK_SPAM_MS annoy the pet at once, and it ignores further clicks until that
+// tantrum has played out.
 function onPetClick() {
   const t = now();
   squish();
@@ -2025,16 +2128,15 @@ function onPetClick() {
     return;
   }
   burst++;
-  // With the AI chat on, a double click opens it straight away.
-  if (burst === 2 && config.ai.enabled) {
-    burst = 0;
-    clicks = [];
-    return openChat();
-  }
   clickTimer = setTimeout(() => {
     const n = burst;
     burst = 0;
-    if (n === 2) playRandom();
+    // With the AI chat on, two to four clicks open it (a third or fourth click used to
+    // land in the chat just opened); without it, two are a random turn.
+    if (n >= 2 && config.ai.enabled) {
+      clicks = [];
+      openChat();
+    } else if (n === 2) playRandom();
     else playOnce(pick(ANIMS.click), { force: true, minMs: 1200 });
   }, CLICK_SETTLE_MS);
 }
@@ -2129,7 +2231,7 @@ async function boot() {
       req.ask = askState(req.payload);
       // Asked in a way the bubble can't show: answered in the native UI, as before.
       if (!req.ask) return invoke("resolve_permission", { id: req.id, body: "" });
-    }
+    } else req.anim = pick(ANIMS.permission);
     stir(AWAKE_AFTER_WORK_MS);
     if (config.permSound && shown && !quiet()) invoke("chime");
     perms.push(req);
@@ -2162,6 +2264,8 @@ async function boot() {
   await listen("ai", (e) => onAi(e.payload));
   await listen("dream", (e) => onDream(e.payload));
   await listen("drag-end", onDragEnd);
+  await getCurrentWindow().onMoved((e) => onDragMove(e.payload));
+  await listen("farewell", farewell);
   await listen("edges", (e) => onEdges(e.payload));
   await listen("gaze", (e) => onGaze(e.payload));
   await listen("peek", (e) => enterPeek(e.payload));

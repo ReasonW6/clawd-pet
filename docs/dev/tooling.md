@@ -25,7 +25,7 @@ pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out <�
 - 素材来源有两种，manifest 格式不同，`import-assets` 都能读：
   - `../clawd-400-src`：clawd-400 仓库的克隆。动画是 `scenes/*.py` 里的场景代码，在那里改完跑 `python generate.py` 重写 `gifs/` 和 `manifest.json`（几秒钟，结果是确定的），再回来 `import-assets`。修改动画走这条路，步骤见 README「修改动画」。
   - `../clawd-400`：预览网站下载的打包版，只能导入。
-  - 桌宠自己的动画（`git_*`、`cc_*`）在本仓库 `scenes/*.py`，写法同 clawd-400 的场景。来源是克隆时，`import-assets` 先调 `python scripts/render-scenes.py` 用克隆里的引擎渲染它们（输出到系统临时目录），再和 400 个一起导入；slug 重复会报错。用打包版导入时它们会缺失。改完用 `python ../clawd-400-src/render.py scenes/x.py --out <目录> --sheet` 看逐帧拼图，`lint.py` 查画风。
+  - 桌宠自己的动画（`git_*`、`cc_*`、拖动的 `lift_*` / `drag_*` / `drop_*`、登场离场的 `in_*` / `out_*`，以及爱好、音乐、家务、作息、心情这些生活场景）在本仓库 `scenes/*.py`，写法同 clawd-400 的场景，一个文件一个主题，主题的中文名写在 `import-assets.mjs` 的 `THEME_ZH`。下划线开头的文件（`_common.py`、`_stage.py`）是几个场景文件共用的画法，不是主题：`render-scenes.py` 跳过它们，并把 `scenes/` 放进 `sys.path`，场景文件 `from _common import ...`；场景文件之间不要互相 import（会把对方的动画再注册一遍）。要写汉字用 `_common.py` 的 `hanzi` / `board`（`HANZI` 里手画的 12×12 字形，新字加在那里），不用 clawd-400 的 `P.cjk` / `P.sign`：它们读 `C:/Windows/Fonts/simsun.ttc`，在别的系统上渲染会直接报错。clawd-400 里不要的动画列在 `import-assets.mjs` 的 `LEFT_OUT`（现在是被登场取代的 `emo_nihao`）。来源是克隆时，`import-assets` 先调 `python scripts/render-scenes.py` 用克隆里的引擎渲染它们（输出到系统临时目录），再和 400 个一起导入；slug 重复会报错。用打包版导入时它们会缺失。改完用 `python ../clawd-400-src/render.py scenes/x.py --out <目录> --sheet` 看逐帧拼图，`lint.py` 查画风。
   - 动画时长 `ms` 从 GIF 实际播放的帧算，不用源 manifest 里的数字。
 
 ## 本机运行和调试

@@ -33,14 +33,18 @@ if (fs.existsSync(path.join(src, "engine.py"))) {
 } else {
   console.warn(`${src} is not a clone of clawd-400, so the pet's own animations in scenes/ are left out`);
 }
-const manifest = sources.flatMap((dir) => JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")).map((m) => ({ ...m, dir })));
+/** clawd-400 animations the pet doesn't keep (the start-up greeting gave way to the entrances). */
+const LEFT_OUT = new Set(["emo_nihao"]);
+const manifest = sources
+  .flatMap((dir) => JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")).map((m) => ({ ...m, dir })))
+  .filter((m) => !LEFT_OUT.has(m.slug));
 const dups = manifest.map((m) => m.slug).filter((s, i, all) => all.indexOf(s) !== i);
 if (dups.length) throw new Error(`duplicate slugs: ${dups.join(", ")}`);
 fs.mkdirSync(out, { recursive: true });
 
 /** Theme names, as in clawd-400's site/build.py (the repository's manifest has only the
  *  id), and for the pet's own scenes. */
-const THEME_ZH = { video: "视频重现", summer: "夏日篇", emotions: "情绪", life: "日常", dev: "编程", sports: "运动", costumes: "角色扮演", seasons: "节日季节", git: "Git", claude: "Claude Code", dream: "做梦", chat: "聊天", gaze: "眼神", peek: "躲边上" };
+const THEME_ZH = { video: "视频重现", summer: "夏日篇", emotions: "情绪", life: "日常", dev: "编程", sports: "运动", costumes: "角色扮演", seasons: "节日季节", git: "Git", claude: "Claude Code", dream: "做梦", chat: "聊天", gaze: "眼神", peek: "躲边上", drag: "拎起放下", arrive: "登场", leave: "退场", hobby: "爱好", music: "音乐", chores: "家务", work: "工作状态", day: "作息", mood: "小心情" };
 
 /** The grid the pixel art is drawn on. */
 const ART = 40;

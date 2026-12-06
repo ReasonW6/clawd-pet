@@ -3,7 +3,8 @@
 Usage: python scripts/render-scenes.py <clone of clawd-400> <out dir>
 
 Each scene file is written like one of the clone's scenes/<theme>.py and named after
-its theme. Writes <out>/<slug>.gif and <out>/manifest.json in the clone's manifest
+its theme; files starting with an underscore are helpers the scene files import, not
+themes. Writes <out>/<slug>.gif and <out>/manifest.json in the clone's manifest
 format, for import-assets to pick up next to the clone's own animations.
 """
 import importlib.util
@@ -16,6 +17,7 @@ sys.path.insert(0, src)
 import engine  # noqa: E402  (from the clone)
 
 scenes = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'scenes')
+sys.path.insert(0, scenes)
 os.makedirs(out, exist_ok=True)
 for f in os.listdir(out):
     if f.endswith('.gif'):
@@ -23,7 +25,7 @@ for f in os.listdir(out):
 
 manifest = []
 for name in sorted(os.listdir(scenes)):
-    if not name.endswith('.py'):
+    if not name.endswith('.py') or name.startswith('_'):
         continue
     theme = name[:-3]
     start = len(engine.REG)

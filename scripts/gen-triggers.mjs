@@ -15,7 +15,7 @@ const bySlug = Object.fromEntries(manifest.map((m) => [m.slug, m]));
 
 const ctx = vm.createContext({ window: {} });
 vm.runInContext(fs.readFileSync(path.join(root, "ui/anims.js"), "utf8"), ctx);
-const { ANIMS, TOOL_LABELS, GIT_ANIMS, SYS_EVENTS, APP_CATEGORIES, APP_ANIMS, LIFE, LIFE_WEIGHTS, OOPS, SCENE_INTRO, QUIRKS, ROUTINE, MOODS, NOT_FOR_FUN, SEASONS, NUDGES, holidaysOn } = ctx.window;
+const { ANIMS, DRAG, ARRIVE, LEAVE, TOOL_LABELS, GIT_ANIMS, SYS_EVENTS, APP_CATEGORIES, APP_ANIMS, LIFE, LIFE_WEIGHTS, OOPS, SCENE_INTRO, QUIRKS, ROUTINE, MOODS, NOT_FOR_FUN, SEASONS, NUDGES, holidaysOn } = ctx.window;
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const used = new Set();
@@ -137,15 +137,15 @@ const claude = section(
     row({ when: "派出子代理", how: "Task / Agent 的 <code>PreToolUse</code>，然后接着播上面「派出小分队」的动画。", play: ["force", 2500], code: "ANIMS.agentSent", slugs: ANIMS.agentSent }),
     row({ when: "测试通过", how: "「跑测试」那条命令的 <code>PostToolUse</code>。", play: ["force", 2500], code: "ANIMS.testPassed", slugs: ANIMS.testPassed }),
     row({ when: "测试没过", how: "「跑测试」那条命令的 <code>PostToolUseFailure</code>（命令退出码不为 0）。同一轮第 3 次失败时换成下面的「同一轮里第 3 次失败」。", play: ["force", 3000], code: "ANIMS.testFailed", slugs: ANIMS.testFailed }),
-    row({ when: "有子代理在跑", how: "<code>SubagentStart</code> 到 <code>SubagentStop</code> 之间，盖过上面的工具动画。标签显示「小分队 ×N」。", play: ["loop"], code: "ANIMS.subagents", slugs: ANIMS.subagents }),
-    row({ when: "压缩上下文", how: "<code>PreCompact</code> 到 <code>PostCompact</code> 之间。手动 /compact 结束后回到待命；自动压缩结束后，对话还在进行就回到思考，否则回到待命。超过 2 分钟没等到结束，也按这个规则退出。", play: ["loop"], code: "ANIMS.compacting", slugs: ANIMS.compacting }),
+    row({ when: "有子代理在跑", how: "<code>SubagentStart</code> 到 <code>SubagentStop</code> 之间，盖过上面的工具动画。标签显示「小分队 ×N」。第一个子代理出发时选定一种，跑完之前不换。", play: ["loop"], code: "ANIMS.subagents", slugs: ANIMS.subagents }),
+    row({ when: "压缩上下文", how: "<code>PreCompact</code> 到 <code>PostCompact</code> 之间。手动 /compact 结束后回到待命；自动压缩结束后，对话还在进行就回到思考，否则回到待命。超过 2 分钟没等到结束，也按这个规则退出。每次压缩开始时选定一种。", play: ["loop"], code: "ANIMS.compacting", slugs: ANIMS.compacting }),
     row({ when: "任务跑了 5 分钟以上", how: "从你发消息算起超过 5 分钟还在忙，之后每 4 分钟来一次。", play: ["force", 3000], code: "ANIMS.longTask", slugs: ANIMS.longTask }),
 
     sub("需要你确认"),
-    row({ when: "Claude 请求权限（开着审批气泡）", how: "<code>PermissionRequest</code>。头顶弹出「拒绝 / 总是允许 / 允许」，直到你作答，或你在原界面答了：终端里答完马上收起；桌面版不告诉钩子，允许了 Bash / PowerShell 命令，它一开始跑就收起（看 Claude Code 给每次运行建的输出文件；同一会话还有别的调用在跑、或别的 Bash / PowerShell / Monitor 请求挂着时，改等命令跑完），别的工具要等那次调用跑完；拒绝了要等会话记录里出现它的结果，这一轮结束或被叫停时也收起。等满约 10 分钟气泡自己放弃，这时仍算等你确认。优先级仅次于被拎起来。", play: ["loop"], code: "ANIMS.permission", slugs: ANIMS.permission }),
+    row({ when: "Claude 请求权限（开着审批气泡）", how: "<code>PermissionRequest</code>。头顶弹出「拒绝 / 总是允许 / 允许」，直到你作答，或你在原界面答了：终端里答完马上收起；桌面版不告诉钩子，允许了 Bash / PowerShell 命令，它一开始跑就收起（看 Claude Code 给每次运行建的输出文件；同一会话还有别的调用在跑、或别的 Bash / PowerShell / Monitor 请求挂着时，改等命令跑完），别的工具要等那次调用跑完；拒绝了要等会话记录里出现它的结果，这一轮结束或被叫停时也收起。等满约 10 分钟气泡自己放弃，这时仍算等你确认。每个请求选定一种，直到它收起。优先级仅次于被拎起来（和退出时的离场）。", play: ["loop"], code: "ANIMS.permission", slugs: ANIMS.permission }),
     row({ when: "你允许了权限请求", how: "在气泡里点「允许」或「总是允许」，或按它们的快捷键（默认允许是 Ctrl+Alt+Y，「总是允许」默认没有，只在气泡显示时有效）；或在桌面版里允许了、看得出来的时候（那次调用跑起来或跑完了，或会话记录里有它的结果）。终端里答完它马上断开连接，看不出答了什么，不播。", play: ["force", 1200], code: "ANIMS.allowed", slugs: ANIMS.allowed }),
     row({ when: "你拒绝了权限请求", how: "在气泡里点「拒绝」，或按它的快捷键（默认 Ctrl+Alt+N）；或在桌面版里拒绝并留言（会话记录里那次调用的结果是拒绝）。不留言直接拒绝会叫停这一轮，播的是叫停的动画；终端里同样不播。", play: ["force", 1800], code: "ANIMS.denied", slugs: ANIMS.denied }),
-    row({ when: "要你去原界面作答", how: "气泡关着时的权限请求，或 <code>Notification</code> 的 permission_prompt / elicitation_dialog，直接是这个。提问、计划、填表先用下面各自的动画等着，约 45 秒还没回应、播完手头这一轮后才换成这个。", play: ["loop"], code: "ANIMS.waiting", slugs: ANIMS.waiting }),
+    row({ when: "要你去原界面作答", how: "气泡关着时的权限请求，或 <code>Notification</code> 的 permission_prompt / elicitation_dialog，直接是这个。提问、计划、填表先用下面各自的动画等着，约 45 秒还没回应、播完手头这一轮后才换成这个。每次开始等时选定一种。", play: ["loop"], code: "ANIMS.waiting", slugs: ANIMS.waiting }),
     row({ when: "Claude 向你提问", how: "AskUserQuestion 的 <code>PreToolUse</code>。一脸问号地等你作答，约 45 秒没回应才变得不耐烦。开着审批气泡时，紧接着的 <code>PermissionRequest</code> 在头顶弹出问题卡：一题一页，点选项（多选的打勾）或在「其他」框里自己写，也可以点「去原界面回答」；卡片挂着时一直是这个动画，不会变得不耐烦。在原界面先答了，卡片和权限气泡一样收起。", play: ["loop"], code: "ANIMS.asking", slugs: ANIMS.asking }),
     row({ when: "计划写好了", how: "ExitPlanMode 的 <code>PreToolUse</code>，计划交给你审。约 45 秒没回应才变得不耐烦。", play: ["loop"], code: "ANIMS.planReady", slugs: ANIMS.planReady }),
     row({ when: "MCP 服务器要你填表", how: "<code>Elicitation</code> 到 <code>ElicitationResult</code> 之间。约 45 秒没回应才变得不耐烦。", play: ["loop"], code: "ANIMS.elicitation", slugs: ANIMS.elicitation }),
@@ -254,19 +254,23 @@ const life = section(
     ]),
 
     sub("睡觉：只在设置的时段"),
-    row({ when: "睡前刷牙", how: "进入夜间睡眠时段（超过 3 小时的时段）且手头的场景演完后，先刷牙。每晚只刷一次，半夜被吵醒后再睡不刷。", play: ["polite", 4000], say: "我先睡啦，你也早点休息哦～ 💤", code: "ANIMS.bedtime", slugs: ANIMS.bedtime }),
-    row({ when: "打哈欠", how: "刷完牙之后；午休这类短时段则直接从这里开始。", play: ["polite", 3000], say: "午休时间，我眯一会儿～", code: "ANIMS.yawn", slugs: ANIMS.yawn }),
+    row({ when: "睡前准备", how: "进入夜间睡眠时段（超过 3 小时的时段）且手头的场景演完后，一半的时候先刷牙或喝杯热牛奶，再打哈欠睡下。每晚只来一次，半夜被吵醒后再睡直接打哈欠。", play: ["polite", 4000], say: "我先睡啦，你也早点休息哦～ 💤", code: "ANIMS.bedtime", slugs: ANIMS.bedtime }),
+    row({ when: "睡前准备（直接上床）", how: "另一半的时候：戴上睡帽钻进被窝，或在床上读故事读到关灯，演一遍就睡着，不再打哈欠。", play: ["polite", 0], code: "ANIMS.bedtimeInBed", slugs: ANIMS.bedtimeInBed }),
+    row({ when: "打哈欠", how: "刷牙或喝完热牛奶之后；午休这类短时段则直接从这里开始。", play: ["polite", 3000], say: "午休时间，我眯一会儿～", code: "ANIMS.yawn", slugs: ANIMS.yawn }),
     row({ when: "打盹", how: "时段不超过 3 小时（如午休）。", play: ["loop"], code: "ANIMS.sleepNap", slugs: ANIMS.sleepNap }),
     row({ when: "正式睡觉", how: "时段超过 3 小时（如夜里）。", play: ["loop"], code: "ANIMS.sleepNight", slugs: ANIMS.sleepNight }),
     row({ when: "睡着时 Claude 开工", how: "收到提问、工具调用、权限请求、完成等事件。醒来干活，忙完 2 分钟后接着睡。", play: ["force", 1000], code: "ANIMS.wakeStartled", slugs: ANIMS.wakeStartled }),
     row({ when: "睡着时被你戳醒", how: "单击它。清醒 1 分钟后接着睡。", play: ["force", 2000], say: "唔…再让我睡会儿嘛…", code: "ANIMS.wakeGrumpy", slugs: ANIMS.wakeGrumpy }),
-    row({ when: "时段结束，起床", how: "先拍闹钟，紧接着做下一行的伸展，然后接上早晨的作息。", play: ["polite", 2200], say: "早上好！新的一天开始啦～ / 睡醒啦，继续开工～", code: "ANIMS.wakeAlarm", slugs: ANIMS.wakeAlarm }),
+    row({ when: "时段结束，起床", how: "先拍闹钟、被阳光晒醒或在床上伸个懒腰（随机一种），紧接着做下一行的伸展，然后接上早晨的作息。", play: ["polite", 2200], say: "早上好！新的一天开始啦～ / 睡醒啦，继续开工～", code: "ANIMS.wakeAlarm", slugs: ANIMS.wakeAlarm }),
     row({ when: "做梦", how: "打开了「记忆」时（设置的「AI 聊天」里），每个睡眠时段第一次睡着时，有新鲜事就做梦：按睡姿轮流演这些梦 1 分半钟，每个约 6 秒，之后回到平常的睡觉动画。没有新鲜事就不做。记得的事攒多了，夜里的梦还会顺便整理一次，整理多久就多演多久；夜里没睡的，过了凌晨 5 点第一次有动静时补上，那时醒着就不演。", play: ["loop"], code: "ANIMS.dreamNight", slugs: ANIMS.dreamNight }),
-    row({ when: "做梦（午睡）", how: "同上，午睡时（捧着书打盹的姿势）。", play: ["loop"], code: "ANIMS.dreamNap", slugs: ANIMS.dreamNap }),
+    row({ when: "做梦（午睡）", how: "同上，午睡时（梦都画在捧着书打盹的姿势里，趴桌上、躺吊床睡着的也换成这个姿势做梦）。", play: ["loop"], code: "ANIMS.dreamNap", slugs: ANIMS.dreamNap }),
     row({ when: "伸展", how: "起床拍完闹钟之后。", play: ["polite", 2000], code: "ANIMS.stretch", slugs: ANIMS.stretch }),
 
     sub("问候与提醒"),
-    row({ when: "桌宠启动", how: "按钟点说早上好 / 中午好 / 下午好 / 晚上好；当天是节日则改播节日动画。", play: ["polite", 1800], say: "下午好～", code: "ANIMS.hello", slugs: ANIMS.hello }),
+    row({ when: "桌宠启动：登场", how: "从空无一物开始，用一种方式出场（降落伞、纸箱、井盖、蛋壳、传送门…），最后站好。播完再按钟点说早上好 / 中午好 / 下午好 / 晚上好；当天是节日则改播节日动画。优先级和「会打断」的一次性动画一样，躲在边上时看不到。", play: ["force", 0], say: "下午好～", code: "ARRIVE.any", slugs: ARRIVE.any }),
+    row({ when: "桌宠启动：早上 / 夜里登场", how: "05:00–10:00 启动时，一半的时候从睡袋里钻出来；21:00–05:00 一半的时候坐着月亮下来。", play: ["force", 0], code: "ARRIVE.morning / night", slugs: [...ARRIVE.morning, ...ARRIVE.night] }),
+    row({ when: "从菜单退出：离场", how: "托盘或右键菜单点「退出」，它在屏幕上时：气泡、标签、聊天都收起，用一种方式离场（挥手走掉、钻进纸箱、坐火箭、拉下卷帘门…），最后一帧什么都不剩，然后程序退出。离场优先于一切，播的时候再点一次「退出」就立刻退出；6 秒内没播完也直接退出。藏起来或躲在边上时不演，直接退出。更新安装、卸载时不演。", play: ["force", 0], code: "LEAVE.any", slugs: LEAVE.any }),
+    row({ when: "夜里离场", how: "21:00–05:00 退出时，一半的时候钻进睡袋或坐月亮离开。", play: ["force", 0], code: "LEAVE.night", slugs: LEAVE.night }),
     row({ when: "认识满 7 / 30 / 100 / 365 天", how: "打开了「记忆」才有：从打开记忆后第一次见面算起。达成的那天、它手头的场景演完时庆祝一次；当时在忙、在睡觉或者在聊天，就等闲下来。", play: ["polite", 3500], say: "我们认识一周啦～", code: "ANIMS.milestone", slugs: ANIMS.milestone }),
     row({ when: "每周小结", how: "周日 19:00 以后（含当晚凌晨），你在电脑前、Claude 没在忙、它手头的场景演完时，举起一张小卡片：这周一起搞定了几个任务、最晚忙到几点，每天一根小柱子；卡片留 20 秒，动画陪着播完。点卡片打开设置里那一周的回顾。周日晚上没碰上，就在之后第一次闲下来时补上上周的；那周一个任务都没完成就不举。每 10 分钟看一次，每周最多一次；可在设置的「回顾」里关掉。", play: ["polite", 20000], say: "上周一起搞定了 N 个任务", code: "ANIMS.weeklyCard", slugs: ANIMS.weeklyCard }),
     row({ when: "动画图鉴收集满 50 / 100 / 150 … 个", how: "它在桌面上演过的动画才算收集到（隐藏时、在图鉴里点着看的都不算）。收集到的那一刻记下，等你在电脑前、Claude 没在忙、它手头的场景演完时庆祝一次。开始收集后的第一天不庆祝，之后第一次收集到新的时补一次，只庆祝达到的最高那个。", play: ["polite", 3500], say: "动画图鉴收集突破 100 个啦～", code: "ANIMS.collected", slugs: ANIMS.collected }),
@@ -309,12 +313,14 @@ const touch = section(
   "四、你和它的互动",
   "直接对小螃蟹做的动作。这些都会打断 Claude 的状态动画，播完再回去。",
   [
-    row({ when: "单击", how: "点一下，它马上轻轻一弹（不换动画），等 0.3 秒确认不是双击后播放。三连击、四连击也算这个。AI 聊天开着时，单击是打开输入框。", play: ["force", 1200], code: "ANIMS.click", slugs: ANIMS.click }),
-    row({ when: "2.5 秒内点满 5 下", how: "第 5 下立刻生气，播完之前不理会更多点击。之后闹 30 秒脾气。开了 AI 聊天时不会发生：点第 2 下就打开聊天了。", play: ["force", 1500], code: "ANIMS.clickSpam", slugs: ANIMS.clickSpam }),
+    row({ when: "单击", how: "点一下，它马上轻轻一弹（不换动画），等 0.3 秒确认不是双击后播放。三连击、四连击也算这个（开了 AI 聊天时，点 2–4 下停住 0.3 秒就打开聊天）。AI 聊天开着时，单击是打开输入框。", play: ["force", 1200], code: "ANIMS.click", slugs: ANIMS.click }),
+    row({ when: "2.5 秒内点满 5 下", how: "第 5 下立刻生气，播完之前不理会更多点击。之后闹 30 秒脾气。开了 AI 聊天也一样：点击停下来才判断是不是双击，连着点不会半路打开聊天；聊天已经开着时点它不算。", play: ["force", 1500], code: "ANIMS.clickSpam", slugs: ANIMS.clickSpam }),
     row({ when: "摸摸", how: "不按键，鼠标在它身上左右来回蹭（1.2 秒内连续变向 4 次）。4 秒内不重复触发，睡着时无效。之后 30 秒钟它是「被宠着」的心情。", play: ["force", 1800], code: "ANIMS.petted", slugs: ANIMS.petted }),
     row({ when: "鼠标停在它身上", how: "悬停 2.5 秒且 Claude 没在忙（它自己的场景会被打断）。30 秒内不重复。", play: ["polite", 1500], code: "ANIMS.noticed", slugs: ANIMS.noticed }),
-    row({ when: "被拎起来", how: "按住左键拖动超过 4 像素，直到松手。优先级最高。", play: ["loop"], code: "ANIMS.dragged", slugs: ANIMS.dragged }),
-    row({ when: "被放下", how: "拖动后松开鼠标。", play: ["force", 1500], code: "ANIMS.dropped", slugs: ANIMS.dropped }),
+    row({ when: "被拎起来", how: "按住左键拖动超过 4 像素：先播一遍离地的样子，接着换成下面挂着的样子。按被拎起时的状态选：睡着、犯困、Claude 在忙（或有请求）、开心（心情不错 / 得意 / 被宠着）各有自己的；除了睡着，三次里有一次也会从通用的里选。优先级仅次于退出时的离场。", play: ["force", 0], code: "DRAG.lift", slugs: [...new Set(Object.values(DRAG.lift).flat())] }),
+    row({ when: "被拎着", how: "离地之后一直挂着，直到松手。同样按状态选：睡着（蜷成一团接着睡）、犯困、在忙（敲电脑、举牌）、开心、闹脾气（扭来扭去、乱蹬）、郁闷或想你（装死、蔫着、抱住鼠标），否则从通用的里选；除了睡着，三次里有一次从通用的里选。", play: ["loop"], code: "DRAG.hold", slugs: [...new Set(Object.values(DRAG.hold).flat())] }),
+    row({ when: "被拎着晃来晃去", how: "拖着它左右来回甩（1.2 秒里变向 4 次，每段至少 12 像素），马上换成晕乎乎，落地也晕乎乎地走两步；被晃醒的不再接着睡。", play: ["loop"], code: "DRAG.shaken", slugs: DRAG.shaken }),
+    row({ when: "被放下", how: "拖动后松开鼠标。晃过的先算（晕乎乎走两步）；然后有的挂法有自己的落地（超人 → 英雄落地，跳伞、撑伞 → 降落伞，球 → 滚开舒展，倒挂 → 翻过来，睡着 → 落地接着睡…）；拎着超过 8 秒的东张西望、抱住地面；否则按被拎起时的状态选，三次里有一次从通用的里选。睡着时被拎走、没被晃过，放下后接着睡，不会醒。", play: ["force", 0], code: "DRAG.drop / DRAG.after", slugs: [...new Set(Object.values(DRAG.drop).flat())] }),
     row({ when: "文件拖到它上方", how: "从资源管理器拖着文件进入桌宠窗口。", play: ["force", 1500], code: "ANIMS.fileHover", slugs: ANIMS.fileHover }),
     row({ when: "文件丢给它", how: "在它身上松手。文件本身不会被动。", play: ["force", 2500], say: "接住啦～（只是抱一下，文件原封不动）", code: "ANIMS.fileDrop", slugs: ANIMS.fileDrop }),
     row({ when: "眼睛跟着鼠标", how: "它在歇着（两个场景之间、没有一次性动画、Claude 没在忙、没睡觉、没在聊天），鼠标在它眼睛 360 像素以内停留满 3 秒后（没满 3 秒就离开的话，下次靠近重新计时），放下手里的东西，眼睛跟着鼠标转：鼠标在它脸上就看着你，否则按八个方向看过去，左右看时身子也挪一像素。鼠标离开（超过 400 像素）1.5 秒后回到原来歇着的姿势；这 1.5 秒内回来就接着看，不用再等 3 秒。后端借鼠标穿透本来就在读的光标位置算方向，只在方向变了时告诉页面；窗口隐藏时不算。", play: ["loop"], code: "ANIMS.gaze", slugs: ANIMS.gaze }),
@@ -324,7 +330,7 @@ const touch = section(
     row({ when: "躲着睡着了", how: "躲着时到了睡眠时段：脑袋歪得更低，闭着眼，头顶冒 Z。", play: ["loop"], code: "ANIMS.peek.right[2] / left[2]", slugs: [ANIMS.peek.right[2], ANIMS.peek.left[2]] }),
     `<div class="note">躲着的时候，有权限请求、提示气泡、完成的那句话或者聊天时，它整个滑出来贴在边上，照常演动画、弹气泡，气泡始终整个在屏幕上；这些都收起后再缩回去。Claude 干活时那行进度气泡不会让它出来。右键菜单「从边上出来」、单击它，或者把它拖开，就不再躲着。</div>`,
     sub("AI 聊天（设置里打开后）"),
-    row({ when: "聊天：输入框开着", how: "双击它弹出输入框，聊天开着时单击它也会；回复完以后焦点没被别处拿走的话，直接打字也会。框开着时它坐在书桌前转过身来听你说。聊天开着的整段时间里它不睡觉，也不演自己的场景；Claude 干活的动画也让给聊天（会话状态照样写在标签里），只有权限请求和必播的反应（比如瞄屏幕、出错）会盖过它。", play: ["loop"], code: "ANIMS.chatListen", slugs: ANIMS.chatListen }),
+    row({ when: "聊天：输入框开着", how: "双击它（点 2–4 下后停住 0.3 秒）弹出输入框，聊天开着时单击它也会；回复完以后焦点没被别处拿走的话，直接打字也会。框开着时它坐在书桌前转过身来听你说。聊天开着的整段时间里它不睡觉，也不演自己的场景；Claude 干活的动画也让给聊天（会话状态照样写在标签里），只有权限请求和必播的反应（比如瞄屏幕、出错）会盖过它。", play: ["loop"], code: "ANIMS.chatListen", slugs: ANIMS.chatListen }),
     row({ when: "聊天：等回复", how: "消息发出去以后、回复的第一个字到来之前。", play: ["loop"], code: "ANIMS.chatPonder", slugs: ANIMS.chatPonder }),
     row({ when: "聊天：回复中", how: "回复一个字一个字打出来的时候。", play: ["loop"], code: "ANIMS.chatTyping", slugs: ANIMS.chatTyping }),
     row({ when: "聊天：回复留在头顶", how: "回完了、输入框没开着，直到关掉聊天。没在回复、输入框也没开着（或者开着但空着、你点去了别处）满 4 分钟，聊天会自己关掉。", play: ["loop"], code: "ANIMS.chatIdle", slugs: ANIMS.chatIdle }),
@@ -380,7 +386,7 @@ const system = section(
     }),
     sub("前台应用（默认关闭）"),
     ...Object.entries(APP_ANIMS).map(([cat, slugs]) =>
-      row({ when: `切到${APP_NAMES[cat]}软件`, how: `系统通知前台窗口换了，且它的进程名是：${APP_CATEGORIES[cat].map((e) => `<code>${esc(e)}</code>`).join(" ")}。同一类 2 分钟内只反应一次。`, play: ["polite", 2600], code: `APP_ANIMS.${cat}`, slugs }),
+      row({ when: `切到${APP_NAMES[cat]}软件`, how: `系统通知前台窗口换了，且它的进程名是：${APP_CATEGORIES[cat].map((e) => `<code>${esc(e)}</code>`).join(" ")}。同一类 10 分钟内只反应一次。`, play: ["polite", 2600], code: `APP_ANIMS.${cat}`, slugs }),
     ),
   ],
 );

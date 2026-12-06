@@ -17,6 +17,7 @@ function idle(over = {}) {
   const never = (name) => () => assert.fail(`${name} asked for although its branch didn't win`);
   return {
     anims,
+    leaving: null,
     dragging: false,
     dragAnim: "drag",
     perms: [],
@@ -44,10 +45,18 @@ test("idle shows its base, or follows the cursor once gazing", () => {
   assert.equal(pickSlug(idle({ gazing: true, gazeDir: 3 })), "g3");
 });
 
+test("leaving as the app quits beats everything, dragging all the rest", () => {
+  const perms = [{ ask: null }];
+  assert.equal(pickSlug(idle({ leaving: "out", dragging: true, perms, tucked: true, oneShot: { slug: "wave", force: true } })), "out");
+  assert.equal(pickSlug(idle({ dragging: true, perms, chat: true })), "drag");
+});
+
 test("dragging beats everything, a permission request beats the rest", () => {
   const perms = [{ ask: null }];
   assert.equal(pickSlug(idle({ dragging: true, perms, chat: true })), "drag");
   assert.equal(pickSlug(idle({ perms, chat: true, lead: busy("working") })), "perm");
+  // Each request keeps the one picked for it.
+  assert.equal(pickSlug(idle({ perms: [{ ask: null, anim: "knock" }, { ask: null, anim: "please" }] })), "knock");
   // A question card has an animation of its own.
   assert.equal(pickSlug(idle({ perms: [{ ask: { anim: "ask" } }, { ask: null }] })), "ask");
 });
@@ -72,6 +81,10 @@ test("the leading session's state picks the busy animation", () => {
   assert.equal(pickSlug(idle({ lead: busy("waiting", { waitAnim: "tap" }), patient: () => false })), "wait");
   assert.equal(pickSlug(idle({ lead: busy("compacting", { subagents: 2 }) })), "compact");
   assert.equal(pickSlug(idle({ lead: busy("working", { subagents: 2, anim: "type" }) })), "squad");
+  // The ones the session picked as it started waiting, compacting, sending out a squad.
+  assert.equal(pickSlug(idle({ lead: busy("waiting", { waitAnim: "tap", impatientAnim: "watch" }), patient: () => false })), "watch");
+  assert.equal(pickSlug(idle({ lead: busy("compacting", { compactAnim: "suitcase" }) })), "suitcase");
+  assert.equal(pickSlug(idle({ lead: busy("working", { subagents: 1, squadAnim: "walkie", anim: "type" }) })), "walkie");
   assert.equal(pickSlug(idle({ lead: busy("working", { anim: "type" }) })), "type");
   assert.equal(pickSlug(idle({ lead: busy("thinking") })), "think");
 });

@@ -94,6 +94,8 @@
     show: async () => {},
     setFocus: async () => {},
     onFocusChanged: async () => () => {},
+    // A test moves the window with __preview.emit("tauri://move", { x, y }).
+    onMoved: (handler) => listen("tauri://move", handler),
   };
 
   window.__TAURI__ = {

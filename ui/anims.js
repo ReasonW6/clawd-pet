@@ -8,7 +8,7 @@ window.ANIMS = {
   // Calm loops it rests in between scenes of its idle life (a mood may swap these out).
   idle: ["tea_sip", "vibe_nod", "desk_coffee", "read_glasses", "emo_meditate", "bubble_wand", "life_goldfish", "fidget_spinner", "emo_daydream"],
 
-  thinking: ["dev_thinking", "desk_think", "idea_bulb"],
+  thinking: ["dev_thinking", "desk_think", "idea_bulb", "cc_think_pace"],
   tools: {
     edit: { desk_typing: 30, dev_laptop_front: 30, dev_matrix: 30, cc_code_bricks: 30 },
     read: ["read_stack", "dev_docs_scroll"],
@@ -28,47 +28,51 @@ window.ANIMS = {
     other: ["dev_robot_arm"],
   },
   agentSent: ["cc_agent_dispatch"], // once, as the Agent tool sends one off
-  subagents: ["cc_agent_wait"],
-  testPassed: ["dev_test_suite"],
+  // These four are picked once each time (a request, a wait, a compaction, a squad sent
+  // out) and kept while it lasts.
+  subagents: ["cc_agent_wait", "cc_squad_walkie"],
+  testPassed: ["dev_test_suite", "cc_test_checklist"],
   testFailed: ["cc_test_fail"],
-  compacting: ["cc_compact_scroll"],
-  cleared: ["life_sweep_floor"],
-  permission: ["emo_pretty_please"],
-  allowed: ["emo_thumbs_up"],
-  denied: ["emo_sad_shuffle", "emo_puffed_cheeks"],
-  waiting: ["emo_impatient"],
+  compacting: ["cc_compact_scroll", "cc_compact_suitcase"],
+  cleared: ["life_sweep_floor", "cc_clear_board"],
+  permission: ["emo_pretty_please", "cc_perm_knock"],
+  allowed: ["emo_thumbs_up", "cc_stamp_ok"],
+  denied: ["emo_sad_shuffle", "emo_puffed_cheeks", "cc_denied_pack"],
+  waiting: ["emo_impatient", "cc_wait_watch"],
   // Looped while waiting for an answer, until it turns impatient (`waiting`).
-  asking: ["emo_confused"], // AskUserQuestion
+  asking: ["emo_confused", "cc_ask_hand"], // AskUserQuestion
   planReady: ["dev_slide_chart", "cos_teacher_chalk"], // ExitPlanMode presents the plan
-  elicitation: ["cos_mail_delivery"], // an MCP server hands over a form
+  elicitation: ["cos_mail_delivery", "cc_form_fill"], // an MCP server hands over a form
   // One-shots once the answer is in.
-  answered: ["idea_ding"], // question answered / form submitted
-  planApproved: ["emo_determined"],
+  answered: ["idea_ding", "cc_answer_catch"], // question answered / form submitted
+  planApproved: ["emo_determined", "cc_plan_go"],
   interrupted: ["cos_crossing_guard", "desk_flail"], // you stopped it mid-turn
   toolError: ["emo_facepalm", "emo_awkward"],
   manyErrors: ["dev_this_is_fine"],
-  apiError: ["dev_bsod"],
-  quotaNear: ["emo_nervous_sweat"], // a plan usage window 80% used
+  apiError: ["dev_bsod", "cc_api_unplug"],
+  quotaNear: ["emo_nervous_sweat", "cc_quota_jar"], // a plan usage window 80% used
   quotaOut: ["dev_battery"], // and 95%
   longTask: ["dev_coffee_to_code", "dev_hourglass", "dev_pomodoro"],
   done: ["dev_ship_it", "emo_victory_dance", "dev_lgtm", "emo_thumbs_up", "cc_task_tower"],
   bigDone: ["dev_deploy_rocket", "emo_joy_burst", "sport_podium"],
   sleepyDone: ["emo_yawn"],
-  hello: ["emo_nihao"], // the pet itself starting up
   milestone: ["sea_party_popper", "emo_joy_burst"], // how long you've known each other (memory)
   weeklyCard: ["dev_slide_chart"], // holding up the week's recap card
   collected: ["cos_pirate_treasure", "emo_proud_chest"], // every 50 animations seen (the gallery's collection)
   collectedAll: ["sea_fireworks_watch", "sport_podium"], // all of them seen
 
   // ---------------------------------------------------------- daily life
-  bedtime: ["life_brush_teeth"], // before a night's sleep, not a nap
+  // Before a night's sleep, not a nap: one of these and a yawn, or one that ends tucked
+  // up in bed already, half the time each.
+  bedtime: ["life_brush_teeth", "bed_warm_milk"],
+  bedtimeInBed: ["bed_nightcap", "bed_story"],
   yawn: ["emo_yawn"],
-  sleepNight: ["life_bed_sleep"],
-  sleepNap: ["read_doze"],
+  sleepNight: ["life_bed_sleep", "sleep_hug_pillow"],
+  sleepNap: ["read_doze", "nap_desk", "nap_hammock"],
   // Dreaming over its memory (memory.rs), in the pose it sleeps in; they take turns.
   dreamNight: ["dream_night_stars", "dream_night_code", "dream_night_hearts", "dream_night_food", "dream_night_fly"],
   dreamNap: ["dream_nap_castle", "dream_nap_fish", "dream_nap_tea"],
-  wakeAlarm: ["life_alarm_snooze"],
+  wakeAlarm: ["life_alarm_snooze", "wake_sunbeam", "wake_bed_stretch"],
   wakeStartled: ["emo_shock_jump"],
   wakeGrumpy: ["emo_grumpy_pout", "emo_eye_roll"],
   stretch: ["stretch_tall", "sport_warmup", "sport_jumping_jacks"],
@@ -78,8 +82,6 @@ window.ANIMS = {
   clickSpam: ["emo_dizzy", "emo_tantrum", "emo_furious_stomp"],
   petted: ["emo_lovestruck", "emo_heart_pound", "cos_cat_purr", "emo_self_hug"],
   noticed: ["turn_around", "emo_wink", "dev_cursor_chase"],
-  dragged: ["emo_scared", "emo_panic_circles", "astro_spin"],
-  dropped: ["emo_dizzy", "emo_relieved"],
   fileHover: ["emo_awe"],
   fileDrop: ["dev_drag_drop"],
   // Resting, with the cursor close by, it follows it with its eyes. By direction, in the
@@ -97,6 +99,78 @@ window.ANIMS = {
   chatSnap: ["chat_snap"], // the model takes a screenshot
   chatSearch: ["cc_web_search"], // a search under way, each one
   chatRead: ["cc_web_read"], // pages being read through Exa
+};
+
+// ------------------------------------------------------------ picked up, arriving, leaving
+
+// Picked up with the mouse: a short `lift` as it leaves the ground, a `hold` looped
+// while it hangs from the cursor, and a `drop` as it lands. Each is drawn by how it is
+// doing as it is picked up: "asleep" (nothing but these), "sleepy", "busy" (Claude is at
+// work), "happy", "grumpy", "down", else "any"; the others draw from their own list two
+// times in three and from "any" otherwise.
+window.DRAG = {
+  lift: {
+    any: ["lift_startled", "lift_cling", "lift_rubber"],
+    asleep: ["lift_sleepy"],
+    sleepy: ["lift_sleepy"],
+    busy: ["lift_busy"],
+    happy: ["lift_happy"],
+  },
+  hold: {
+    any: ["drag_dangle", "drag_limp", "drag_umbrella", "drag_ball", "drag_upside", "drag_skydive", "drag_swim", "drag_monkey", "drag_flap", "drag_spin", "drag_cover_eyes", "drag_snack", "drag_pullup", "drag_flail"],
+    asleep: ["drag_curl_sleep"],
+    sleepy: ["drag_limp", "drag_meditate", "drag_curl_sleep"],
+    busy: ["drag_laptop", "drag_sign"],
+    happy: ["drag_airplane", "drag_hero", "drag_guitar", "drag_hug", "drag_swim"],
+    grumpy: ["drag_wriggle", "drag_flail"],
+    down: ["drag_play_dead", "drag_limp", "drag_hug"],
+  },
+  // Shaken about hard, it gets dizzy, whatever it was doing.
+  shaken: ["drag_dizzy"],
+  drop: {
+    any: ["drop_land", "drop_bounce", "drop_shake_off", "drop_dust_off", "drop_splat", "drop_tumble"],
+    asleep: ["drop_sleep_on"],
+    sleepy: ["drop_land", "drop_where"],
+    busy: ["drop_back_to_work"],
+    happy: ["drop_gymnast", "drop_flip", "drop_bounce"],
+    grumpy: ["drop_huff"],
+    down: ["drop_hug_ground", "drop_splat"],
+    shaken: ["drop_wobble"], // put down after being shaken
+    long: ["drop_where", "drop_hug_ground", "drop_dust_off"], // held up for more than a while
+  },
+  // A hold that lands its own way (before "long" and its mood; "shaken" goes first).
+  after: {
+    drag_hero: ["drop_hero"],
+    drag_skydive: ["drop_parachute"],
+    drag_umbrella: ["drop_parachute"],
+    drag_ball: ["drop_unroll", "drop_bounce"],
+    drag_upside: ["drop_flip"],
+    drag_play_dead: ["drop_splat"],
+    drag_flail: ["drop_tumble"],
+    drag_cover_eyes: ["drop_where"],
+    drag_laptop: ["drop_back_to_work"],
+    drag_curl_sleep: ["drop_sleep_on"],
+    drag_airplane: ["drop_gymnast", "drop_land"],
+  },
+};
+
+// Coming on screen as the pet starts, and going as you quit from the menu. Each ends
+// (or starts) in the plain standing pose. Morning (05:00-10:00) and night (21:00-05:00)
+// add their own, drawn from half the time.
+window.ARRIVE = {
+  any: ["in_parachute", "in_box", "in_manhole", "in_egg", "in_beam", "in_door", "in_balloon", "in_skate", "in_portal", "in_curtain", "in_dig", "in_bubble", "in_loading", "in_paper_plane", "in_spring", "in_peek_hi"],
+  morning: ["in_wake_bag"],
+  night: ["in_moon"],
+};
+window.LEAVE = {
+  any: ["out_wave_walk", "out_box", "out_manhole", "out_balloon", "out_rocket", "out_portal", "out_shutter", "out_paper_plane", "out_curtain", "out_dissolve", "out_umbrella", "out_dig", "out_bubble", "out_skate", "out_spring", "out_hat_magic"],
+  night: ["out_sleep_bag", "out_moon"],
+};
+
+/** The part of the day ARRIVE and LEAVE know about at `date`: "morning", "night" or null. */
+window.partOfDay = (date) => {
+  const h = date.getHours();
+  return h >= 5 && h < 10 ? "morning" : h >= 21 || h < 5 ? "night" : null;
 };
 
 // Human readable status for each tool category.
@@ -189,7 +263,7 @@ window.SYS_EVENTS = {
   screenshot: { anims: ["life_photo_polaroid", "life_selfie"], say: "咔嚓！" },
   trash: { anims: ["life_trash_out"] },
   "trash-empty": { anims: ["life_sweep_floor", "life_vacuum"], say: "回收站清空，一身轻松～" },
-  clipboard: { anims: ["dev_copy_paste"], cooldown: 60 },
+  clipboard: { anims: ["dev_copy_paste"], cooldown: 300 },
   "battery-low": { anims: ["dev_battery"], say: "快没电啦，插上电源吧！", cooldown: 600 },
   "power-plug": { anims: ["dev_cable_plug"], say: "充上电啦～" },
   offline: { anims: ["dev_wifi_search", "dev_404"], say: "网断了…我找找信号" },
@@ -257,7 +331,7 @@ window.LIFE_WEIGHTS = {
   music: [8, 10],
   sports: [10, 20],
   cosplay: [8, 20],
-  chores: [6, 5],
+  chores: [8, 6],
   project: [4, 3],
   season: [10, 10],
   oops: [2, 3],
@@ -268,26 +342,35 @@ window.LIFE_WEIGHTS = {
 
 window.LIFE = {
   hobby: [
-    ["life_paint_easel"],
+    ["life_paint_easel", ["hob_paint_admire", 1]],
     ["life_photo_polaroid", "life_selfie"],
-    ["life_fishing"],
-    ["life_origami_crane"],
+    [["hob_fish_cast", 1], "life_fishing", ["hob_fish_catch", 1]],
+    [["hob_fish_cast", 1], "life_fishing", ["hob_fish_boot", 1]],
+    ["life_origami_crane", ["hob_crane_fly", 1]],
     ["life_feed_pet", "life_goldfish"],
     ["bubble_wand", "bubble_big"],
     ["fidget_spinner", "spinner_head"],
     ["life_yoyo", "life_dice_roll"],
-    ["life_jigsaw"],
-    ["life_knit_scarf"],
-    ["life_post_letter"],
+    ["life_jigsaw", ["hob_jigsaw_last", 1]],
+    ["life_knit_scarf", ["hob_scarf_wear", 1]],
+    ["hob_letter_write", "life_post_letter"],
+    [["hob_seed_plant", 1], "hob_sprout_watch"],
     ["life_carrot_pull", "life_water_plant"],
-    ["life_video_game"],
+    ["life_video_game", ["hob_game_win", 1]],
     ["life_cookie_jar"],
     ["life_popcorn_catch"],
     ["stairs_climb"],
+    ["hob_bird_watch"],
+    ["hob_chess_self"],
+    ["hob_rubik"],
+    [["hob_block_tower", 2]],
+    ["hob_calligraphy"],
+    ["hob_bonsai"],
+    ["hob_ant_lens"],
   ],
   music: [
     ["guitar_rock", "guitar_solo", "rock_jump"],
-    ["guitar_chill"],
+    [["mus_tune_guitar", 1], "guitar_chill"],
     ["life_piano"],
     ["life_violin"],
     ["life_drums"],
@@ -295,6 +378,12 @@ window.LIFE = {
     ["dj_deck", "dj_vinyl"],
     ["cos_conductor_baton"],
     ["life_karaoke"],
+    ["mus_record_player"],
+    ["mus_tambourine", "mus_maracas"],
+    ["mus_xylophone"],
+    ["mus_trumpet"],
+    [["mus_triangle", 2]],
+    ["mus_accordion"],
   ],
   sports: [
     // gym
@@ -363,10 +452,15 @@ window.LIFE = {
   ],
   chores: [
     ["life_sweep_floor", "life_vacuum", "life_feather_duster"],
-    ["life_washer_watch", "life_laundry_line", "life_iron_shirt"],
+    ["life_washer_watch", "life_laundry_line", "life_iron_shirt", "chr_fold_laundry"],
     ["life_wash_dishes", "life_trash_out"],
     ["life_window_wipe"],
     ["life_water_plant"],
+    ["chr_mop"],
+    ["chr_sock_match"],
+    [["chr_change_bulb", 1]],
+    [["chr_fix_leak", 1]],
+    ["chr_recycle", "life_trash_out"],
   ],
   // Tinkering with a side project of its own.
   project: [
@@ -400,7 +494,7 @@ window.OOPS = [
 window.SCENE_INTRO = { sports: "sport_warmup", cosplay: "teleport" };
 
 // Short beats it throws in between scenes when it's in no particular mood.
-window.QUIRKS = ["turn_around", "emo_hiccup", "emo_sneeze", "emo_confused", "idea_ding", "emo_mischief", "emo_giggle", "emo_wink", "stretch_tall", "emo_mind_blown", "emo_mood_swings", "desk_flail", "emo_awe", "emo_jiayou"];
+window.QUIRKS = ["turn_around", "emo_hiccup", "emo_sneeze", "emo_achoo", "emo_confused", "idea_ding", "emo_mischief", "emo_giggle", "emo_wink", "stretch_tall", "emo_mind_blown", "emo_mood_swings", "desk_flail", "emo_awe", "emo_jiayou"];
 
 // What the day looks like ("HH:MM", may wrap past midnight). `tilt` multiplies the
 // LIFE_WEIGHTS of other kinds of scene during that part of the day.
@@ -417,6 +511,7 @@ window.ROUTINE = [
       ["sea_day_night"],
       ["life_water_plant"],
       ["life_window_wipe"],
+      [["chr_make_bed", 1]],
     ],
   },
   {
@@ -458,6 +553,8 @@ window.ROUTINE = [
       ["emo_meditate"],
       [["armchair_arrive", 1], "read_glasses"],
       ["life_knit_scarf"],
+      ["emo_cloud_watch"],
+      ["hob_bonsai"],
     ],
   },
   {
@@ -485,6 +582,8 @@ window.ROUTINE = [
       ["life_photo_polaroid"],
       ["picnic_basket"],
       ["sea_day_night"],
+      ["chr_groceries"],
+      ["hob_bird_watch"],
     ],
   },
   {
@@ -514,6 +613,8 @@ window.ROUTINE = [
       ["life_bubble_bath", "life_hair_dryer"],
       ["sea_telescope", "emo_wish_star"],
       ["life_phone_call"],
+      ["mus_record_player"],
+      ["hob_letter_write"],
     ],
   },
   {
@@ -523,7 +624,8 @@ window.ROUTINE = [
       ["sea_telescope", "emo_wish_star"],
       ["life_fridge_raid"],
       ["sea_hot_cocoa"],
-      ["life_brush_teeth", ["emo_yawn", 1]],
+      ["bed_warm_milk"],
+      ["mus_record_player"],
       ["emo_meditate"],
       ["read_glasses"],
       [["emo_yawn", 1], "emo_daydream"],
@@ -535,6 +637,7 @@ window.SEASONS = {
   spring: [
     ["sea_butterfly_chase", "sea_dandelion"],
     ["sea_umbrella_rain", "sea_puddle_jump", "sea_rainbow"],
+    ["emo_puddle_jump", ["emo_paper_boat", 1]],
     ["life_kite"],
     ["life_carrot_pull", "life_water_plant"],
     ["picnic_basket"],
@@ -552,6 +655,7 @@ window.SEASONS = {
   ],
   autumn: [
     ["sea_rake_leaves", "sea_leaf_pile"],
+    [["emo_leaf_catch", 2], "sea_rake_leaves"],
     ["sea_windy", "sea_fog"],
     ["cos_scarecrow"],
     ["life_knit_scarf", "sea_hot_cocoa"],
@@ -576,27 +680,27 @@ window.MOODS = {
   happy: {
     label: "心情不错",
     rest: ["vibe_nod", "bubble_wand", "tea_sip"],
-    scenes: [["emo_happy_skip", "emo_victory_dance"], ["emo_hyper_bounce"], ["emo_giggle", "emo_laugh_roll"], ["emo_excited_vibrate", "emo_joy_burst"]],
+    scenes: [["emo_happy_skip", "emo_victory_dance"], ["emo_hyper_bounce"], ["emo_giggle", "emo_laugh_roll"], ["emo_excited_vibrate", "emo_joy_burst"], ["emo_hum_stroll"], ["emo_puddle_jump"]],
   },
   proud: {
     label: "得意洋洋",
     rest: ["emo_proud_chest", "emo_smug_shades"],
-    scenes: [["emo_smug_shades", "emo_proud_chest"], ["sport_podium"], ["emo_victory_dance"]],
+    scenes: [["emo_smug_shades", "emo_proud_chest"], ["sport_podium"], ["emo_victory_dance"], [["emo_mirror_check", 2]]],
   },
   loved: {
     label: "被宠着",
     rest: ["emo_shy", "cos_cat_purr", "emo_self_hug"],
-    scenes: [["emo_lovestruck", "emo_heart_pound"], ["emo_shy", "emo_embarrassed"], ["emo_blow_kiss"], ["cos_cat_purr"]],
+    scenes: [["emo_lovestruck", "emo_heart_pound"], ["emo_shy", "emo_embarrassed"], ["emo_blow_kiss"], ["cos_cat_purr"], ["emo_hum_stroll"]],
   },
   bored: {
     label: "有点无聊",
     rest: ["emo_bored_sigh", "emo_daydream", "fidget_spinner", "turn_around"],
-    scenes: [["emo_bored_sigh", "fidget_spinner", "spinner_head"], ["turn_around", "emo_daydream"], ["life_dice_roll"], ["life_yoyo"], ["dev_cursor_chase"], ["bubble_wand", "bubble_big"]],
+    scenes: [["emo_bored_sigh", "fidget_spinner", "spinner_head"], ["turn_around", "emo_daydream"], ["life_dice_roll"], ["life_yoyo"], ["dev_cursor_chase"], ["bubble_wand", "bubble_big"], [["emo_bubble_gum", 2]], ["emo_snail_friend"], ["emo_cloud_watch"]],
   },
   lonely: {
     label: "有点想你",
     rest: ["emo_lonely", "life_goldfish", "emo_self_hug", "emo_daydream"],
-    scenes: [["emo_lonely", "emo_self_hug"], ["turn_around", "emo_sad_shuffle"], ["life_phone_call"], ["life_post_letter"], ["emo_wish_star"], ["life_goldfish", "life_feed_pet"], ["emo_sulk_cloud"]],
+    scenes: [["emo_lonely", "emo_self_hug"], ["turn_around", "emo_sad_shuffle"], ["life_phone_call"], ["life_post_letter"], ["emo_wish_star"], ["life_goldfish", "life_feed_pet"], ["emo_sulk_cloud"], ["emo_cloud_watch"], [["emo_paper_boat", 1], "emo_snail_friend"]],
   },
   grumpy: {
     label: "闹脾气",
@@ -617,7 +721,28 @@ window.MOODS = {
 };
 
 // Never picked as a random "surprise": they'd be mistaken for a real state.
-window.NOT_FOR_FUN = ["life_bed_sleep", "read_doze", ...window.ANIMS.dreamNight, ...window.ANIMS.dreamNap, "dev_bsod", "emo_pretty_please", "emo_impatient", "walk_out_door", "dev_thinking", ...window.ANIMS.gaze, ...window.ANIMS.peek.right, ...window.ANIMS.peek.left];
+// Nor are the ways of being picked up, coming and going: out of place without the mouse,
+// and a way of leaving ends with no pet at all.
+window.NOT_FOR_FUN = [
+  ...window.ANIMS.sleepNight,
+  ...window.ANIMS.sleepNap,
+  // They end tucked up in bed, and something else coming next would jump out of it.
+  ...window.ANIMS.bedtimeInBed,
+  ...window.ANIMS.dreamNight,
+  ...window.ANIMS.dreamNap,
+  "dev_bsod",
+  ...window.ANIMS.permission,
+  ...window.ANIMS.waiting,
+  "cc_ask_hand",
+  "walk_out_door",
+  "dev_thinking",
+  "cc_think_pace",
+  ...window.ANIMS.gaze,
+  ...window.ANIMS.peek.right,
+  ...window.ANIMS.peek.left,
+  ...[window.DRAG.lift, window.DRAG.hold, window.DRAG.drop, window.ARRIVE, window.LEAVE].flatMap((t) => Object.values(t).flat()),
+  ...window.DRAG.shaken,
+];
 
 // Small talk at fixed times ("HH:MM"), once a day.
 window.NUDGES = [
