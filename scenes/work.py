@@ -1,13 +1,16 @@
 """More of Claude Code's moments, so a state it meets often is not always the same one."""
-from engine import Canvas, GROUND, BX, BY, add, clawd, beats
+from engine import GROUND, BX, BY, add, clawd, beats
 import props as P
 from _stage import door, plane
 
 
 def perm_knock(f, t, n):
-    """Knocks on the door, knock knock, then turns to us: may I?"""
+    """Knocks on the door, knock knock, then turns to us: may I? And back to the door."""
     k = t % n
     door(f, 29, 0.0, w=10, h=24)
+    if k == 11:  # turning back to the door before knocking again
+        clawd(f, x=8, view='q2r', eyes='normal')
+        return
     if k < 8:
         rap = k % 2 == 0
         clawd(f, x=8, view='q2r', ra='reach' if rap else 'high', eyes='normal')
@@ -116,13 +119,13 @@ def quota_jar(f, t, n):
     """The coin jar is nearly empty: it tips it up and shakes; one coin falls out. Uh oh."""
     k = t % n
     if k < 4:
-        info = clawd(f, la='mid', ra='mid', eyes='normal', lookv=1)
+        clawd(f, la='mid', ra='mid', eyes='normal', lookv=1)
         f.rrect(16, BY + 3, 8, 9, 'S')
         f.rect(17, BY + 2, 6, 1, 'G')
         f.art(['.UUU.', 'UYUYU', '.UUU.'], 18, BY + 9)
         return
     shake = k % 2
-    info = clawd(f, la='up', ra='up', eyes='worried', y=BY + shake, h=12 - shake, lookv=-1)
+    clawd(f, la='up', ra='up', eyes='worried', y=BY + shake, h=12 - shake, lookv=-1)
     f.rrect(15 + shake, 10, 10, 8, 'S')
     f.rect(25 + shake, 11, 1, 6, 'G')
     if k >= 7:
@@ -212,30 +215,37 @@ def test_checklist(f, t, n):
 
 
 def stamp_ok(f, t, n):
-    """Thump: stamps the paper OK in green, holds it up to show."""
+    """Thump: stamps the paper OK in green, holds it up to show. The stamp is in its right
+    hand, the paper at that end of the desk."""
     k = t % n
+
+    def stamp(gx, gy):  # the handle in its hand at (gx, gy), the rubber below
+        f.rect(gx - 1, gy - 2, 2, 3, 'n')
+        f.rect(gx - 3, gy + 1, 6, 2, 'N')
+        f.rect(gx - 3, gy + 3, 6, 1, 'E')
+
     if k < 6:
         up = k in (0, 1, 2)
-        clawd(f, la='up' if up else 'mid', ra='up' if up else 'mid', eyes='focus', lookv=1)
-        sy = 13 if up else 21
-        f.rect(16, sy + 3, 8, 2, 'N')
-        f.rect(18, sy, 4, 3, 'n')
-        f.rect(16, sy + 5, 8, 1, 'E')
+        clawd(f, ra='up' if up else 'mid', eyes='focus', look=1, lookv=1)
+        if up:
+            stamp(30, 18)
+        else:
+            stamp(32, 22)
     else:
         clawd(f, la='up', ra='up', eyes='happy')
-        f.rect(14, 4, 12, 9, 'W')
-        f.rect(14, 4, 12, 1, 'G')
-        f.text('OK', 16, 6, 'E')
+        f.rect(10, 9, 20, 9, 'W')
+        f.rect(10, 9, 20, 1, 'G')
+        f.text('OK', 17, 11, 'E')
     f.rect(4, 27, 32, 2, 'N')
     f.rect(4, 28, 32, 1, 'n')
     f.rect(6, 29, 2, 7, 'n')
     f.rect(32, 29, 2, 7, 'n')
     if k < 6:
-        f.rect(15, 26, 10, 1, 'W')
+        f.rect(28, 26, 8, 1, 'W')
         if k >= 4:
-            f.rect(17, 26, 6, 1, 'E')
+            f.rect(29, 26, 6, 1, 'E')
     if k == 3:
-        for (x, y) in ((13, 24), (26, 24)):
+        for (x, y) in ((27, 24), (36, 24)):
             f.put(x, y, 'L')
 
 
@@ -272,7 +282,7 @@ def plan_go(f, t, n):
 def form_fill(f, t, n):
     """Fills in the form on a clipboard, line by line, and signs with a flourish."""
     k = t % n
-    info = clawd(f, x=4, la='mid', ra='mid', eyes='focus', lookv=1, view='qr')
+    clawd(f, x=4, la='mid', ra='mid', eyes='focus', lookv=1, view='qr')
     f.rect(16, BY + 1, 12, 13, 'N')
     f.rect(17, BY + 2, 10, 11, 'W')
     f.rect(20, BY, 4, 2, 'G')
@@ -294,18 +304,18 @@ def answer_catch(f, t, n):
         clawd(f, eyes='big', look=1, lookv=-1, ra='high' if k >= 2 else 'side')
         return
     if k < 7:
-        info = clawd(f, la='mid', ra='mid', eyes='focus', lookv=1)
+        clawd(f, la='mid', ra='mid', eyes='focus', lookv=1)
         f.rect(15, BY + 4, 10 if k > 4 else 6, 6, 'W')
         f.rect(16, BY + 6, 6, 1, 'k')
         return
-    info = clawd(f, eyes='happy', ra='up', la='mid', y=BY - (1 if k % 2 else 0))
+    clawd(f, eyes='happy', ra='up', la='mid', y=BY - (1 if k % 2 else 0))
     f.rect(6, BY + 2, 8, 6, 'W')
     f.rect(7, BY + 4, 5, 1, 'k')
     if k in (7, 8):
         f.art(P.SPARK_BIG, 30, 2)
 
 
-add('cc_perm_knock', '敲门问能不能', 'Knocking to ask', perm_knock, n=12, dur=beats(12, 180, {8: 320, 11: 320}))
+add('cc_perm_knock', '敲门问能不能', 'Knocking to ask', perm_knock, n=12, dur=beats(12, 180, {8: 320, 10: 320}))
 add('cc_ask_hand', '举手提问', 'Hand up', ask_hand, n=8, dur=170)
 add('cc_wait_watch', '看表等着', 'Checking the watch', wait_watch, n=12, dur=200)
 add('cc_compact_suitcase', '坐上行李箱压紧', 'Sitting on the suitcase', compact_suitcase, n=12, dur=beats(12, 160, {9: 320, 11: 300}))

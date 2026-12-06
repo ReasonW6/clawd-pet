@@ -1,5 +1,5 @@
 """Small moments of its own: moods, little pleasures, the odd mishap."""
-from engine import Canvas, GROUND, BX, BY, add, clawd, beats
+from engine import GROUND, BX, BY, add, clawd, beats
 import props as P
 
 
@@ -105,8 +105,8 @@ def leaf_catch(f, t, n):
     ly = min(4 + k * 2, 17)
     under = (BX, BX - 2, BX + 4, BX, BX + 6, BX + 2, BX + 4, BX + 4, BX + 2, BX + 2, BX + 2, BX + 2)[k]
     caught = k >= 7
-    info = clawd(f, x=under, eyes='happy' if caught else 'focus', lookv=-1, look=1 if lx > under + 10 else (-1 if lx < under + 4 else 0),
-                 la='up' if caught else 'mid', ra='up' if caught else 'mid', legs=(1, 0, 0, 0) if k % 2 else (0, 0, 0, 1))
+    clawd(f, x=under, eyes='happy' if caught else 'focus', lookv=-1, look=1 if lx > under + 10 else (-1 if lx < under + 4 else 0),
+          la='up' if caught else 'mid', ra='up' if caught else 'mid', legs=(1, 0, 0, 0) if k % 2 else (0, 0, 0, 1))
     if caught:
         f.art(['.FF', 'FFY', 'FY.'], under + 6, BY - 7)
         if k >= 9:
@@ -148,7 +148,7 @@ def paper_boat(f, t, n):
     k = t % n
     f.rrect(16, GROUND - 1, 24, 2, 'S')
     if k < 4:
-        info = clawd(f, x=2, la='mid', ra='mid', eyes='focus', lookv=1)
+        clawd(f, x=2, la='mid', ra='mid', eyes='focus', lookv=1)
         f.rect(7, BY + 6, 7, 4 - k // 2, 'W')
         return
     bx = 18 + max(0, k - 6) * 2

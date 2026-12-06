@@ -4,7 +4,7 @@ import math
 
 from engine import Canvas, GROUND, BX, BY, add, clawd, beats, rng
 import props as P
-from _common import table
+from _common import table, hanzi
 
 # --------------------------------------------------------------------------- fishing
 WATER_X = 25
@@ -222,7 +222,7 @@ def letter_write(f, t, n):
     envelope and seals it with a heart."""
     k = t % n
     table(f, 4, 32, top=30)
-    info = clawd(f, y=BY - 2, leg_h=1, h=11, ra='low', eyes='focus' if k < 10 else 'happy', lookv=1)
+    clawd(f, y=BY - 2, leg_h=1, h=11, ra='low', eyes='focus' if k < 10 else 'happy', lookv=1)
     if k < 10:
         f.rect(18, 27, 10, 3, 'W')
         f.box(18, 27, 10, 3, 'G')
@@ -344,7 +344,7 @@ def chess_self(f, t, n):
 def rubik(f, t, n):
     """Twists and twists the coloured cube, eyes narrowed; at last every side matches."""
     k = t % n
-    info = clawd(f, la='mid', ra='mid', eyes='focus' if k < 12 else 'happy', lookv=1 if k < 12 else 0)
+    clawd(f, la='mid', ra='mid', eyes='focus' if k < 12 else 'happy', lookv=1 if k < 12 else 0)
     x, y = 17, BY + 5
     r = rng(k if k < 12 else 99)
     for i in range(3):
@@ -377,7 +377,7 @@ def block_tower(f, t, n):
         return
     for i, (c, w) in enumerate(BLOCKS):
         f.rect(18 + i * 4, GROUND - 4 + (i % 2), 4, 4, c)
-    info = clawd(f, x=2, view='q2r', eyes='big' if k < 13 else 'line')
+    clawd(f, x=2, view='q2r', eyes='big' if k < 13 else 'line')
     if k < 13:
         f.art(P.EXCL, 10, BY - 8)
 
@@ -390,7 +390,7 @@ def calligraphy(f, t, n):
     f.rect(22, GROUND - 3, 16, 3, 'W')
     f.box(22, GROUND - 3, 16, 3, 'G')
     L = Canvas()
-    P.cjk(L, '永', 24, 17)
+    hanzi(L, '永', 24, 17)
     show = 17 + min(14, k * 2)
     for y in range(show, L.h):
         L.px[y] = [None] * L.w
@@ -415,7 +415,7 @@ def bonsai(f, t, n):
     k = t % n
     f.art(['nnnnnnnnnn', '.NNNNNNNN.', '..NNNNNN..'], 24, GROUND - 3)
     f.art(TREE, 25, GROUND - 10)
-    info = clawd(f, x=5, view='q2r', ra='reach' if k % 6 < 3 else 'side', eyes='focus' if k % 6 < 3 else 'normal')
+    clawd(f, x=5, view='q2r', ra='reach' if k % 6 < 3 else 'side', eyes='focus' if k % 6 < 3 else 'normal')
     if k % 6 < 3:
         f.art(['k.k', '.k.', 'k.k'] if k % 2 else ['.k.', '.k.', 'k.k'], 22, 25)
     if k % 6 == 2:
@@ -434,7 +434,7 @@ def ant_lens(f, t, n):
         f.put(x + 2, GROUND - 1, 'k')
         if k % 2:
             f.put(x, GROUND, 'k')
-    info = clawd(f, x=10, y=BY + 5, h=8, leg_h=0, la='out', ra='reach', eyes='big' if k % 8 < 4 else 'happy', lookv=1)
+    clawd(f, x=10, y=BY + 5, h=8, leg_h=0, la='out', ra='reach', eyes='big' if k % 8 < 4 else 'happy', lookv=1)
     f.ring(30, GROUND - 4, 3, 'k')
     f.put(29, GROUND - 6, 'W')
     f.line(27, GROUND - 2, 25, BY + 9, 'n')

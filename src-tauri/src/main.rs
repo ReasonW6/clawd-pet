@@ -850,17 +850,31 @@ fn show_settings(app: &AppHandle) {
 /// Quitting from the menu, the pet on screen first plays a way of leaving ("farewell")
 /// and then calls `quit_now`; past this, or at a second "quit", it goes anyway.
 const FAREWELL_MAX: Duration = Duration::from_secs(6);
+/// The menu has asked the pet to leave: only then is `quit_now` taken.
 static LEAVING: AtomicBool = AtomicBool::new(false);
+/// Quitting has begun. The fallback after `FAREWELL_MAX`, `quit_now` and a second "quit"
+/// can each come, on different threads: only the first saves and exits.
+static QUITTING: AtomicBool = AtomicBool::new(false);
 
 fn quit(app: &AppHandle) {
+    if QUITTING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     save_all(app);
     app.exit(0);
 }
 
-/// The way of leaving has played out.
+/// The way of leaving has played out. Taken from the pet's own window only, and only after
+/// the menu asked it to leave: no other page, and no other time, can quit the app.
 #[tauri::command]
-fn quit_now(app: AppHandle) {
-    quit(&app);
+fn quit_now(window: WebviewWindow, app: AppHandle) {
+    if takes_quit_now(window.label(), LEAVING.load(Ordering::SeqCst)) {
+        quit(&app);
+    }
+}
+
+fn takes_quit_now(label: &str, leaving: bool) -> bool {
+    label == "main" && leaving
 }
 
 /// Everything kept in memory, to disk: before quitting, and before an update's installer.
@@ -1353,4 +1367,16 @@ fn main() {
         })
         .run(context())
         .expect("error while running clawd-pet");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quit_now_only_from_the_pet_while_leaving() {
+        assert!(takes_quit_now("main", true));
+        assert!(!takes_quit_now("main", false));
+        assert!(!takes_quit_now("settings", true));
+    }
 }

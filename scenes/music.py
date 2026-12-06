@@ -1,5 +1,5 @@
 """More music to make: instruments it hadn't played yet, and the bits around playing."""
-from engine import Canvas, GROUND, BX, BY, add, clawd, beats
+from engine import GROUND, BX, BY, add, clawd, beats
 import props as P
 
 
@@ -12,7 +12,7 @@ def record_player(f, t, n):
     f.rect(30, GROUND - 8, 2, 1, 'R' if k % 2 else 'Z')
     f.line(37, GROUND - 10, 34, GROUND - 8, 'G')
     sway = (0, 1, 0, -1)[k // 2 % 4]
-    info = clawd(f, x=6 + sway, eyes='closed', view='qr' if sway >= 0 else 'front', y=BY + (k % 2), h=12 - (k % 2))
+    clawd(f, x=6 + sway, eyes='closed', view='qr' if sway >= 0 else 'front', y=BY + (k % 2), h=12 - (k % 2))
     P.notes(f, {'head': (30, GROUND - 8)}, t, n, c='V', count=2, spread=4)
 
 

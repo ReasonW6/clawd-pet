@@ -62,27 +62,43 @@ NIGHTCAP = [
 ]
 
 
-def nightcap(f, info, flip=False):
+def nightcap(f, info):
     x, y = info['x'], info['y']
-    art = NIGHTCAP
-    f.art(art, x + 1 if not flip else x + 1, y - len(art) + 1, flip=flip)
-
-
-# A white pillow with a grey edge, hugged in front of the belly.
-PILLOW = ['.GGGGGGGGGG.', 'GWWWWWWWWWWG', 'GWWWWWWWWWWG', 'GWWWWWWWWWWG', 'GWWWWWWWWWWG', '.GGGGGGGGGG.']
-
-
-def pillow(f, x, y):
-    f.art(PILLOW, x, y)
+    f.art(NIGHTCAP, x + 1, y - len(NIGHTCAP) + 1)
 
 
 # A laptop seen from behind its lid, a small glowing mark on the back.
 LID = ['gggggggggggg', 'gGGGGGGGGGGg', 'gGGGGGGGGGGg', 'gGGGGBBGGGGg', 'gGGGGBBGGGGg', 'gGGGGGGGGGGg', 'gGGGGGGGGGGg', 'kkkkkkkkkkkk']
 
 
-def ground_shadow(f, cx, w, c='G'):
-    """A flat shadow on the floor under something up in the air."""
-    f.rect(int(cx - w / 2), GROUND, w, 1, c)
+# The few Chinese characters the scenes write, drawn by hand on the 12x12 grid of
+# clawd-400's P.cjk. That one renders them from SimSun at C:/Windows/Fonts, so it only works
+# on Windows; these render the same anywhere.
+HANZI = {
+    '永': ['.....#......', '......#.....', '..#####.....', '......#..#..', '.####.#.#...', '....#.##....',
+          '...#..##....', '..#...#.#...', '.#....#..#..', '#.....#...#.', '......#....#', '....###.....'],
+    '休': ['...#...#....', '..#....#....', '..#.#######.', '.##....#....', '#.#...###...', '..#..#.#.#..',
+          '..#..#.#.#..', '..#.#..#..#.', '..#....#...#', '..#....#....', '..#....#....', '..#....#....'],
+    '息': ['.....#......', '..########..', '..#......#..', '..########..', '..#......#..', '..########..',
+          '..#......#..', '..########..', '.....#......', '.#.#..#..#..', '#..#.....##.', '...######...'],
+}
+
+
+def hanzi(f, s, x, y, c='K'):
+    """Writes `s` (characters from HANZI) where P.cjk(f, s, x, y, c) would."""
+    for i, ch in enumerate(s):
+        for j, row in enumerate(HANZI[ch]):
+            for k, p in enumerate(row):
+                if p == '#':
+                    f.put(x + 12 * i + k, y + j, c)
+
+
+def board(f, x, y, text, c='T', edge='N', tc='K'):
+    """A sign board with `text` (from HANZI) on it, as P.sign(..., stick=False)."""
+    w = 12 * len(text) + 4
+    f.rect(x, y, w, 14, c)
+    f.box(x, y, w, 14, edge)
+    hanzi(f, text, x + 2, y + 2, tc)
 
 
 def land_dust(f, x0, x1, p):
@@ -107,7 +123,7 @@ def window(f, x, y, w=14, h=12, sky='S', frame='G'):
     f.rect(x + 1, y + h // 2, w - 2, 1, frame)
 
 
-def bed(f, breath=0):
+def bed(f):
     """The bed it sleeps in (as life_bed_sleep): headboard and pillow behind, the blanket
     pulled up over it. Draw Clawd between bed() and blanket()."""
     f.rrect(5, 14, 30, 22, 'N')

@@ -726,7 +726,8 @@ window.MOODS = {
 window.NOT_FOR_FUN = [
   ...window.ANIMS.sleepNight,
   ...window.ANIMS.sleepNap,
-  "bed_story",
+  // They end tucked up in bed, and something else coming next would jump out of it.
+  ...window.ANIMS.bedtimeInBed,
   ...window.ANIMS.dreamNight,
   ...window.ANIMS.dreamNap,
   "dev_bsod",

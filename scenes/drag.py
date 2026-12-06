@@ -39,7 +39,6 @@ def dangle(f, t, n):
 
 def limp_down(f, t, n):
     """Feeling low and letting itself be carried: head hung, a little rain cloud above."""
-    k = t % n
     info = hang(f, swing=swing_of(t, 16), eyes='sad', top=True, dy=1, h=HOLD_H - 1, lookv=1)
     cx, top = info['head']
     P.cloud(f, int(cx) - 5, top - 9, c='G', w=10)
@@ -244,7 +243,7 @@ def sit_snack(f, t, n):
     k = t % n
     chew = k % 2
     y = SIT_Y + chew
-    info = clawd(f, y=y, h=12 - chew, leg_h=0, la='mid', ra='mid', eyes='closed' if chew else 'normal')
+    clawd(f, y=y, h=12 - chew, leg_h=0, la='mid', ra='mid', eyes='closed' if chew else 'normal')
     cross_legs(f, BX, SIT_Y + 12)
     C = Canvas()
     C.art(COOKIE, BX + 4, y + 5)
@@ -277,8 +276,8 @@ def pullup(f, t, n):
     up = (0, 1, 2, 3, 3, 3, 2, 1)[k % 8]
     bar = HOLD_Y - 4
     y = HOLD_Y + 1 - up
-    info = clawd(f, x=BX, y=y, leg_h=4, la='none', ra='none', legs=(1, 0, 0, 1), legdx=(1, 1, -1, -1),
-                 eyes='closed' if up == 3 else 'angry')
+    clawd(f, x=BX, y=y, leg_h=4, la='none', ra='none', legs=(1, 0, 0, 1), legdx=(1, 1, -1, -1),
+          eyes='closed' if up == 3 else 'angry')
     for ax in (BX - 3, BX + 16):
         f.rect(ax, bar, 3, y + 5 - bar, 'O')
     if up == 3:
@@ -318,8 +317,8 @@ def airplane(f, t, n):
     k = t % n
     bank = (0, 1, 1, 0, 0, -1, -1, 0)[k]
     L = Canvas()
-    info = clawd(L, y=HOLD_Y + 1, leg_h=4, la='out', ra='out', eyes='happy' if k % 4 < 2 else 'normal',
-                 legs=(1, 0, 0, 1), legdx=(1, 0, 0, -1))
+    clawd(L, y=HOLD_Y + 1, leg_h=4, la='out', ra='out', eyes='happy' if k % 4 < 2 else 'normal',
+          legs=(1, 0, 0, 1), legdx=(1, 0, 0, -1))
     L = L.shear(-0.08 * bank, pivot=HOLD_Y + 6)
     f.blit(L)
     side = 'l' if bank >= 0 else 'r'
@@ -336,7 +335,7 @@ def hero_carried(f, t, n):
         left = x - 2 - i // 2 - ripple
         right = x + 6 - i // 3
         f.rect(left, y + 2 + i, right - left, 1, 'R')
-    info = hang(f, ra='up', la='side', eyes='angry', legs=(0, 0, 1, 1), legdx=(1, 1, 0, 0))
+    hang(f, ra='up', la='side', eyes='angry', legs=(0, 0, 1, 1), legdx=(1, 1, 0, 0))
     P.speedlines(f, 8, 4, t, n=3, length=4, side='r')
 
 
@@ -403,7 +402,7 @@ def lift_cling(f, t, n):
             f.art(SWEAT, BX + 19, y - 1)
         return
     if k == 5:  # pop!
-        info = lift_pose(f, eyes='big')
+        lift_pose(f, eyes='big')
         for (x, y) in ((BX - 6, GROUND - 2), (BX - 3, GROUND - 4), (BX + 19, GROUND - 4), (BX + 22, GROUND - 2)):
             f.rect(x, y, 2, 1, 'k')
         return
@@ -725,17 +724,21 @@ def drop_where(f, t, n):
 
 
 def drop_huff(f, t, n):
-    """Put down at last: turns its back half away with its arms folded. Hmph."""
+    """Put down at last: turns its back half away with its arms folded. Hmph. Then turns
+    round again and lets its arms drop."""
     k = t % n
     if k < 3:
         fall(f, k, hang_eyes='angry')
         return
-    if k == 3:
+    if k in (3, 12):
         clawd(f, eyes='angry', la='front', ra='front')
         return
-    view = 'ql' if k == 4 else 'q2l'
+    if k == 13:
+        clawd(f)
+        return
+    view = 'ql' if k in (4, 11) else 'q2l'
     info = clawd(f, view=view, eyes='angry' if k != 9 else 'closed', la='front', ra='front')
-    if k >= 6:
+    if 6 <= k <= 10:
         q = ((k - 6) % 4) / 4
         f.art(P.PUFF_S if q < 0.5 else P.PUFF, info['x'] - 4 - int(q * 3), info['y'] + 3 - int(q * 3))
 
@@ -796,7 +799,8 @@ def drop_back_to_work(f, t, n):
 
 
 def drop_tumble(f, t, n):
-    """Lands in a forward roll, over and over, and comes up with a ta-da."""
+    """Lands in a forward roll, over and over, comes up with a ta-da a few columns along,
+    and shuffles back to where it was."""
     k = t % n
     if k < 2:
         fall(f, k)
@@ -807,32 +811,45 @@ def drop_tumble(f, t, n):
         f.blit(L.rot90((k - 2) % 4, 20 + (k - 2), 30))
         return
     if k == 8:
-        clawd(f, x=BX + 5, y=BY + 2, w=16, h=10, eyes='closed', leg_h=2)
+        clawd(f, x=BX + 3, y=BY + 2, w=18, h=10, eyes='closed', leg_h=2)
         return
-    info = clawd(f, x=BX + 4, eyes='happy', la='up' if k < 12 else 'side', ra='up' if k < 12 else 'side')
     if k < 12:
+        clawd(f, x=BX + 4, eyes='happy', la='up', ra='up')
         P.sparkles(f, k, 4, [(BX + 1, BY + 2), (BX + 25, BY), (BX + 20, BY - 6)])
+        return
+    if k < 15:  # back to the middle, a column a step
+        s = k % 2
+        clawd(f, x=BX + 15 - k, y=BY - s, view='ql', legs=(0, 1, 0, 1) if s else (1, 0, 1, 0), eyes='happy')
+        return
+    clawd(f, eyes='happy')
 
 
 def drop_unroll(f, t, n):
-    """Let go of still rolled up: drops as a ball, rolls a little way along the floor,
-    uncurls and pops up on its feet."""
+    """Let go of still rolled up: drops as a ball where drag_ball left it, rolls a little
+    way along the floor, uncurls and pops up on its feet, then shuffles back to the middle."""
     k = t % n
     if k < 7:
         L = Canvas()
         y = (BY - 3, BY, BY + 3, BY + 2, BY + 3, BY + 3, BY + 3)[k]
-        x = BX - 3 + max(0, k - 2)
+        x = BX + 1 + max(0, k - 2)
         clawd(L, x=x, y=y, w=14, h=12, leg_h=0, la='short', ra='short', top=True, eyes='squint')
         L.rect(x + 2, y + 12, 3, 1, 'O')
         L.rect(x + 9, y + 12, 3, 1, 'O')
         f.blit(L.rot90(k % 4, x + 7, y + 6))
         if k == 2:
-            land_dust(f, BX - 5, BX + 12, 0.3)
+            land_dust(f, BX - 1, BX + 16, 0.3)
         return
     if k == 7:  # uncurling
-        clawd(f, y=BY + 2, h=10, leg_h=2, eyes='squint', la='short', ra='short')
+        clawd(f, x=BX + 4, y=BY + 2, h=10, leg_h=2, eyes='squint', la='short', ra='short')
         return
-    clawd(f, eyes='happy' if k < 10 else 'normal', la='up' if k in (8, 9) else 'side', ra='up' if k in (8, 9) else 'side')
+    if k < 10:
+        clawd(f, x=BX + 4, eyes='happy', la='up', ra='up')
+        return
+    if k < 13:  # back to the middle, a column a step
+        s = k % 2
+        clawd(f, x=BX + 13 - k, y=BY - s, view='ql', legs=(0, 1, 0, 1) if s else (1, 0, 1, 0), eyes='happy')
+        return
+    clawd(f)
 
 
 def drop_flip(f, t, n):
@@ -874,9 +891,9 @@ add('drop_wobble', '晕乎乎走两步', 'Wobbly steps', drop_wobble, n=19, dur=
 add('drop_hero', '超级英雄落地', 'Superhero landing', drop_hero, n=10, dur=beats(10, 150, {0: 80, 1: 90, 2: 420, 3: 300, 4: 200, 6: 260, 7: 260, 9: 300}))
 add('drop_parachute', '降落伞飘下来', 'Parachute landing', drop_parachute, n=15, dur=beats(15, 150, {0: 80, 1: 90, 2: 90, 3: 220, 10: 200, 12: 260, 13: 260, 14: 300}))
 add('drop_where', '这是哪儿', 'Where am I?', drop_where, n=17, dur=beats(17, 150, {0: 80, 1: 90, 3: 200, 6: 300, 11: 300, 13: 300, 14: 300, 15: 300, 16: 300}))
-add('drop_huff', '哼地落地', 'Landing in a huff', drop_huff, n=12, dur=beats(12, 160, {0: 80, 1: 90, 3: 220, 4: 100}))
+add('drop_huff', '哼地落地', 'Landing in a huff', drop_huff, n=14, dur=beats(14, 160, {0: 80, 1: 90, 3: 220, 4: 100, 11: 120, 12: 260, 13: 300}))
 add('drop_hug_ground', '抱住地面', 'Hugging the ground', drop_hug_ground, n=16, dur=beats(16, 160, {0: 80, 1: 90, 3: 200, 4: 300, 11: 120, 15: 300}))
 add('drop_back_to_work', '落地接着干活', 'Straight back to work', drop_back_to_work, n=13, dur=beats(13, 110, {0: 80, 1: 90, 2: 150, 3: 120, 4: 120}))
-add('drop_tumble', '翻滚落地', 'Tumbling landing', drop_tumble, n=14, dur=beats(14, 110, {0: 80, 1: 90, 8: 160, 9: 260, 13: 300}))
-add('drop_unroll', '滚着落地再舒展开', 'Rolling to a stop', drop_unroll, n=12, dur=beats(12, 110, {6: 160, 7: 160, 8: 260, 11: 300}))
+add('drop_tumble', '翻滚落地', 'Tumbling landing', drop_tumble, n=16, dur=beats(16, 110, {0: 80, 1: 90, 8: 160, 9: 260, 11: 200, 12: 140, 13: 140, 14: 140, 15: 300}))
+add('drop_unroll', '滚着落地再舒展开', 'Rolling to a stop', drop_unroll, n=14, dur=beats(14, 110, {6: 160, 7: 160, 8: 260, 9: 200, 10: 140, 11: 140, 12: 140, 13: 300}))
 add('drop_flip', '倒栽葱再翻过来', 'Head first, then over', drop_flip, n=12, dur=beats(12, 140, {0: 80, 1: 90, 2: 300, 3: 160, 4: 160, 5: 240, 6: 160, 10: 300}))

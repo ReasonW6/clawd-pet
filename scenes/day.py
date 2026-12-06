@@ -1,5 +1,5 @@
 """The ends of its day: getting ready for bed, sleeping, naps, and waking up."""
-from engine import Canvas, GROUND, BX, BY, add, clawd, beats
+from engine import GROUND, BX, BY, add, clawd, beats
 import props as P
 from _common import bed, blanket, nightcap, window, table
 
@@ -77,14 +77,14 @@ def wake_sunbeam(f, t, n):
     for i in range(beam + 1):
         f.line(36 - i, 0, 24 - i * 2, 22, 'U' if i % 2 else 'y')
     if k < 6:
-        info = clawd(f, x=BX, y=BY + 1, leg_h=0, la='none', ra='none', eyes='closed' if k < 3 else 'squint')
+        clawd(f, x=BX, y=BY + 1, leg_h=0, la='none', ra='none', eyes='closed' if k < 3 else 'squint')
         blanket(f, top=27, k=k)
         return
     if k < 9:
-        info = clawd(f, x=BX - 2, y=BY + 1, leg_h=0, view='ql', la='none', ra='none', eyes='squint')
+        clawd(f, x=BX - 2, y=BY + 1, leg_h=0, view='ql', la='none', ra='none', eyes='squint')
         blanket(f, top=27, k=k)
         return
-    info = clawd(f, x=BX, y=BY - 3, leg_h=0, la='up' if k < 11 else 'side', ra='up' if k < 11 else 'side', eyes='blink' if k < 11 else 'normal')
+    clawd(f, x=BX, y=BY - 3, leg_h=0, la='up' if k < 11 else 'side', ra='up' if k < 11 else 'side', eyes='blink' if k < 11 else 'normal')
     blanket(f, top=29, k=k)
     if k >= 11:
         P.sparkles(f, k, 4, [(32, 6), (8, 10)])
@@ -95,8 +95,8 @@ def wake_bed_stretch(f, t, n):
     k = t % n
     bed(f)
     big = 2 <= k < 7
-    info = clawd(f, x=BX, y=BY - 2 - (2 if big else 0), h=12 + (2 if big else 0), leg_h=0,
-                 la='up' if big else 'side', ra='up' if big else 'side', eyes='squint' if big else ('closed' if k < 2 else 'blink'))
+    clawd(f, x=BX, y=BY - 2 - (2 if big else 0), h=12 + (2 if big else 0), leg_h=0,
+          la='up' if big else 'side', ra='up' if big else 'side', eyes='squint' if big else ('closed' if k < 2 else 'blink'))
     blanket(f, top=27, k=k)
     if big:
         f.rect(33, 29, 2, 2, 'O')
@@ -140,11 +140,18 @@ def nap_hammock(f, t, n):
 
 
 def sleep_hug_pillow(f, t, n):
-    """Asleep hugging a pillow, rolling over the other way now and then."""
+    """Asleep hugging a pillow, rolling over the other way now and then, on its back for a
+    moment in between."""
     k = t % n
     bed(f)
-    turned = (k // 8) % 2
     breath = (0, 0, 1, 1)[k % 4]
+    if k % 8 == 7:  # rolling over
+        clawd(f, y=BY + breath, h=12 - breath, leg_h=0, la='none', ra='none', eyes='closed')
+        f.rrect(BX + 4, BY + 5, 8, 5, 'W')
+        f.rect(BX + 4, BY + 9, 8, 1, 'G')
+        blanket(f, top=28, k=k)
+        return
+    turned = (k // 8) % 2
     info = clawd(f, x=BX + (2 if turned else -2), y=BY + breath, h=12 - breath, leg_h=0, view='qr' if turned else 'ql',
                  la='none', ra='none', eyes='closed')
     px = 21 if not turned else 13

@@ -1,5 +1,5 @@
 """More chores about the house."""
-from engine import Canvas, GROUND, BX, BY, add, clawd, beats
+from engine import GROUND, BX, BY, add, clawd, beats
 import props as P
 
 
@@ -14,7 +14,7 @@ def fold_laundry(f, t, n):
     for i in range(stack):
         f.rect(29, GROUND - 2 - i * 2, 7, 2, 'BEU'[i % 3])
         f.rect(29, GROUND - 2 - i * 2, 7, 1, 'W')
-    info = clawd(f, x=12, la='mid', ra='mid', eyes='focus', lookv=1)
+    clawd(f, x=12, la='mid', ra='mid', eyes='focus', lookv=1)
     s = k % 6
     if s < 2:
         f.art(SHIRT, 17, BY + 6)
@@ -120,7 +120,7 @@ def fix_leak(f, t, n):
         y = 21 + (k % 4) * 3
         f.art(P.DROP, 26, min(y, GROUND - 4))
         f.rect(25, GROUND - 1, 6, 1, 'S')
-    info = clawd(f, x=6, view='q2r', ra='high' if k % 2 else 'reach', eyes='focus' if not fixed else 'happy')
+    clawd(f, x=6, view='q2r', ra='high' if k % 2 else 'reach', eyes='focus' if not fixed else 'happy')
     if not fixed:
         f.art(['kk.', 'k..', 'kkk'], 22, 18 + (k % 2))
     if fixed:
@@ -131,7 +131,7 @@ def groceries(f, t, n):
     """Walks home with a bag of shopping, a leek sticking out the top."""
     k = t % n
     s = k % 2
-    info = clawd(f, y=BY + s, view='q2r', la='low', ra='low', legs=(1, 0, 1, 0) if s else (0, 1, 0, 1), eyes='happy' if k % 8 < 2 else 'normal')
+    clawd(f, y=BY + s, view='q2r', la='low', ra='low', legs=(1, 0, 1, 0) if s else (0, 1, 0, 1), eyes='happy' if k % 8 < 2 else 'normal')
     x, y = 24, BY + 6 + s
     f.rect(x, y, 7, 7, 'T')
     f.rect(x, y, 7, 1, 'N')

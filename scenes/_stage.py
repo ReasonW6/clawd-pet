@@ -4,6 +4,7 @@ import math
 
 from engine import GROUND, Canvas
 import props as P
+from _common import board
 
 # ---------------------------------------------------------------------- a cardboard box
 def box(f, x, y, w=18, h=11, flaps=0.0, tape=True):
@@ -171,7 +172,7 @@ def mound(f, cx, h, w=None):
     f.put(cx - 2, GROUND - h, 'n')
 
 
-def clods(f, cx, p, seed=3):
+def clods(f, cx, p):
     """Lumps of earth flung up and out, p 0..1 along their flight."""
     for i, (vx, vy) in enumerate(((-6, -9), (5, -11), (-9, -6), (8, -7), (1, -12))):
         x = cx + vx * p * 1.6
@@ -193,18 +194,6 @@ def door(f, x, open_=0.0, w=11, h=22):
         f.rect(x + 2, y + 12, dw - 4, 6, 'n')
 
 
-# ---------------------------------------------------------------------- a magician's hat
-TOPHAT = ['..kkkkkkkkkk..', '..kkkkkkkkkk..', '..kkkkkkkkkk..', '..kkkkkkkkkk..', '..kkkkkkkkkk..', '..kkkkkkkkkk..',
-          '..RRRRRRRRRR..', '..kkkkkkkkkk..', 'kkkkkkkkkkkkkk', 'gggggggggggggg']
-
-
-def tophat(f, x, y, h=None):
-    """A big black top hat, brim at the bottom, its top-left at (x, y); `h` crops the crown
-    to that many rows above the band (for squashing)."""
-    art = TOPHAT if h is None else TOPHAT[max(0, 6 - h):]
-    f.art(art, x, y + (len(TOPHAT) - len(art)))
-
-
 # ---------------------------------------------------------------------- a rolling shutter
 def shutter(f, down, sign=None):
     """A grey shop shutter pulled down `down` rows from the top."""
@@ -216,7 +205,7 @@ def shutter(f, down, sign=None):
         f.rect(3, y, 34, 1, 'G')
     f.rect(3, 1 + down, 34, 1, 'k')
     if sign and down > 18:
-        P.sign(f, 12, down - 16, sign, stick=False)
+        board(f, 12, down - 16, sign)
 
 
 # ---------------------------------------------------------------------- a jetpack

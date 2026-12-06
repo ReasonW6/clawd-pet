@@ -3,7 +3,7 @@ on an empty frame, held a moment: pet.js quits at the end of it, before the GIF 
 round again."""
 from engine import Canvas, GROUND, BX, BY, add, clawd, beats, rng
 import props as P
-from _common import nightcap, land_dust
+from _common import nightcap
 from _stage import (box, hole, lid, portal, balloons, curtains, moon, sleeping_bag, spring, skateboard,
                     bubble, mound, clods, shutter, jetpack, clip_below, big_plane, stars)
 
@@ -135,7 +135,7 @@ def out_rocket(f, t, n):
         clawd(f)
         return
     if k <= 4:  # strapped on, the countdown
-        info = clawd(f, eyes='angry' if k > 1 else 'normal')
+        clawd(f, eyes='angry' if k > 1 else 'normal')
         jetpack(f, BX, BY + 3)
         if k == 1:
             f.art(P.PUFF_S, 6, BY)
@@ -350,7 +350,7 @@ def out_bubble(f, t, n):
         clawd(f)
         return
     if k <= 3:  # blows a bubble, bigger and bigger
-        info = clawd(f, view='qr', tilt=1, eyes='closed', ra='high')
+        clawd(f, view='qr', tilt=1, eyes='closed', ra='high')
         r = (2, 5, 9)[k - 1]
         bubble(f, 26 + r // 2, BY + 2 - r // 2, r)
         return
@@ -428,12 +428,13 @@ def out_moon(f, t, n):
 
 
 # --------------------------------------------------------------------------- now you see it...
-def big_hat(f, x, y, crown=14):
-    """A magician's top hat big enough to hide it, its brim's left end at x, brim row y."""
-    f.rect(x + 3, y - crown, 18, crown, 'k')
-    f.rect(x + 3, y - 4, 18, 2, 'R')
-    f.rect(x, y - 1, 24, 2, 'k')
-    f.rect(x + 4, y - crown, 1, crown - 4, 'g')
+def big_hat(f, x, y, crown=15):
+    """A magician's top hat big enough to hide it, arms and all: the crown's left side at
+    x, the brim two columns wider each way, its row y."""
+    f.rect(x, y - crown, 24, crown, 'k')
+    f.rect(x, y - 4, 24, 2, 'R')
+    f.rect(x - 2, y - 1, 28, 2, 'k')
+    f.rect(x + 1, y - crown, 1, crown - 4, 'g')
 
 
 def out_hat_magic(f, t, n):
