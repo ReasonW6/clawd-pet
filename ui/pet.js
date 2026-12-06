@@ -1787,6 +1787,9 @@ const BUBBLE_MARGIN = 22;
 let roomAsked = null;
 
 function growRoom() {
+  // Not while it's dragged: the system's move loop goes by the window's rect as it was,
+  // and the most room there is changes with where the pet is (`onDragEnd` asks again).
+  if (dragging) return;
   const need = bubble.hidden ? 0 : Math.ceil(bubbleHeight() + BUBBLE_MARGIN);
   if (need === roomAsked) return;
   roomAsked = need;
@@ -2044,9 +2047,11 @@ petHit.addEventListener("mouseleave", () => {
 });
 
 document.addEventListener("contextmenu", (e) => {
+  const was = focusAtPress;
+  focusAtPress = null;
   if (e.target.closest("#chat .msg")) return; // copy and paste in the chat
   e.preventDefault();
-  if (!e.target.closest("#menu")) openMenu(e.clientX, e.clientY);
+  if (!e.target.closest("#menu")) openMenu(e.clientX, e.clientY, was);
 });
 
 // ---------------------------------------------------------------- menu
@@ -2060,15 +2065,16 @@ let menuAt = null;
 /** What had the focus before the menu took it (the chat's box, say), given back when the
  *  menu closes with Esc or a pick. */
 let menuReturn = null;
+/** What had the focus as the right button went down: the press itself moves it off the
+ *  chat's box (to the page, the pet not taking the focus), before the menu opens. */
+let focusAtPress = null;
 
-async function openMenu(x, y) {
+/** `was`: what had the focus before the click that opens it. */
+async function openMenu(x, y, was = document.activeElement) {
   const seq = ++menuSeq;
   const items = await invoke("menu_items");
   if (seq !== menuSeq || leaving) return;
-  if (menuEl.hidden) {
-    const was = document.activeElement;
-    menuReturn = was && was !== document.body ? was : null;
-  }
+  if (menuEl.hidden) menuReturn = was && was !== document.body && !menuEl.contains(was) ? was : null;
   menuEl.innerHTML = "";
   for (const item of items) {
     if (!item) {
@@ -2124,7 +2130,16 @@ function placeMenu() {
 }
 
 window.addEventListener("blur", () => closeMenu());
-document.addEventListener("pointerdown", (e) => !e.target.closest("#menu") && closeMenu(), true);
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (e.target.closest("#menu")) return;
+    // Right-clicked again with the menu open, what it would have given back.
+    if (e.button === 2) focusAtPress = menuEl.hidden ? document.activeElement : menuReturn;
+    closeMenu();
+  },
+  true,
+);
 // Before the chat's keys: Esc closes only the menu.
 document.addEventListener(
   "keydown",
@@ -2211,6 +2226,9 @@ function onDragEnd() {
   const d = drag;
   dragging = false;
   drag = null;
+  // Where it was dropped, the screen may show more or less of a tall bubble.
+  roomAsked = null;
+  placeBubble();
   if (!d) return;
   clearTimeout(d.liftTimer);
   // Carried about asleep, it sleeps on, unless it got shaken awake.

@@ -1027,6 +1027,12 @@ fn move_anchored(w: &WebviewWindow, old: (LogicalSize<f64>, Layout), new: (Logic
 /// (`grown`), and goes back once it's gone. The pet stays where it is.
 #[tauri::command]
 fn set_bubble_need(px: f64, window: WebviewWindow, state: State<'_, AppState>) {
+    // Not while the pet is dragged: the system's move loop goes on from the window's rect
+    // as it was, and would cut it short or let the pet jump. The page asks again when
+    // it's dropped.
+    if state.dragging.load(Ordering::SeqCst) {
+        return;
+    }
     let cfg = state.config.locked().clone();
     let old = Layout::of(&cfg);
     // The pet stays put as the room grows, so where the work area is from its top and
