@@ -1712,6 +1712,8 @@ function onEdges(e) {
   // Tucked behind an edge, what shows of the window can be too narrow for both: the
   // label gets the room and the bars step aside.
   document.body.classList.toggle("tight", innerWidth - 16 - e.left - e.right < QUOTA_ROOM);
+  // How much of the screen there is for a bubble may have changed.
+  roomAsked = null;
   placeStatus();
   placeBubble();
   placeMenu();
@@ -1773,30 +1775,22 @@ function pickSide(el, need) {
 
 // A bubble taller than the room for it (a long question, a long command) is shown whole:
 // the room grows for it, above the pet and under its status line alike, and goes back
-// once it's gone (main.rs, `set_bubble_extra`). The pet stays where it is.
+// once it's gone. The page says how much room the bubble takes; how much the room grows
+// by, in what steps and up to where, is for main.rs (`set_bubble_need`), which knows the
+// room and where the screen ends. The pet stays where it is.
 
-/** The room for bubbles, and how much more of it with the AI chat on: BUBBLE_SPACE and
- *  CHAT_SPACE in main.rs. */
-const BUBBLE_SPACE = 210;
-const CHAT_SPACE = 110;
-/** What the room has grown by (px). */
-let roomExtra = 0;
-/** In steps of this much, and smaller again only by more than one, so that what changes
- *  in a bubble doesn't resize the window back and forth. */
-const ROOM_STEP = 40;
+/** Above the pet the bubble's tail and margins take this much, and the drawing may start
+ *  at the sprite's top. */
+const BUBBLE_MARGIN = 22;
+/** The room last asked for, so as not to ask again for the same; null after the window
+ *  changed (a new size or config, a move near an edge), when the answer may be another. */
+let roomAsked = null;
 
 function growRoom() {
-  const need = bubble.hidden ? 0 : bubbleHeight();
-  // The room as the window has it without growing, from the config rather than the
-  // window, which may not have caught up with the last change yet: above the pet the
-  // bubble's tail and margins take 22 px, and the drawing may start at the sprite's top.
-  const base = BUBBLE_SPACE + (config?.ai.enabled ? CHAT_SPACE : 0) - 22;
-  const most = Math.max(0, screen.availHeight - petSize - LABEL_SPACE);
-  const want = clamp(Math.ceil((need - base) / ROOM_STEP) * ROOM_STEP, 0, most);
-  if (want > roomExtra || (want < roomExtra - ROOM_STEP) || (want === 0 && roomExtra)) {
-    roomExtra = want;
-    invoke("set_bubble_extra", { px: want });
-  }
+  const need = bubble.hidden ? 0 : Math.ceil(bubbleHeight() + BUBBLE_MARGIN);
+  if (need === roomAsked) return;
+  roomAsked = need;
+  invoke("set_bubble_need", { px: need });
 }
 
 /** The bubble's height with all it has in it, however little room it has now. */
@@ -1827,7 +1821,10 @@ function placeBubble() {
 // What is in the bubble changes its height (an option picked, a line queued), and the
 // window catches up with the room asked for later.
 new ResizeObserver(() => placeBubble()).observe(bubble);
-window.addEventListener("resize", placeBubble);
+window.addEventListener("resize", () => {
+  roomAsked = null;
+  placeBubble();
+});
 
 // ---------------------------------------------------------------- eye-follow
 
@@ -2060,11 +2057,18 @@ document.addEventListener("contextmenu", (e) => {
 let menuSeq = 0;
 /** Where it was opened, for placing it again when the window's part on screen changes. */
 let menuAt = null;
+/** What had the focus before the menu took it (the chat's box, say), given back when the
+ *  menu closes with Esc or a pick. */
+let menuReturn = null;
 
 async function openMenu(x, y) {
   const seq = ++menuSeq;
   const items = await invoke("menu_items");
   if (seq !== menuSeq || leaving) return;
+  if (menuEl.hidden) {
+    const was = document.activeElement;
+    menuReturn = was && was !== document.body ? was : null;
+  }
   menuEl.innerHTML = "";
   for (const item of items) {
     if (!item) {
@@ -2074,7 +2078,7 @@ async function openMenu(x, y) {
     const b = el("button", "item", item.text);
     b.setAttribute("role", "menuitem");
     b.onclick = () => {
-      closeMenu();
+      closeMenu(true);
       invoke("menu_pick", { id: item.id });
     };
     menuEl.append(b);
@@ -2089,14 +2093,19 @@ async function openMenu(x, y) {
   queueHitRects();
 }
 
-function closeMenu() {
+/** `giveBack`: the focus goes back where it was before the menu took it; not when it
+ *  closes because the window lost the focus or something else was clicked. */
+function closeMenu(giveBack = false) {
   menuSeq++;
   if (menuEl.hidden) return;
+  const back = menuReturn;
+  menuReturn = null;
   menuEl.hidden = true;
   menuEl.innerHTML = "";
   menuAt = null;
   if (peekSide) render();
   queueHitRects();
+  if (giveBack && back?.isConnected) back.focus();
 }
 
 /** By the cursor, opening away from the sides it would run into, within the part of the
@@ -2114,7 +2123,7 @@ function placeMenu() {
   menuEl.style.transformOrigin = `${x < menuAt.x ? "right" : "left"} ${y < menuAt.y ? "bottom" : "top"}`;
 }
 
-window.addEventListener("blur", closeMenu);
+window.addEventListener("blur", () => closeMenu());
 document.addEventListener("pointerdown", (e) => !e.target.closest("#menu") && closeMenu(), true);
 // Before the chat's keys: Esc closes only the menu.
 document.addEventListener(
@@ -2123,7 +2132,7 @@ document.addEventListener(
     if (menuEl.hidden) return;
     const items = [...menuEl.querySelectorAll(".item")];
     const at = items.indexOf(document.activeElement);
-    if (e.key === "Escape") closeMenu();
+    if (e.key === "Escape") closeMenu(true);
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       const step = e.key === "ArrowDown" ? 1 : -1;
       items[(at + step + items.length + (at < 0 && step < 0 ? 1 : 0)) % items.length].focus();

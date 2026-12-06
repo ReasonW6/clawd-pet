@@ -1122,7 +1122,7 @@ async fn tidy(config: &Config, day: &str) -> Result<(), String> {
         st.pending.retain(|d, _| !days.contains_key(d));
         st.changes = 0;
         st.last_dream = day.to_owned();
-        st.last_tidied = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        st.last_tidied = crate::epoch_ms();
         st.last_error.clear();
         s.save();
         Ok(())

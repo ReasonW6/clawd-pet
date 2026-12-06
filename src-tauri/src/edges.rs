@@ -140,7 +140,7 @@ fn settle(top: i32, body: (i32, i32), area: (i32, i32)) -> i32 {
 }
 
 #[cfg(windows)]
-pub use imp::{can_peek, current, fit, install, side_for, slide};
+pub use imp::{can_peek, current, fit, install, side_for, slide, work_span};
 
 #[cfg(not(windows))]
 pub fn current(_w: &WebviewWindow) -> Edges {
@@ -160,6 +160,10 @@ pub fn side_for(_w: &WebviewWindow) -> Option<Side> {
 pub fn slide(_w: &WebviewWindow) {}
 #[cfg(not(windows))]
 pub fn install(_app: &tauri::AppHandle, _w: &WebviewWindow) {}
+#[cfg(not(windows))]
+pub fn work_span(_w: &WebviewWindow) -> Option<(f64, f64)> {
+    None
+}
 
 #[cfg(windows)]
 mod imp {
@@ -178,8 +182,9 @@ mod imp {
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetWindowRect, SetWindowPos, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS,
-        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING, WM_SETTINGCHANGE, WM_WINDOWPOSCHANGING,
+        GetCursorPos, GetWindowRect, SetWindowPos, MINMAXINFO, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        WINDOWPOS, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVING, WM_SETTINGCHANGE,
+        WM_WINDOWPOSCHANGING,
     };
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -237,6 +242,18 @@ mod imp {
                         p.y = top;
                     }
                 }
+            }
+            // The window has a caption as far as the system knows (WS_CAPTION, above), so
+            // every resize is held to the largest size it would let a captioned window be
+            // dragged to, about the desktop's height when tao sets none. With the room for
+            // a tall bubble, above the pet and under its status line alike, the window can
+            // be taller than that, and cut short at the bottom it would lose the status
+            // line, even the pet. No limit of our own: the page asks for no more room than
+            // the screen shows (`set_bubble_need` in main.rs).
+            WM_GETMINMAXINFO => {
+                let info = &mut *(lp as *mut MINMAXINFO);
+                info.ptMaxTrackSize.x = info.ptMaxTrackSize.x.max(i16::MAX.into());
+                info.ptMaxTrackSize.y = info.ptMaxTrackSize.y.max(i16::MAX.into());
             }
             // A monitor or the taskbar changed; or the window's DPI did, which tao
             // answers with its own SetWindowPos inside DefSubclassProc, so only now is
@@ -442,6 +459,17 @@ mod imp {
                 SetWindowPos(h, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
+    }
+
+    /// The top and the bottom of the work area of the pet's monitor, in logical px down
+    /// from the window's top (negative above it).
+    pub fn work_span(w: &WebviewWindow) -> Option<(f64, f64)> {
+        let h = hwnd(w)?;
+        let win = window_rect(h)?;
+        let on = body_at(h, &win).map_or(middle(&win), |b| inside(h, &win, &b));
+        let area = work_area(on)?;
+        let s = scale(h);
+        Some((f64::from(area.top - win.top) / s, f64::from(area.bottom - win.top) / s))
     }
 
     pub fn current(w: &WebviewWindow) -> Edges {

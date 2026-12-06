@@ -41,10 +41,8 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, W
 const SIZE_RANGE: (u32, u32) = (120, 360);
 /// Space above the pet reserved for speech / permission bubbles, and as much again under
 /// its status line, where they go when the pet is up against the top of the screen.
-/// pet.js has it too.
 const BUBBLE_SPACE: f64 = 210.0;
 /// More room above the pet while the AI chat is on, for a reply with a message on it.
-/// pet.js has it too.
 const CHAT_SPACE: f64 = 110.0;
 /// Space below the pet for the session status line.
 const LABEL_SPACE: f64 = 44.0;
@@ -92,6 +90,9 @@ impl AppState {
 
 /// The most the room for bubbles grows by for a tall one (logical px).
 const EXTRA_MAX: f64 = 1200.0;
+/// It grows in steps of this much, and shrinks only by more than one, so that what
+/// changes in a bubble doesn't resize the window back and forth.
+const ROOM_STEP: f64 = 40.0;
 /// How much the room for bubbles has grown for the bubble on show (logical px, as f64
 /// bits): a question or a request taller than the room, shown whole rather than cut off.
 /// Not saved: the window starts without it.
@@ -101,9 +102,34 @@ fn extra_room() -> f64 {
     f64::from_bits(EXTRA_ROOM.load(Ordering::SeqCst))
 }
 
+/// The room for bubbles above the pet, and under its status line, before it grows.
+fn base_room(cfg: &Config) -> f64 {
+    BUBBLE_SPACE + if cfg.ai.enabled { CHAT_SPACE } else { 0.0 }
+}
+
 /// The room for bubbles above the pet, and under its status line.
 fn bubble_room(cfg: &Config) -> f64 {
-    BUBBLE_SPACE + if cfg.ai.enabled { CHAT_SPACE } else { 0.0 } + extra_room()
+    base_room(cfg) + extra_room()
+}
+
+/// How much the room for bubbles grows by (logical px), from how much it has now, the
+/// room the bubble on show takes (`need`, 0 for none), the room before growing (`base`),
+/// and the most of a bubble the screen can show (`most`: the work area above the pet or
+/// under its status line, whichever is more). It grows by no more than that: the room
+/// grows above and below alike, and a bubble goes on one side only (pet.js, `pickSide`).
+fn grown(now: f64, need: f64, base: f64, most: f64) -> f64 {
+    if !need.is_finite() || need <= 0.0 {
+        return 0.0;
+    }
+    let cap = if most.is_nan() { 0.0 } else { (most - base).clamp(0.0, EXTRA_MAX) };
+    let want = (((need - base) / ROOM_STEP).ceil() * ROOM_STEP).min(cap);
+    // Not -0.0, which the room is kept as the bits of.
+    let want = if want > 0.0 { want } else { 0.0 };
+    if want > now || want < now - ROOM_STEP || want == 0.0 || now > cap {
+        want
+    } else {
+        now
+    }
 }
 
 /// Wide enough that with the pet's body against a side of the screen, the part of the
@@ -991,22 +1017,28 @@ fn move_anchored(w: &WebviewWindow, old: (LogicalSize<f64>, Layout), new: (Logic
     if let Ok(pos) = w.outer_position() {
         let x = pos.x as f64 + (a.width - b.width) / 2.0;
         let y = pos.y as f64 + feet(old.1, scale) - feet(new.1, scale);
-        let _ = w.set_size(new.0);
-        let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+        w.set_size(new.0).or_log("resize the window");
+        w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32)).or_log("move the resized window");
     }
 }
 
-/// From the page: the room for bubbles grows by `px` for a bubble taller than it, and
-/// back to nothing once it's gone. The pet stays where it is.
+/// From the page: the room the bubble on show takes above the pet (`px`, logical, 0 for
+/// none). The room for bubbles grows for one taller than it, as far as the screen shows
+/// (`grown`), and goes back once it's gone. The pet stays where it is.
 #[tauri::command]
-fn set_bubble_extra(px: f64, window: WebviewWindow, state: State<'_, AppState>) {
-    let px = if px.is_finite() { px.clamp(0.0, EXTRA_MAX).round() } else { 0.0 };
+fn set_bubble_need(px: f64, window: WebviewWindow, state: State<'_, AppState>) {
     let cfg = state.config.locked().clone();
-    let old = (window_size(&cfg), Layout::of(&cfg));
-    if EXTRA_ROOM.swap(px.to_bits(), Ordering::SeqCst) == px.to_bits() {
+    let old = Layout::of(&cfg);
+    // The pet stays put as the room grows, so where the work area is from its top and
+    // from under its status line doesn't change with it.
+    let most =
+        edges::work_span(&window).map_or(f64::INFINITY, |(top, bottom)| (old.room - top).max(bottom - old.room - old.size - LABEL_SPACE));
+    let extra = grown(extra_room(), px, base_room(&cfg), most);
+    let before = window_size(&cfg);
+    if EXTRA_ROOM.swap(extra.to_bits(), Ordering::SeqCst) == extra.to_bits() {
         return;
     }
-    move_anchored(&window, old, (window_size(&cfg), Layout::of(&cfg)));
+    move_anchored(&window, (before, old), (window_size(&cfg), Layout::of(&cfg)));
 }
 
 fn place_initially(w: &WebviewWindow, cfg: &Config) {
@@ -1213,7 +1245,7 @@ fn main() {
             hotkey_check,
             menu_items,
             menu_pick,
-            set_bubble_extra,
+            set_bubble_need,
             hooks_installed,
             hooks_set,
             quota_get,
@@ -1384,5 +1416,32 @@ mod tests {
         assert!(takes_quit_now("main", true));
         assert!(!takes_quit_now("main", false));
         assert!(!takes_quit_now("settings", true));
+    }
+
+    #[test]
+    fn room_grows_in_steps_for_a_tall_bubble() {
+        assert_eq!(grown(0.0, 150.0, 210.0, 800.0), 0.0);
+        assert_eq!(grown(0.0, 211.0, 210.0, 800.0), 40.0);
+        assert_eq!(grown(0.0, 500.0, 210.0, 800.0), 320.0);
+        // Gone, or never there.
+        assert_eq!(grown(320.0, 0.0, 210.0, 800.0), 0.0);
+        assert_eq!(grown(320.0, f64::NAN, 210.0, 800.0), 0.0);
+    }
+
+    #[test]
+    fn room_shrinks_only_by_more_than_a_step() {
+        assert_eq!(grown(320.0, 480.0, 210.0, 800.0), 320.0);
+        assert_eq!(grown(320.0, 440.0, 210.0, 800.0), 240.0);
+        assert_eq!(grown(40.0, 100.0, 210.0, 800.0), 0.0);
+    }
+
+    #[test]
+    fn room_grows_no_more_than_the_screen_shows() {
+        // A 1080p screen at 150%: 720 px of work area, with the pet in the middle of it.
+        assert_eq!(grown(0.0, 2000.0, 210.0, 250.0), 40.0);
+        assert_eq!(grown(0.0, 2000.0, 320.0, 250.0), 0.0);
+        assert_eq!(grown(0.0, 5000.0, 210.0, f64::INFINITY), EXTRA_MAX);
+        // The pet moved to where less shows: down to that, even by less than a step.
+        assert_eq!(grown(320.0, 2000.0, 210.0, 500.0), 290.0);
     }
 }
