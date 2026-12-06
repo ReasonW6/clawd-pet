@@ -946,21 +946,10 @@ function reactTo(key, def) {
   if (def.say && !anyBusy()) toast(def.say);
 }
 
-/** Left alone at least this long (on top of the wait before it counts as alone), it is
- *  glad to see the user back. */
-const WELCOME_BACK_MS = 20 * MIN;
-
 /** The user touched the keyboard or mouse again after a while without. The pet has
- *  been getting on with its own life meanwhile, so it doesn't drop it to say hello,
- *  unless the user was gone a long time and nothing else is going on. */
+ *  been getting on with its own life meanwhile, so it doesn't drop it to say hello. */
 function onBack() {
-  const away = leftAlone ? now() - aloneSince : 0;
   leftAlone = false;
-  const free = !asleep && !anyBusy() && !perms.length && !chat && !dragging && !tucked() && !quiet() && !(oneShot && !oneShot.life);
-  if (away >= WELCOME_BACK_MS && free) {
-    playOnce(pick(ANIMS.welcomeBack), { minMs: 0 });
-    if (config.chatty && !toastText) toast(`你回来啦${nick()}～`);
-  }
   render();
 }
 

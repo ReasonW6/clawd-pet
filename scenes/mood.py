@@ -3,27 +3,6 @@ from engine import Canvas, GROUND, BX, BY, add, clawd, beats
 import props as P
 
 
-def welcome_back(f, t, n):
-    """You're back! It runs in from the side, skids to a stop, waves with both arms, hops."""
-    k = t % n
-    if k < 5:
-        x = -14 + k * 6
-        step = k % 2
-        clawd(f, x=x, view='q2r', eyes='happy', la='side', ra='side', legs=(1, 0, 1, 0) if step else (0, 1, 0, 1), y=BY - step)
-        P.speedlines(f, max(0, x - 6), BY + 3, k, n=3, length=5)
-        return
-    if k == 5:
-        clawd(f, x=BX, view='qr', eyes='big', la='side', ra='side')
-        P.dust(f, BX - 3, GROUND, 0.4, flip=True)
-        return
-    hop = k % 2 == 0
-    clawd(f, y=BY - (2 if hop else 0), la='up' if hop else 'wave', ra='wave' if hop else 'up', eyes='happy',
-          legs=(1, 1, 1, 1) if hop else (0, 0, 0, 0))
-    if k in (6, 7, 8):
-        f.art(P.HEART, 30, 8 - (k - 6))
-        f.art(P.HEART, 6, 10 - (k - 6))
-
-
 def cloud_watch(f, t, n):
     """Sits back in the grass watching a cloud drift over; it turns into a heart."""
     k = t % n
@@ -178,7 +157,6 @@ def paper_boat(f, t, n):
     clawd(f, x=2, view='qr', ra='reach' if k < 6 else ('wave' if k >= 10 and k % 2 else 'side'), eyes='happy' if k >= 8 else 'normal', look=1)
 
 
-add('emo_welcome_back', '你回来啦', 'You\'re back', welcome_back, n=12, dur=beats(12, 120, {5: 300, 11: 300}))
 add('emo_cloud_watch', '躺着看云', 'Watching the clouds', cloud_watch, n=16, dur=300)
 add('emo_hum_stroll', '哼着歌散步', 'Humming along', hum_stroll, n=16, dur=170)
 add('emo_achoo', '阿嚏！', 'Achoo', sneeze, n=12, dur=beats(12, 200, {4: 300, 5: 400, 6: 500}))

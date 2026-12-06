@@ -56,7 +56,6 @@ window.ANIMS = {
   done: ["dev_ship_it", "emo_victory_dance", "dev_lgtm", "emo_thumbs_up", "cc_task_tower"],
   bigDone: ["dev_deploy_rocket", "emo_joy_burst", "sport_podium"],
   sleepyDone: ["emo_yawn"],
-  welcomeBack: ["emo_welcome_back"], // you're back at the computer after a long while
   milestone: ["sea_party_popper", "emo_joy_burst"], // how long you've known each other (memory)
   weeklyCard: ["dev_slide_chart"], // holding up the week's recap card
   collected: ["cos_pirate_treasure", "emo_proud_chest"], // every 50 animations seen (the gallery's collection)
