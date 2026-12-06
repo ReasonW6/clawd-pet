@@ -2047,7 +2047,8 @@ petHit.addEventListener("mouseleave", () => {
 });
 
 document.addEventListener("contextmenu", (e) => {
-  const was = focusAtPress;
+  // Opened from the keyboard (the menu key, Shift+F10), nothing was pressed: what has it now.
+  const was = focusAtPress ?? document.activeElement;
   focusAtPress = null;
   if (e.target.closest("#chat .msg")) return; // copy and paste in the chat
   e.preventDefault();
