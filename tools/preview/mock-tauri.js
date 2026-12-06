@@ -37,7 +37,7 @@
     collection_seen: () => null,
     collection_get: () => ({ since: Date.now() - 864e5 * 30, visited: 0, seen: {} }),
     recap_get: () => ({ days: {}, cardWeek: "", open: null }),
-    memory_get: () => ({ met: false, known: 0, days: 0, chats: 0, tasks: 0, milestones: [], cards: [], again: 0, lastDream: "", undo: false }),
+    memory_get: () => ({ met: false, known: 0, days: 0, chats: 0, tasks: 0, milestones: [], cards: [], again: 0, lastDream: "", lastTidied: 0, undo: false }),
     ai_usage: () => ({ month: "", sent: 0, cached: 0, back: 0 }),
     // The real lists are static data in ai.rs, which needs Tauri to build: one made-up
     // provider and persona stand in, enough for the AI pages to draw.
@@ -70,6 +70,17 @@
     statusline_get: () => false,
     git_watch_get: () => false,
     set_peek: () => false,
+    menu_items: () => [
+      { id: "toggle_visible", text: "隐藏桌宠" },
+      { id: "random", text: "随机来一段" },
+      { id: "peek", text: "躲到屏幕边上" },
+      { id: "quiet", text: "安静一小时" },
+      null,
+      { id: "recap", text: "回顾…" },
+      { id: "settings", text: "设置…" },
+      null,
+      { id: "quit", text: "退出" },
+    ],
   };
 
   async function invoke(cmd, args = {}) {

@@ -41,6 +41,7 @@ const label = $("label");
 const petHit = $("pet-hit");
 const dot = $("dot");
 const chatEl = $("chat");
+const menuEl = $("menu");
 
 const TOAST_MS = 4500;
 const LONG_TASK_BREAK_MS = 4 * MIN;
@@ -300,6 +301,7 @@ function setShown(on) {
     currentSlug = null;
     render();
   } else {
+    closeMenu();
     playSeq++; // drops an animation that is still loading
     sprite.removeAttribute("src");
     // Out of sight is unseen: showing again starts the hotkeys' wait over.
@@ -633,6 +635,7 @@ function farewell() {
   // Out of sight, or tucked behind an edge where it would be cut off: it just goes.
   if (!shown || tucked()) return invoke("quit_now");
   cancelLife();
+  closeMenu();
   if (chat) closeChat();
   clearToast();
   hush();
@@ -1300,7 +1303,14 @@ function drawBubble() {
     card.append(who, what);
     const args = summarize(p.tool_input);
     if (args) card.append(el("pre", "", args));
+    // Handing it back to the native UI on the left, as on a question card.
     const actions = el("div", "actions");
+    const side = el("span", "side");
+    const pass = el("a", "", "去原界面处理");
+    pass.onclick = () => decide(req, "pass");
+    side.append(pass);
+    if (perms.length > 1) side.append(el("span", "", `还有 ${perms.length - 1} 个在排队`));
+    actions.append(side);
     const deny = button("拒绝", "deny", () => decide(req, "deny"));
     keyCap(deny, "deny");
     actions.append(deny);
@@ -1314,12 +1324,6 @@ function drawBubble() {
     keyCap(allow, "allow");
     actions.append(allow);
     card.append(actions);
-    const foot = el("div", "foot");
-    foot.append(el("span", "", perms.length > 1 ? `还有 ${perms.length - 1} 个在排队` : ""));
-    const pass = el("a", "", "去原界面处理");
-    pass.onclick = () => decide(req, "pass");
-    foot.append(pass);
-    card.append(foot);
     bubble.append(card);
     bubble.hidden = false;
     return;
@@ -1666,7 +1670,7 @@ function queueHitRects() {
     const chatParts = chatEl.classList.contains("away")
       ? []
       : [...chatEl.querySelectorAll(".msg:not(.gone):not(.standby) > .card, .msg:not(.gone):not(.nox):not(.standby) > .x")];
-    const rects = [petHit, bubble, label, dot, quotaEl]
+    const rects = [petHit, bubble, label, dot, quotaEl, menuEl]
       .filter((e) => !e.hidden)
       .concat(chatParts)
       .map((e) => e.getBoundingClientRect())
@@ -1708,8 +1712,11 @@ function onEdges(e) {
   // Tucked behind an edge, what shows of the window can be too narrow for both: the
   // label gets the room and the bars step aside.
   document.body.classList.toggle("tight", innerWidth - 16 - e.left - e.right < QUOTA_ROOM);
+  // How much of the screen there is for a bubble may have changed.
+  roomAsked = null;
   placeStatus();
   placeBubble();
+  placeMenu();
   fitChat();
   queueHitRects();
 }
@@ -1766,6 +1773,29 @@ function pickSide(el, need) {
   el.style.transition = "";
 }
 
+// A bubble taller than the room for it (a long question, a long command) is shown whole:
+// the room grows for it, above the pet and under its status line alike, and goes back
+// once it's gone. The page says how much room the bubble takes; how much the room grows
+// by, in what steps and up to where, is for main.rs (`set_bubble_need`), which knows the
+// room and where the screen ends. The pet stays where it is.
+
+/** Above the pet the bubble's tail and margins take this much, and the drawing may start
+ *  at the sprite's top. */
+const BUBBLE_MARGIN = 22;
+/** The room last asked for, so as not to ask again for the same; null after the window
+ *  changed (a new size or config, a move near an edge), when the answer may be another. */
+let roomAsked = null;
+
+function growRoom() {
+  // Not while it's dragged: the system's move loop goes by the window's rect as it was,
+  // and the most room there is changes with where the pet is (`onDragEnd` asks again).
+  if (dragging) return;
+  const need = bubble.hidden ? 0 : Math.ceil(bubbleHeight() + BUBBLE_MARGIN);
+  if (need === roomAsked) return;
+  roomAsked = need;
+  invoke("set_bubble_need", { px: need });
+}
+
 /** The bubble's height with all it has in it, however little room it has now. */
 function bubbleHeight() {
   bubble.style.maxHeight = "none";
@@ -1777,6 +1807,7 @@ function bubbleHeight() {
 /** Keeps the bubble over the pet as far as the room on screen allows, its tail where it
  *  would be on a bubble right over the pet, clear of the rounded corners. */
 function placeBubble() {
+  growRoom();
   if (bubble.hidden) return;
   const area = bubble.parentElement;
   pickSide(area, bubbleHeight());
@@ -1789,6 +1820,14 @@ function placeBubble() {
   // From the padding box's left, as the tail is placed.
   bubble.style.setProperty("--tail-x", `${clamp(over + w - 42 - left, 24, w - 28)}px`);
 }
+
+// What is in the bubble changes its height (an option picked, a line queued), and the
+// window catches up with the room asked for later.
+new ResizeObserver(() => placeBubble()).observe(bubble);
+window.addEventListener("resize", () => {
+  roomAsked = null;
+  placeBubble();
+});
 
 // ---------------------------------------------------------------- eye-follow
 
@@ -1849,7 +1888,7 @@ let peekDrawn = null;
 let peekLeaveTimer = null;
 
 /** All the way out for anything in a bubble, and while it's held. */
-const peekOut = () => Boolean(perms.length || toastText || (speech?.done && !folded) || chat || msgs.size || dragging);
+const peekOut = () => Boolean(perms.length || toastText || (speech?.done && !folded) || chat || msgs.size || dragging || !menuEl.hidden);
 
 /** "tucked" | "hover" | "out", or null when not peeking. */
 function peekState() {
@@ -2008,10 +2047,117 @@ petHit.addEventListener("mouseleave", () => {
 });
 
 document.addEventListener("contextmenu", (e) => {
+  // Opened from the keyboard (the menu key, Shift+F10), nothing was pressed: what has it now.
+  const was = focusAtPress ?? document.activeElement;
+  focusAtPress = null;
   if (e.target.closest("#chat .msg")) return; // copy and paste in the chat
   e.preventDefault();
-  invoke("show_menu");
+  if (!e.target.closest("#menu")) openMenu(e.clientX, e.clientY, was);
 });
+
+// ---------------------------------------------------------------- menu
+
+// The pet's own menu, drawn like its bubbles rather than the system's: the same items as
+// the tray's (main.rs, `menu_items`), picked through `menu_pick`.
+/** Counts the menus opened and closed, so that items coming back late open nothing. */
+let menuSeq = 0;
+/** Where it was opened, for placing it again when the window's part on screen changes. */
+let menuAt = null;
+/** What had the focus before the menu took it (the chat's box, say), given back when the
+ *  menu closes with Esc or a pick. */
+let menuReturn = null;
+/** What had the focus as the right button went down: the press itself moves it off the
+ *  chat's box (to the page, the pet not taking the focus), before the menu opens. */
+let focusAtPress = null;
+
+/** `was`: what had the focus before the click that opens it. */
+async function openMenu(x, y, was = document.activeElement) {
+  const seq = ++menuSeq;
+  const items = await invoke("menu_items");
+  if (seq !== menuSeq || leaving) return;
+  if (menuEl.hidden) menuReturn = was && was !== document.body && !menuEl.contains(was) ? was : null;
+  menuEl.innerHTML = "";
+  for (const item of items) {
+    if (!item) {
+      menuEl.append(el("div", "sep"));
+      continue;
+    }
+    const b = el("button", "item", item.text);
+    b.setAttribute("role", "menuitem");
+    b.onclick = () => {
+      closeMenu(true);
+      invoke("menu_pick", { id: item.id });
+    };
+    menuEl.append(b);
+  }
+  menuAt = { x, y };
+  menuEl.hidden = false;
+  placeMenu();
+  // Taking the focus, as the system's menu does: a click anywhere else then closes it.
+  invoke("chat_focus");
+  // Out from behind an edge, where it would be cut off.
+  if (peekSide) render();
+  queueHitRects();
+}
+
+/** `giveBack`: the focus goes back where it was before the menu took it; not when it
+ *  closes because the window lost the focus or something else was clicked. */
+function closeMenu(giveBack = false) {
+  menuSeq++;
+  if (menuEl.hidden) return;
+  const back = menuReturn;
+  menuReturn = null;
+  menuEl.hidden = true;
+  menuEl.innerHTML = "";
+  menuAt = null;
+  if (peekSide) render();
+  queueHitRects();
+  if (giveBack && back?.isConnected) back.focus();
+}
+
+/** By the cursor, opening away from the sides it would run into, within the part of the
+ *  window on screen. */
+function placeMenu() {
+  if (menuEl.hidden || !menuAt) return;
+  const w = menuEl.offsetWidth;
+  const h = menuEl.offsetHeight;
+  const [left, right] = [6 + edges.left, innerWidth - 6 - edges.right];
+  const [top, bottom] = [6 + edges.top, innerHeight - 6 - edges.bottom];
+  const x = menuAt.x + w > right ? menuAt.x - w : menuAt.x;
+  const y = menuAt.y + h > bottom ? menuAt.y - h : menuAt.y;
+  menuEl.style.left = `${Math.max(left, Math.min(x, right - w))}px`;
+  menuEl.style.top = `${Math.max(top, Math.min(y, bottom - h))}px`;
+  menuEl.style.transformOrigin = `${x < menuAt.x ? "right" : "left"} ${y < menuAt.y ? "bottom" : "top"}`;
+}
+
+window.addEventListener("blur", () => closeMenu());
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (e.target.closest("#menu")) return;
+    // Right-clicked again with the menu open, what it would have given back.
+    if (e.button === 2) focusAtPress = menuEl.hidden ? document.activeElement : menuReturn;
+    closeMenu();
+  },
+  true,
+);
+// Before the chat's keys: Esc closes only the menu.
+document.addEventListener(
+  "keydown",
+  (e) => {
+    if (menuEl.hidden) return;
+    const items = [...menuEl.querySelectorAll(".item")];
+    const at = items.indexOf(document.activeElement);
+    if (e.key === "Escape") closeMenu(true);
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      items[(at + step + items.length + (at < 0 && step < 0 ? 1 : 0)) % items.length].focus();
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
+  },
+  true,
+);
 
 /** How it is doing as it is picked up: a key of DRAG's tables. */
 function dragFeel() {
@@ -2081,6 +2227,9 @@ function onDragEnd() {
   const d = drag;
   dragging = false;
   drag = null;
+  // Where it was dropped, the screen may show more or less of a tall bubble.
+  roomAsked = null;
+  placeBubble();
   if (!d) return;
   clearTimeout(d.liftTimer);
   // Carried about asleep, it sleeps on, unless it got shaken awake.

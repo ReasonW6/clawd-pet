@@ -88,9 +88,48 @@ impl AppState {
     }
 }
 
+/// The most the room for bubbles grows by for a tall one (logical px).
+const EXTRA_MAX: f64 = 1200.0;
+/// It grows in steps of this much, and shrinks only by more than one, so that what
+/// changes in a bubble doesn't resize the window back and forth.
+const ROOM_STEP: f64 = 40.0;
+/// How much the room for bubbles has grown for the bubble on show (logical px, as f64
+/// bits): a question or a request taller than the room, shown whole rather than cut off.
+/// Not saved: the window starts without it.
+static EXTRA_ROOM: AtomicU64 = AtomicU64::new(0);
+
+fn extra_room() -> f64 {
+    f64::from_bits(EXTRA_ROOM.load(Ordering::SeqCst))
+}
+
+/// The room for bubbles above the pet, and under its status line, before it grows.
+fn base_room(cfg: &Config) -> f64 {
+    BUBBLE_SPACE + if cfg.ai.enabled { CHAT_SPACE } else { 0.0 }
+}
+
 /// The room for bubbles above the pet, and under its status line.
 fn bubble_room(cfg: &Config) -> f64 {
-    BUBBLE_SPACE + if cfg.ai.enabled { CHAT_SPACE } else { 0.0 }
+    base_room(cfg) + extra_room()
+}
+
+/// How much the room for bubbles grows by (logical px), from how much it has now, the
+/// room the bubble on show takes (`need`, 0 for none), the room before growing (`base`),
+/// and the most of a bubble the screen can show (`most`: the work area above the pet or
+/// under its status line, whichever is more). It grows by no more than that: the room
+/// grows above and below alike, and a bubble goes on one side only (pet.js, `pickSide`).
+fn grown(now: f64, need: f64, base: f64, most: f64) -> f64 {
+    if !need.is_finite() || need <= 0.0 {
+        return 0.0;
+    }
+    let cap = if most.is_nan() { 0.0 } else { (most - base).clamp(0.0, EXTRA_MAX) };
+    let want = (((need - base) / ROOM_STEP).ceil() * ROOM_STEP).min(cap);
+    // Not -0.0, which the room is kept as the bits of.
+    let want = if want > 0.0 { want } else { 0.0 };
+    if want > now || want < now - ROOM_STEP || want == 0.0 || now > cap {
+        want
+    } else {
+        now
+    }
 }
 
 /// Wide enough that with the pet's body against a side of the screen, the part of the
@@ -374,12 +413,6 @@ fn hotkeys_pause(paused: bool) {
 #[tauri::command]
 fn hotkey_check(combo: String) -> Result<(), String> {
     hotkeys::check(&combo)
-}
-
-#[tauri::command]
-fn show_menu(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
-    let menu = build_menu(&app, true).map_err(|e| e.to_string())?;
-    window.popup_menu(&menu).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -732,9 +765,13 @@ fn chat_focus(window: WebviewWindow) {
 
 // ---------- menu & windows ----------
 
-/// `fresh`: the menu opens right away (the pet's own), so the minutes of quiet left
-/// can be in it; the tray's is kept until the next change and goes without them.
-fn build_menu(app: &AppHandle, fresh: bool) -> tauri::Result<Menu<Wry>> {
+/// One line of a menu: an item's id and text, or None for a separator.
+type MenuEntry = Option<(&'static str, String)>;
+
+/// What the menus have in them, the tray's and the pet's own. `fresh`: the menu opens
+/// right away (the pet's own), so the minutes of quiet left can be in it; the tray's is
+/// kept until the next change and goes without them.
+fn menu_entries(app: &AppHandle, fresh: bool) -> Vec<MenuEntry> {
     let visible = main_window(app).and_then(|w| w.is_visible().ok()).unwrap_or(true);
     let chat = app.state::<AppState>().config.locked().ai.enabled;
     let left = QUIET_UNTIL.load(Ordering::SeqCst).saturating_sub(epoch_ms());
@@ -743,33 +780,52 @@ fn build_menu(app: &AppHandle, fresh: bool) -> tauri::Result<Menu<Wry>> {
         _ if fresh => format!("不用安静了（还剩 {} 分钟）", left.div_ceil(60_000)),
         _ => "不用安静了".to_owned(),
     };
-    let menu = Menu::with_items(
-        app,
-        &[
-            &MenuItem::with_id(app, "toggle_visible", if visible { "隐藏桌宠" } else { "显示桌宠" }, true, None::<&str>)?,
-            &MenuItem::with_id(app, "random", "随机来一段", true, None::<&str>)?,
-            &peek_item(app)?,
-            &MenuItem::with_id(app, "quiet", quiet, true, None::<&str>)?,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "recap", "回顾…", true, None::<&str>)?,
-            &MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?,
-        ],
-    )?;
+    // Tucking the pet behind the nearer side of the screen it can hide behind, or bringing
+    // it back out. Always on: the tray's menu is built before the page says where the pet
+    // is and not after every move, so whether there is such a side is judged on the click.
+    let peek = if edges::peeking().is_some() { "从边上出来" } else { "躲到屏幕边上" };
+    let item = |id, text: &str| Some((id, text.to_owned()));
+    let mut entries = vec![
+        item("toggle_visible", if visible { "隐藏桌宠" } else { "显示桌宠" }),
+        item("random", "随机来一段"),
+        item("peek", peek),
+        Some(("quiet", quiet)),
+        None,
+        item("recap", "回顾…"),
+        item("settings", "设置…"),
+        None,
+        item("quit", "退出"),
+    ];
     // With the AI chat on, it comes first.
     if chat {
-        menu.insert(&MenuItem::with_id(app, "chat", "和它聊天", true, None::<&str>)?, 0)?;
+        entries.insert(0, item("chat", "和它聊天"));
+    }
+    entries
+}
+
+/// The tray's menu.
+fn build_menu(app: &AppHandle, fresh: bool) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::new(app)?;
+    for entry in menu_entries(app, fresh) {
+        match entry {
+            Some((id, text)) => menu.append(&MenuItem::with_id(app, id, text, true, None::<&str>)?)?,
+            None => menu.append(&PredefinedMenuItem::separator(app)?)?,
+        }
     }
     Ok(menu)
 }
 
-/// Tucking the pet behind the nearer side of the screen it can hide behind, or bringing
-/// it back out. Always on: the tray's menu is built before the page says where the pet
-/// is and not after every move, so whether there is such a side is judged on the click.
-fn peek_item(app: &AppHandle) -> tauri::Result<MenuItem<Wry>> {
-    let text = if edges::peeking().is_some() { "从边上出来" } else { "躲到屏幕边上" };
-    MenuItem::with_id(app, "peek", text, true, None::<&str>)
+/// The pet's own menu, which the page draws in its own style: `{ id, text }` for each item,
+/// null for a separator.
+#[tauri::command]
+fn menu_items(app: AppHandle) -> Vec<Option<serde_json::Value>> {
+    menu_entries(&app, true).into_iter().map(|e| e.map(|(id, text)| serde_json::json!({ "id": id, "text": text }))).collect()
+}
+
+/// An item picked in the pet's own menu, as if from the tray's.
+#[tauri::command]
+fn menu_pick(id: String, app: AppHandle) {
+    on_menu(&app, &id);
 }
 
 fn refresh_tray(app: &AppHandle) {
@@ -951,14 +1007,44 @@ fn on_tray_event(app: &AppHandle, event: TrayIconEvent) {
 
 /// Resize for a new config, keeping the pet's bottom-center where it was.
 fn resize_anchored(w: &WebviewWindow, old: &Config, new: &Config) {
+    move_anchored(w, (window_size(old), Layout::of(old)), (window_size(new), Layout::of(new)));
+}
+
+/// From one window size and layout to another, the pet's bottom-center staying put.
+fn move_anchored(w: &WebviewWindow, old: (LogicalSize<f64>, Layout), new: (LogicalSize<f64>, Layout)) {
     let scale = w.scale_factor().unwrap_or(1.0);
-    let (a, b) = (window_size(old).to_physical::<f64>(scale), window_size(new).to_physical::<f64>(scale));
+    let (a, b) = (old.0.to_physical::<f64>(scale), new.0.to_physical::<f64>(scale));
     if let Ok(pos) = w.outer_position() {
         let x = pos.x as f64 + (a.width - b.width) / 2.0;
-        let y = pos.y as f64 + feet(Layout::of(old), scale) - feet(Layout::of(new), scale);
-        let _ = w.set_size(window_size(new));
-        let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+        let y = pos.y as f64 + feet(old.1, scale) - feet(new.1, scale);
+        w.set_size(new.0).or_log("resize the window");
+        w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32)).or_log("move the resized window");
     }
+}
+
+/// From the page: the room the bubble on show takes above the pet (`px`, logical, 0 for
+/// none). The room for bubbles grows for one taller than it, as far as the screen shows
+/// (`grown`), and goes back once it's gone. The pet stays where it is.
+#[tauri::command]
+fn set_bubble_need(px: f64, window: WebviewWindow, state: State<'_, AppState>) {
+    // Not while the pet is dragged: the system's move loop goes on from the window's rect
+    // as it was, and would cut it short or let the pet jump. The page asks again when
+    // it's dropped.
+    if state.dragging.load(Ordering::SeqCst) {
+        return;
+    }
+    let cfg = state.config.locked().clone();
+    let old = Layout::of(&cfg);
+    // The pet stays put as the room grows, so where the work area is from its top and
+    // from under its status line doesn't change with it.
+    let most =
+        edges::work_span(&window).map_or(f64::INFINITY, |(top, bottom)| (old.room - top).max(bottom - old.room - old.size - LABEL_SPACE));
+    let extra = grown(extra_room(), px, base_room(&cfg), most);
+    let before = window_size(&cfg);
+    if EXTRA_ROOM.swap(extra.to_bits(), Ordering::SeqCst) == extra.to_bits() {
+        return;
+    }
+    move_anchored(&window, (before, old), (window_size(&cfg), Layout::of(&cfg)));
 }
 
 fn place_initially(w: &WebviewWindow, cfg: &Config) {
@@ -1163,7 +1249,9 @@ fn main() {
             permission_hotkeys,
             hotkeys_pause,
             hotkey_check,
-            show_menu,
+            menu_items,
+            menu_pick,
+            set_bubble_need,
             hooks_installed,
             hooks_set,
             quota_get,
@@ -1305,9 +1393,12 @@ fn main() {
             }
             if let tauri::WindowEvent::Moved(p) = event {
                 let st = window.state::<AppState>();
+                let scale = window.scale_factor().unwrap_or(1.0);
                 let mut cfg = st.config.locked();
                 cfg.x = Some(p.x);
-                cfg.y = Some(p.y);
+                // Where it would be without the room grown for a tall bubble, which the
+                // window starts without.
+                cfg.y = Some(p.y + (extra_room() * scale).round() as i32);
                 cfg.width = Some(window_size(&cfg).width);
                 st.dirty.store(true, Ordering::SeqCst);
             }
@@ -1331,5 +1422,32 @@ mod tests {
         assert!(takes_quit_now("main", true));
         assert!(!takes_quit_now("main", false));
         assert!(!takes_quit_now("settings", true));
+    }
+
+    #[test]
+    fn room_grows_in_steps_for_a_tall_bubble() {
+        assert_eq!(grown(0.0, 150.0, 210.0, 800.0), 0.0);
+        assert_eq!(grown(0.0, 211.0, 210.0, 800.0), 40.0);
+        assert_eq!(grown(0.0, 500.0, 210.0, 800.0), 320.0);
+        // Gone, or never there.
+        assert_eq!(grown(320.0, 0.0, 210.0, 800.0), 0.0);
+        assert_eq!(grown(320.0, f64::NAN, 210.0, 800.0), 0.0);
+    }
+
+    #[test]
+    fn room_shrinks_only_by_more_than_a_step() {
+        assert_eq!(grown(320.0, 480.0, 210.0, 800.0), 320.0);
+        assert_eq!(grown(320.0, 440.0, 210.0, 800.0), 240.0);
+        assert_eq!(grown(40.0, 100.0, 210.0, 800.0), 0.0);
+    }
+
+    #[test]
+    fn room_grows_no_more_than_the_screen_shows() {
+        // A 1080p screen at 150%: 720 px of work area, with the pet in the middle of it.
+        assert_eq!(grown(0.0, 2000.0, 210.0, 250.0), 40.0);
+        assert_eq!(grown(0.0, 2000.0, 320.0, 250.0), 0.0);
+        assert_eq!(grown(0.0, 5000.0, 210.0, f64::INFINITY), EXTRA_MAX);
+        // The pet moved to where less shows: down to that, even by less than a step.
+        assert_eq!(grown(320.0, 2000.0, 210.0, 500.0), 290.0);
     }
 }

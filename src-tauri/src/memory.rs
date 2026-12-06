@@ -186,6 +186,8 @@ struct State {
     fresh: bool,
     /// The day the cards were last put in order.
     last_dream: String,
+    /// When they were last put in order, in ms since the epoch (0: not since this was kept).
+    last_tidied: u64,
     /// Why that failed the last time, until it works.
     last_error: String,
     follow_up: Asked,
@@ -1120,6 +1122,7 @@ async fn tidy(config: &Config, day: &str) -> Result<(), String> {
         st.pending.retain(|d, _| !days.contains_key(d));
         st.changes = 0;
         st.last_dream = day.to_owned();
+        st.last_tidied = crate::epoch_ms();
         st.last_error.clear();
         s.save();
         Ok(())
@@ -1229,6 +1232,7 @@ pub fn snapshot(day: &str) -> Value {
             "tasks": st.bond.tasks,
             "milestones": names,
             "lastDream": st.last_dream,
+            "lastTidied": st.last_tidied,
             "lastError": st.last_error,
             "dreaming": MANUAL.load(Ordering::SeqCst),
             // A card dropped in the settings that "undo" brings back.
