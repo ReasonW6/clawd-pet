@@ -6,7 +6,7 @@
 
 Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
-- 后端发给前端的事件：`hook-event`、`permission-request`、`permission-closed`（来自 `server.rs`），`user-event { kind, detail }`（来自 `sysmon.rs` 和 `git.rs`），`ai { id, kind, text }`（来自 `ai.rs`，AI 聊天的流式回复），以及 `config`、`drag-end`、`play`、`play-random`、`shown`；发给设置窗口的有 `memory`（记忆变了，重新读）、`config`（只在聊天改了设置时）、`collected`（桌面上每演一个都发，带 `slug`、`first`、`count`）和 `recap-open`（点了每周小结卡片时带那周的周一；菜单的「回顾…」带空字符串，就是这周）；只发给主窗口的还有 `dream`（做梦开始、结束）、`edges` / `peek` / `peek-push` / `peek-none`（来自 `edges.rs` 和菜单）、`gaze`（来自 `gaze.rs`）、`quota`（来自 `quota.rs`）、`perm-hotkey`（来自 `hotkeys.rs`），以及菜单发的 `quiet`（安静到什么时候，毫秒时间戳，0 是结束）和 `open-chat`。
+- 后端发给前端的事件：`hook-event`、`permission-request`、`permission-closed`（来自 `server.rs`），`user-event { kind, detail }`（来自 `sysmon.rs` 和 `git.rs`），`ai { id, kind, text }`（来自 `ai.rs`，AI 聊天的流式回复），以及 `config`、`drag-end`、`farewell`（菜单点了退出，见下面「登场和离场」）、`play`、`play-random`、`shown`；发给设置窗口的有 `memory`（记忆变了，重新读）、`config`（只在聊天改了设置时）、`collected`（桌面上每演一个都发，带 `slug`、`first`、`count`）和 `recap-open`（点了每周小结卡片时带那周的周一；菜单的「回顾…」带空字符串，就是这周）；只发给主窗口的还有 `dream`（做梦开始、结束）、`edges` / `peek` / `peek-push` / `peek-none`（来自 `edges.rs` 和菜单）、`gaze`（来自 `gaze.rs`）、`quota`（来自 `quota.rs`）、`perm-hotkey`（来自 `hotkeys.rs`），以及菜单发的 `quiet`（安静到什么时候，毫秒时间戳，0 是结束）和 `open-chat`。
 - 前端调用的命令都在 `main.rs` 的 `generate_handler!` 里注册；`window.__TAURI__` 是全局对象（`withGlobalTauri`）。前端没有打包器：主窗口的 `pet.js` 以 `<script type="module">` 载入（模块脚本自带 defer，在页面解析完后才跑），用相对路径 `import` 同目录的模块；`anims.js`、`markdown.js` 仍是普通脚本，先于它载入，定义的全局照常可用。
 
 ## 前端（`ui/`）
@@ -14,10 +14,15 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 - `anims.js` 是「剧本」：全部用 `window.XXX = ...` 定义成全局（`ANIMS`、`LIFE`、`ROUTINE`、`MOODS`、`SYS_EVENTS` 等），按 slug 引用 clawd-400 的动画。`scripts/gen-triggers.mjs` 用 `node:vm` 执行这个文件来读取这些全局，所以它必须保持为普通脚本，不能改成 ES module。`gen-triggers.mjs` 里还有手写的说明表（`MOOD_INFO`、`SYS_INFO`、各个 `row({ how: ... })` 文案），写着时长、阈值这类数字，改了时长或触发条件要更新。
 - `pet.js` 管桌宠自己（动画、空闲生活、睡眠、情绪、气泡、拖动）；`sessions.js` 是 Claude Code 的会话和 `onHook`（每个 hook 事件让会话变成什么状态、桌宠做什么），`chat.js` 是 AI 聊天。这两个不 `import` `pet.js`，要它做的事都走它给的 `pet` 对象（在 `pet.js` 里 boot 之前定义），所以 `sessions.js` 不碰页面，`tests/sessions.test.mjs` 用一个只记账的 `pet` 测它；改 `onHook` 时改那里的测试。
 - 状态机：
-  - 此刻该演哪个动画由 `ui/slug.js` 的纯函数 `pickSlug` 按优先级决定（拖动 > 权限请求 > 躲边 > 强制的单次动画 > 聊天 > 会话 > 单次动画 > 睡觉 > 看鼠标 / 待机；不强制的单次动画只在没有会话忙时演），`pet.js` 的 `desiredSlug` 把当前状态交给它；改优先级时改它和 `tests/pick-slug.test.mjs`。
+  - 此刻该演哪个动画由 `ui/slug.js` 的纯函数 `pickSlug` 按优先级决定（离场 > 拖动 > 权限请求 > 躲边 > 强制的单次动画 > 聊天 > 会话 > 单次动画 > 睡觉 > 看鼠标 / 待机；不强制的单次动画只在没有会话忙时演），`pet.js` 的 `desiredSlug` 把当前状态交给它；改优先级时改它和 `tests/pick-slug.test.mjs`。
+  - 有几个状态的动画是每次开始时挑一个、持续期间不换的，免得每次 `render` 换来换去：权限请求挑在请求上（`req.anim`），等待、压缩、子代理挑在会话上（`sessions.js` 的 `wait` 里的 `impatientAnim`，`PreCompact` 的 `compactAnim`，第一个 `SubagentStart` 的 `squadAnim`）。`pickSlug` 拿不到时退回列表第一个。
   - 多会话状态，忙碌程度 waiting > compacting > working > thinking。
   - 空闲生活：场景由一串动画步骤组成，场景之间按活跃度休息，九个作息时段调整各类活动的权重。
   - 情绪（`feel(name, minutes)`）、睡眠、互动、气泡。
+  - 睡前：每晚第一次睡下时，一半的时候演 `ANIMS.bedtime`（刷牙、热牛奶）再打哈欠，另一半演 `ANIMS.bedtimeInBed`（这两个结尾已经躺在床上，演一遍直接睡着，不再打哈欠）。
+- 拖动（`DRAG`）：`startDrag` 按此刻的状态（`dragFeel`：睡着、犯困、Claude 在忙或有请求、开心、闹脾气、郁闷，否则 any）挑好离地（`lift`）和挂着（`hold`）的动画，离地演一遍后由 `liftTimer` 换成挂着的。拖动时系统挪窗口会发 `onMoved`，`onDragMove` 数左右变向（`SHAKE_*`），甩够了换成 `DRAG.shaken`。松手（`drag-end`）时按「晃过 → 挂法自己的落地（`DRAG.after`，只在已经换成挂着时）→ 拎了 `DRAG_LONG_MS` 以上 → 按状态」挑落地，强制演一遍。睡着时被拎走、没被晃过，松手不 `stir`，落地后接着睡。
+- 登场和离场（`ARRIVE`、`LEAVE`）：启动时 `greet` 先强制演一遍登场（从空无一物到站好），演完再说早上好或过节。菜单的「退出」由 `main.rs` 处理：主窗口在屏幕上时发 `farewell`，开一个 `FAREWELL_MAX`（6 秒）后直接退出的线程，第二次点「退出」立刻退出；前端 `farewell` 停掉场景、关聊天和气泡，给 `body` 加 `.leaving`（CSS 藏起气泡、标签、聊天、额度卡），把离场交给 `pickSlug` 的最高优先级，演完（最后一帧是空的）撤下 `sprite` 再调 `quit_now`。隐藏或躲在边上时直接 `quit_now`。更新安装和卸载不走这条路。早上 / 夜里各有一半的机会用 `partOfDay` 对应的那几个。
+- 久别归来：`onBack` 时如果「独处」已经超过 `WELCOME_BACK_MS`（20 分钟），且醒着、没事在忙、没被拎、没躲边，演一遍 `ANIMS.welcomeBack`（会打断手头的场景）。
 - 每个动画在 manifest 里有 `top` 字段（画面最高像素占高度的比例），渲染时写进 CSS 变量 `--content-top`，用来把气泡放在画面正上方。
 - 素材是 40×40 的像素画（clawd-400 里是放大 12 倍的 480×480，导入时缩回去；不是整数倍放大的图会原样保留）。显示它们的 `<img>` 都要写固定宽高和 `image-rendering: pixelated`。
 - 安静一小时：菜单项由 `main.rs` 的 `QUIET_UNTIL` 记着（不存盘），切换时发 `quiet` 给主窗口，到点由一个线程刷新托盘菜单的文字。前端 `quiet()` 期间不调 `idleLife`，`reactTo`、早晚安、`familyDone` 的提示和庆祝、长任务的咖啡休息、头顶的 `speech` 都跳过（开始安静时 `cancelLife` 停掉正在演的场景；会话在安静中停下时 `familyDone` 清掉它的 `speech`，免得结束后以「还在干活」的样子冒出来）；额度提醒等安静结束再说（`warnQuota` 不记已提醒，`setQuiet(0)` 时重画一遍）；权限请求和问题卡、出错的提示照常。托盘菜单只在切换和到点时重建，所以只写「不用安静了」，右键菜单每次重建，带还剩几分钟。

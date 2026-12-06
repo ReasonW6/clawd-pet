@@ -9,8 +9,10 @@
  *   leader may still show its own waiting animation, which starts a timer).
  */
 export function pickSlug(s) {
+  // On its way out as the app quits: nothing else.
+  if (s.leaving) return s.leaving;
   if (s.dragging) return s.dragAnim;
-  if (s.perms.length) return s.perms[0].ask?.anim || s.anims.permission[0];
+  if (s.perms.length) return s.perms[0].ask?.anim || s.perms[0].anim || s.anims.permission[0];
   if (s.tucked) return s.peekSlug();
   const lead = s.lead;
   if (s.oneShot?.force) return s.oneShot.slug;
@@ -18,9 +20,10 @@ export function pickSlug(s) {
   if (s.chat) return s.chatSlug();
   if (s.oneShot && !lead) return s.oneShot.slug;
   if (lead) {
-    if (lead.state === "waiting") return s.patient() ? lead.waitAnim : s.anims.waiting[0];
-    if (lead.state === "compacting") return s.anims.compacting[0];
-    if (lead.subagents > 0) return s.anims.subagents[0];
+    // Each picked once per wait, compaction and squad (sessions.js).
+    if (lead.state === "waiting") return s.patient() ? lead.waitAnim : lead.impatientAnim || s.anims.waiting[0];
+    if (lead.state === "compacting") return lead.compactAnim || s.anims.compacting[0];
+    if (lead.subagents > 0) return lead.squadAnim || s.anims.subagents[0];
     return lead.anim || s.anims.thinking[0];
   }
   if (s.asleep) return s.dreamSlug() || s.sleepAnim;

@@ -769,6 +769,14 @@ body {
   transform: none;
 }
 
+/* On its way out as the app quits (pet.js, farewell): only the pet itself. */
+body.leaving #bubble-area,
+body.leaving #chat,
+body.leaving #status,
+body.leaving #quota-card {
+  visibility: hidden;
+}
+
 /* The status line under the pet, and next to it the dot that stands in for folded words.
    pet.js sets `left`: centred under the pet, or against the side of the screen it is
    near. Its width doesn't depend on where it is (the window leaves 300 px on screen),

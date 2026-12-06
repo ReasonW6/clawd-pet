@@ -847,6 +847,22 @@ fn show_settings(app: &AppHandle) {
     });
 }
 
+/// Quitting from the menu, the pet on screen first plays a way of leaving ("farewell")
+/// and then calls `quit_now`; past this, or at a second "quit", it goes anyway.
+const FAREWELL_MAX: Duration = Duration::from_secs(6);
+static LEAVING: AtomicBool = AtomicBool::new(false);
+
+fn quit(app: &AppHandle) {
+    save_all(app);
+    app.exit(0);
+}
+
+/// The way of leaving has played out.
+#[tauri::command]
+fn quit_now(app: AppHandle) {
+    quit(&app);
+}
+
 /// Everything kept in memory, to disk: before quitting, and before an update's installer.
 fn save_all(app: &AppHandle) {
     app.state::<AppState>().save();
@@ -859,8 +875,16 @@ fn save_all(app: &AppHandle) {
 fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "quit" => {
-            save_all(app);
-            app.exit(0);
+            let on_screen = main_window(app).is_some_and(|w| w.is_visible().unwrap_or(false));
+            if !on_screen || LEAVING.swap(true, Ordering::SeqCst) {
+                return quit(app);
+            }
+            app.emit_to("main", "farewell", ()).or_log("emit farewell");
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(FAREWELL_MAX);
+                quit(&app);
+            });
         }
         "toggle_visible" => {
             toggle_visible(app);
@@ -1145,6 +1169,7 @@ fn main() {
             ai_test,
             ai_usage,
             drag_started,
+            quit_now,
             set_peek,
             resolve_permission,
             permission_hotkeys,

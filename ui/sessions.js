@@ -20,14 +20,14 @@ export const SPAWN_GRACE_MS = 8 * 1000;
 
 const BUSY_RANK = { waiting: 5, compacting: 4, working: 3, thinking: 2, idle: 0 };
 
-/** session_id -> { id, entry, cwd, title, parent, parentTitle, state, cat, anim, waitAnim, waitSince, waitUntil, compactSince, subagents, fails, turnStart, nextBreak, t } */
+/** session_id -> { id, entry, cwd, title, parent, parentTitle, state, cat, anim, waitAnim, impatientAnim, waitSince, waitUntil, compactSince, compactAnim, subagents, squadAnim, fails, turnStart, nextBreak, t } */
 export const sessions = new Map();
 
 export function session(p) {
   const id = p.session_id || "default";
   let s = sessions.get(id);
   if (!s) {
-    s = { id, entry: "", cwd: "", title: "", parent: "", parentTitle: "", parentCwd: "", spawnedAt: 0, state: "idle", cat: null, anim: null, waitAnim: null, waitSince: 0, waitUntil: 0, compactSince: 0, subagents: 0, fails: 0, turnStart: 0, nextBreak: 0, reply: "", t: now() };
+    s = { id, entry: "", cwd: "", title: "", parent: "", parentTitle: "", parentCwd: "", spawnedAt: 0, state: "idle", cat: null, anim: null, waitAnim: null, impatientAnim: null, waitSince: 0, waitUntil: 0, compactSince: 0, compactAnim: null, subagents: 0, squadAnim: null, fails: 0, turnStart: 0, nextBreak: 0, reply: "", t: now() };
     sessions.set(id, s);
   }
   if (p._entry) s.entry = p._entry;
@@ -64,10 +64,12 @@ export function busyKin(s) {
  *  or, when it ran between turns, back to idle. */
 const afterCompact = (s) => (s.turnStart ? "thinking" : "idle");
 
-/** Starts waiting for the user: loops one of `anims` a while first, if given (pet.js, patient). */
+/** Starts waiting for the user: loops one of `anims` a while first, if given (pet.js, patient),
+ *  then the impatient one picked here. */
 export function wait(s, anims) {
   s.state = "waiting";
   s.waitAnim = anims ? pick(anims) : null;
+  s.impatientAnim = pick(ANIMS.waiting);
   s.waitSince = now();
   s.waitUntil = 0;
 }
@@ -212,13 +214,17 @@ export function onHook(p, pet) {
       }
       break;
     case "SubagentStart":
+      if (!s.subagents) s.squadAnim = pick(ANIMS.subagents);
       s.subagents++;
       break;
     case "SubagentStop":
       s.subagents = Math.max(0, s.subagents - 1);
       break;
     case "PreCompact":
-      if (s.state !== "compacting") s.compactSince = now();
+      if (s.state !== "compacting") {
+        s.compactSince = now();
+        s.compactAnim = pick(ANIMS.compacting);
+      }
       s.state = "compacting";
       break;
     case "PostCompact":

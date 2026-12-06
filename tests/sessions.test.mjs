@@ -103,6 +103,28 @@ test("a question waits for the answer", () => {
   assert.ok(played(ANIMS.answered));
 });
 
+test("a wait, a compaction and a squad each keep the animation picked as they start", () => {
+  hook("UserPromptSubmit");
+  hook("PreToolUse", { tool_name: "AskUserQuestion" });
+  const s = sessions.get("a");
+  const impatient = s.impatientAnim;
+  assert.ok(ANIMS.waiting.includes(impatient));
+  hook("PostToolUse", { tool_name: "AskUserQuestion" });
+  hook("PreCompact");
+  const compact = s.compactAnim;
+  assert.ok(ANIMS.compacting.includes(compact));
+  // Told again while it lasts, it keeps the one it has.
+  for (let i = 0; i < 20; i++) hook("PreCompact");
+  assert.equal(s.compactAnim, compact);
+  hook("PostCompact", { trigger: "auto" });
+  hook("SubagentStart");
+  const squad = s.squadAnim;
+  assert.ok(ANIMS.subagents.includes(squad));
+  for (let i = 0; i < 20; i++) hook("SubagentStart");
+  assert.equal(s.squadAnim, squad);
+  assert.equal(s.impatientAnim, impatient);
+});
+
 test("an interrupt ends the turn it belongs to, not the one after", () => {
   hook("UserPromptSubmit");
   const before = new Date().toISOString();
