@@ -38,7 +38,7 @@
     collection_get: () => ({ since: Date.now() - 864e5 * 30, visited: 0, seen: {} }),
     recap_get: () => ({ days: {}, cardWeek: "", open: null }),
     memory_get: () => ({ met: false, known: 0, days: 0, chats: 0, tasks: 0, milestones: [], cards: [], again: 0, lastDream: "", lastTidied: 0, undo: false }),
-    ai_usage: () => ({ month: "", sent: 0, cached: 0, back: 0 }),
+    ai_usage: () => ({ month: "", sent: 0, cached: 0, back: 0, kinds: {} }),
     // The real lists are static data in ai.rs, which needs Tauri to build: one made-up
     // provider and persona stand in, enough for the AI pages to draw.
     ai_providers: () => [

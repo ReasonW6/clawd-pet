@@ -1079,11 +1079,24 @@ function levelTip(value) {
   return budget ? `最多想约 ${budget[1]}k token` : LEVEL_TIPS[value] || "";
 }
 
-/** The tokens used this month, as far as the provider tells. */
+/** What each kind of request is called (`usage::Kind` in ai/usage.rs). */
+const USAGE_KINDS = [
+  ["first", "开聊第一句"],
+  ["chat", "之后几句"],
+  ["memory", "记忆"],
+  ["other", "其他"],
+];
+
+/** The tokens used this month, as far as the provider tells, and how much each kind of
+ *  request found cached (kept apart only since the kinds were counted). */
 async function showUsage() {
   const u = await invoke("ai_usage");
   const many = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : n);
-  $("ai-usage").textContent = u?.sent ? `这个月发出 ${many(u.sent)} token，其中 ${Math.round((u.cached / u.sent) * 100)}% 命中缓存（便宜很多）；收到 ${many(u.back)}。` : "";
+  const share = (p) => `${Math.round((p.cached / p.sent) * 100)}%`;
+  const kinds = USAGE_KINDS.filter(([k]) => u?.kinds?.[k]?.sent).map(([k, name]) => `${name} ${share(u.kinds[k])}`);
+  $("ai-usage").textContent = u?.sent
+    ? `这个月发出 ${many(u.sent)} token，其中 ${share(u)} 命中缓存（便宜很多）；收到 ${many(u.back)}。` + (kinds.length ? `命中缓存按请求分：${kinds.join("，")}。` : "")
+    : "";
 }
 
 function showReasoning() {

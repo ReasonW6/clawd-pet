@@ -2,6 +2,7 @@
 //! into it.
 
 use super::aside::Aside;
+use super::usage::Kind;
 use super::{emit, stopped};
 use tauri::AppHandle;
 
@@ -146,6 +147,8 @@ pub struct Speaker<'a> {
     pub said: String,
     /// `said`'s length and `newline` as the round began, to take the round back to.
     pub mark: (usize, bool),
+    /// What the request is for, as its usage is counted.
+    pub kind: Kind,
 }
 
 impl Speaker<'_> {

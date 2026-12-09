@@ -232,7 +232,7 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
     })
     .await;
     // Billed however the stream ended: what was counted by then counts.
-    usage::add(&used);
+    usage::add(out.kind, &used);
     read?;
     // DashScope tells of a search only in the usage, and may tell of none as a count of 0.
     // Without any usage, there may have been one.
@@ -490,7 +490,7 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
     })
     .await;
     // Billed however the stream ended: the input is counted from the start.
-    usage::add(&used);
+    usage::add(out.kind, &used);
     read?;
     if stop == "max_tokens" || stop == "model_context_window_exceeded" {
         return Err(Fail::Cut(stop != "max_tokens"));

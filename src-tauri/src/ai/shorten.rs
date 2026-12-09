@@ -3,6 +3,7 @@
 
 use super::fail::{clip, too_long, Fail};
 use super::target::Target;
+use super::usage::Kind;
 use super::{ask, Turn};
 use serde_json::Value;
 
@@ -90,7 +91,7 @@ async fn digest(t: &Target, text: &str, question: &str) -> Result<String, Fail> 
              - 用原文的语言，最多 {most} 字，只输出压缩后的内容。\n\
              用户最近说的是下面这些，和它有关的写细一点：\n{question}"
         );
-        match ask(t, &system, part, "聊天太长了，模型又不肯压缩它").await {
+        match ask(t, Kind::Other, &system, part, "聊天太长了，模型又不肯压缩它").await {
             Ok(s) if s.trim().is_empty() => return Err(Fail::Other("聊天太长了，模型又没压缩出来".into())),
             Ok(s) => {
                 short.push(s.trim().to_owned());

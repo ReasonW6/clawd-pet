@@ -310,7 +310,10 @@ async fn converse(
     // provider search that ran out of steps (`paused`) starts another round with nothing
     // of ours run, and a turn like that can still be started over put shorter.
     let mut ran = false;
-    let mut out = Speaker { app: Some(app), id, aside: Aside::new(hidden), ..Default::default() };
+    // The chat's first request, as its usage is counted: nothing of this chat is cached yet.
+    let first = !history.iter().any(|h| h.role == "assistant");
+    let kind = if first { usage::Kind::First } else { usage::Kind::Chat };
+    let mut out = Speaker { app: Some(app), id, aside: Aside::new(hidden), kind, ..Default::default() };
     let deep = exa.is_some_and(|k| !k.is_empty());
     let mut kit = Kit { shot: eye.is_some(), exa: exa.is_some(), deep, search, links: search && links, setting };
     // A model that turns tools down turns the provider's search down too where that is
@@ -394,6 +397,8 @@ async fn converse(
             }
             r => r?,
         };
+        // Any round after this one has this one's request to go by.
+        out.kind = usage::Kind::Chat;
         seen |= !slots.is_empty();
         // The provider's search, that is: Exa's searches are the pet's own, and say
         // nothing about what the model's provider takes.
@@ -723,15 +728,15 @@ pub fn stop() {
 /// opening and closing meanwhile leave it alone. Gives back the text of the reply.
 pub async fn complete(ai: &AiConfig, system: &str, user: &str) -> Result<String, String> {
     let t = target(ai, &ai.provider, true)?;
-    ask(&t, system, user, "模型不肯做这次整理").await.map_err(|f| explain(f, &t))
+    ask(&t, usage::Kind::Memory, system, user, "模型不肯做这次整理").await.map_err(|f| explain(f, &t))
 }
 
-/// One message to `t` with no tools or search: what it said, with any thinking written
-/// into the text left out, or what went wrong (`refused` when it declined).
-async fn ask(t: &Target, system: &str, user: &str, refused: &str) -> Result<String, Fail> {
+/// One message to `t` with no tools or search, a `kind` of request: what it said, with any
+/// thinking written into the text left out, or what went wrong (`refused` when it declined).
+async fn ask(t: &Target, kind: usage::Kind, system: &str, user: &str, refused: &str) -> Result<String, Fail> {
     let msgs = [json!({ "role": "user", "content": user })];
     let kit = Kit { shot: false, exa: false, deep: false, search: false, links: false, setting: false };
-    let mut out = Speaker::default();
+    let mut out = Speaker { kind, ..Default::default() };
     let round = send(t, system, &msgs, kit, false, &mut out).await?;
     if round.refused {
         return Err(Fail::Other(refused.into()));
@@ -744,7 +749,8 @@ async fn ask(t: &Target, system: &str, user: &str, refused: &str) -> Result<Stri
 /// chat uses, so that a level the model doesn't take shows up here.
 pub async fn test(ai: &AiConfig) -> Result<String, String> {
     let t = target(ai, &ai.provider, true)?;
-    ask(&t, "这是一次连通测试。只回复两个字：在呢", "在吗？", "通了，但模型这次不肯回话，换个模型试试").await.map_err(|f| explain(f, &t))
+    let (system, user) = ("这是一次连通测试。只回复两个字：在呢", "在吗？");
+    ask(&t, usage::Kind::Other, system, user, "通了，但模型这次不肯回话，换个模型试试").await.map_err(|f| explain(f, &t))
 }
 
 /// The models the provider offers, with the address in `ai` (the settings being
