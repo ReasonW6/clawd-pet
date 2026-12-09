@@ -149,14 +149,18 @@ pub struct AiConfig {
     /// turns `search` off as this goes on and the other way round (unless the provider has
     /// no search of its own); with both on, the chat uses Exa.
     pub exa: bool,
-    /// Who the pet believes it is, as the user rewrote it; empty for `ai::IDENTITY`.
+    /// What the user wants of the chat in their own words, sent before everything else
+    /// (ai/prompts.rs); empty for nothing.
+    pub instructions: String,
+    /// Who the pet believes it is, as the user rewrote it before that went to `prompts`
+    /// ("identity"), where the settings page moves it; empty for nothing to move.
     pub identity: String,
     /// Who the pet chats as: an id from `ai::PERSONAS`, or of one in `custom_personas`.
     pub persona: String,
     /// Preset personas' prompts as the user rewrote them, by id.
     pub persona_prompts: BTreeMap<String, String>,
     pub custom_personas: Vec<CustomPersona>,
-    /// The rest of the chat's prompt as the user rewrote it, by `ai::PROMPTS` key; empty
+    /// The rest of the chat's prompt as the user rewrote it, by key (ai/prompts.md); empty
     /// leaves that part out, a missing key means the default.
     pub prompts: BTreeMap<String, String>,
     /// For each rewrite, a hash of the default it was written against (made by the
@@ -174,6 +178,7 @@ impl Default for AiConfig {
             screen: false,
             search: false,
             exa: false,
+            instructions: String::new(),
             identity: String::new(),
             persona: "default".into(),
             persona_prompts: BTreeMap::new(),

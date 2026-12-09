@@ -104,7 +104,7 @@ pub struct Target {
     /// The user's reasoning level for this provider, if the model takes it; empty for
     /// the model's own default.
     pub level: String,
-    /// The prompt as the user rewrote it, for the tools' descriptions (`PROMPTS`).
+    /// The prompt as the user rewrote it, for the tools' descriptions (prompts.md).
     pub edits: BTreeMap<String, String>,
 }
 

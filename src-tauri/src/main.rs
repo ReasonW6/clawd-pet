@@ -531,16 +531,12 @@ fn ai_personas() -> &'static [ai::Persona] {
     ai::PERSONAS
 }
 
-#[tauri::command]
-fn ai_identity() -> &'static str {
-    ai::IDENTITY
-}
-
-/// The rest of the chat's prompt, part by part with the defaults; the user's rewrites
-/// are in the config (`ai.prompts`).
+/// The chat's prompt besides the user's instructions and the persona's own words, part by
+/// part with the defaults, in the order they go out; the user's rewrites are in the config
+/// (`ai.prompts`).
 #[tauri::command]
 fn ai_prompts() -> &'static [ai::PromptPart] {
-    ai::PROMPTS
+    ai::prompts()
 }
 
 /// Answers the chat `history` (ending with the user's message) as answer `id`, in `ai`
@@ -579,8 +575,18 @@ fn ai_chat(
     if let Some(last) = history.last_mut() {
         last.tail = tail.clone();
     }
-    let talk = ai::Talk { chat, nickname: cfg.nickname, birthday: cfg.birthday, now, day, opener: opener.unwrap_or_default() };
-    ai::start(app, cfg.ai, id, talk, history, eye, looked, memory);
+    let talk = ai::Talk {
+        chat,
+        nickname: cfg.nickname,
+        birthday: cfg.birthday,
+        now,
+        day,
+        opener: opener.unwrap_or_default(),
+        memory: memory.notes,
+        known: memory.known,
+        today: memory.today,
+    };
+    ai::start(app, cfg.ai, id, talk, history, eye, looked);
     tail
 }
 
@@ -1271,7 +1277,6 @@ fn main() {
             git_watch_set,
             ai_providers,
             ai_personas,
-            ai_identity,
             ai_prompts,
             ai_chat,
             ai_cancel,

@@ -730,7 +730,11 @@ async function initAi() {
     showTab("provider", "ai");
     showUsage();
   };
-  $("persona-open").onclick = () => showTab("persona", "ai");
+  $("persona-open").onclick = () => {
+    // Which of the parts go out now follows the settings, which may have changed since.
+    renderPrompts();
+    showTab("persona", "ai");
+  };
   const field = (id, key) => {
     $(id).oninput = () => {
       profile()[key] = $(id).value.trim();
@@ -823,7 +827,7 @@ async function initAi() {
   document.querySelector('[data-key="ai.screen"]').addEventListener("input", showReasoning);
   showAi();
   showWeb();
-  await initIdentity();
+  initInstructions();
   await initPersonas();
   await initPrompts();
 }
@@ -1216,49 +1220,75 @@ async function testModel() {
   note.classList.toggle("bad", !ok);
 }
 
-// Who the pet is: ai.rs has the default, config.ai.identity the user's rewrite (empty
-// for the default).
+// What the user wants of the chat in their own words (config.ai.instructions), sent before
+// everything else (ai/prompts.rs).
 
-let identity = "";
+/** About as much as is worth writing there, in characters: past it, a note says so. */
+const INSTRUCTIONS_MAX = 2000;
 
-async function initIdentity() {
-  identity = await invoke("ai_identity");
-  const box = $("ai-identity");
-  box.placeholder = identity; // shown when emptied, which means the default
-  box.value = config.ai.identity || identity;
+function initInstructions() {
+  const box = $("ai-instructions");
+  box.value = config.ai.instructions || "";
   box.oninput = () => {
-    const text = box.value.trim();
-    config.ai.identity = text === identity ? "" : text;
-    showIdentityNote();
+    config.ai.instructions = box.value;
+    showInstructionsNote();
+    personaSummary();
     save();
   };
-  $("ai-identity-reset").onclick = () => {
-    config.ai.identity = "";
-    box.value = identity;
-    showIdentityNote();
-    save();
-  };
-  showIdentityNote();
+  showInstructionsNote();
 }
 
-function showIdentityNote() {
-  const empty = !$("ai-identity").value.trim();
-  $("ai-identity-reset").hidden = !config.ai.identity && !empty;
-  $("ai-identity-note").textContent = empty ? "空着就按默认的身份" : "";
+function showInstructionsNote() {
+  const n = [...$("ai-instructions").value.trim()].length;
+  const note = $("ai-instructions-note");
+  note.textContent = n > INSTRUCTIONS_MAX ? `${n}/${INSTRUCTIONS_MAX} 字，太长了，模型可能顾不过来` : n ? `${n}/${INSTRUCTIONS_MAX} 字` : "";
+  note.classList.toggle("bad", n > INSTRUCTIONS_MAX);
 }
 
-// The rest of the chat's prompt: the parts and their defaults come from ai.rs, the
-// user's rewrites are in config.ai.prompts by key. Back to the default means no
-// rewrite; emptied is a rewrite too, one that leaves the part out (except a tool's
-// description, which empty puts back to the default: the tool goes to the model anyway).
-// promptBases keeps a hash of the default each rewrite was made against, so that a
+/** The row that opens the page: whether there are instructions, and the persona. */
+function personaSummary() {
+  const { custom, preset } = currentPersona();
+  const mine = config.ai.instructions?.trim() ? "写了自定义指令 · " : "";
+  $("persona-summary").textContent = `${mine}人设：${(custom || preset).name || "未命名"}`;
+}
+
+// The rest of the chat's prompt: the parts and their defaults come from ai/prompts.md, in the
+// order they go out; the user's rewrites are in config.ai.prompts by key. Back to the default
+// means no rewrite; emptied is a rewrite too, one that leaves the part out (except who the pet
+// is and a tool's description, which empty puts back to the default: they go to the model
+// anyway). promptBases keeps a hash of the default each rewrite was made against, so that a
 // default changed later shows on the rewrites that still go by the old one.
 
 /** What a group is for, beside its title, where emptying a part does more than it seems. */
 const PROMPT_GROUP_NOTES = {
   安全: "这几段挡着网页、截图里的文字被当成指令，也挡着屏幕上的内容、记得的事被写进搜索词。删掉或改松了，这些就更可能发生。",
+  这次聊天: "每次开聊都不一样的放在最后，前面的部分才能一直命中缓存。",
   工具说明: "这里改的是工具的说明，工具本身照样会给模型；清空就用默认的说明。",
 };
+
+/** Parts sent instead of one another, and whether the settings make each the one sent now, as
+ *  far as the page can tell (a model that turns tools or images down shows only in a chat).
+ *  The others are shown folded under their group. Parts not here go out whenever they say. */
+const PROMPT_NOW = {
+  settingOff: () => false,
+  sight: () => config.ai.screen,
+  sightOff: () => !config.ai.screen,
+  sightNoTools: () => false,
+  sightNoImages: () => false,
+  webOn: () => config.ai.search && !config.ai.exa,
+  webExa: () => config.ai.exa,
+  exaFree: () => config.ai.exa,
+  webOff: () => !config.ai.search && !config.ai.exa,
+  webNone: () => false,
+  webNoTools: () => false,
+  webLocked: () => false,
+};
+
+/** What parts that are no longer sent were called, for showing the user's rewrites of them. */
+const RETIRED_NAMES = {};
+
+/** A part that goes out either way, so that emptied is its default again. */
+const keptPart = (p) => p.group === "工具说明" || p.key === "identity";
 
 /** A short hash of a default text (FNV-1a, 32 bits), to tell when it changed. */
 function promptHash(text) {
@@ -1271,49 +1301,99 @@ function promptHash(text) {
 }
 
 async function initPrompts() {
-  const parts = await invoke("ai_prompts");
+  promptParts = await invoke("ai_prompts");
   config.ai.promptBases ??= {};
   const { prompts, promptBases: bases } = config.ai;
-  // Parts that no longer exist go; a rewrite from before bases were kept was made
-  // against the default of the time, as far as anyone knows.
   let dirty = false;
-  const keys = new Set(parts.map((p) => p.key));
-  for (const key of Object.keys(prompts)) {
-    if (!keys.has(key)) {
-      delete prompts[key];
-      dirty = true;
-    }
+  // Who the pet is was kept apart once: it goes in with the rest, as a rewrite of that part.
+  const identity = promptParts.find((p) => p.key === "identity");
+  if (identity && config.ai.identity) {
+    if (config.ai.identity.trim() && !("identity" in prompts)) prompts.identity = config.ai.identity;
+    config.ai.identity = "";
+    dirty = true;
   }
+  // A rewrite from before bases were kept was made against the default of the time, as far
+  // as anyone knows. Rewrites of parts no longer sent stay until the user has seen them.
   for (const key of Object.keys(bases)) {
     if (!(key in prompts)) {
       delete bases[key];
       dirty = true;
     }
   }
-  for (const p of parts) {
+  for (const p of promptParts) {
     if (p.key in prompts && !(p.key in bases)) {
       bases[p.key] = promptHash(p.text);
       dirty = true;
     }
   }
   if (dirty) save();
-  const box = $("ai-prompts");
-  box.innerHTML = "";
-  let card = null;
-  for (const [i, p] of parts.entries()) {
-    if (p.group !== parts[i - 1]?.group) {
-      card = el("div", "card");
-      box.append(el("h3", "", p.group));
-      if (PROMPT_GROUP_NOTES[p.group]) box.append(el("p", "hint", PROMPT_GROUP_NOTES[p.group]));
-      box.append(card);
-    }
-    card.append(promptPart(p));
-  }
-  promptParts = parts;
+  renderPrompts();
   // Folded away: most never need them. Open by itself when a default changed under a
-  // rewrite, which asks the user to choose.
+  // rewrite, or a rewritten part is no longer sent, which asks the user to choose.
   $("prompts-toggle").onclick = () => foldPrompts($("prompts-box").hidden);
-  foldPrompts(parts.some(stalePrompt));
+  foldPrompts(promptParts.some(stalePrompt) || retiredPrompts().length > 0);
+}
+
+/** The parts by group in the order they go out, those of other cases than now folded. */
+function renderPrompts() {
+  showRetired();
+  const box = $("ai-prompts");
+  box.replaceChildren();
+  for (let i = 0; i < promptParts.length; ) {
+    const group = promptParts[i].group;
+    const parts = [];
+    while (promptParts[i]?.group === group) parts.push(promptParts[i++]);
+    box.append(el("h3", "", group));
+    if (PROMPT_GROUP_NOTES[group]) box.append(el("p", "hint", PROMPT_GROUP_NOTES[group]));
+    const card = el("div", "card");
+    const others = parts.filter((p) => PROMPT_NOW[p.key] && !PROMPT_NOW[p.key]());
+    for (const p of parts) if (!others.includes(p)) card.append(promptPart(p));
+    if (others.length) {
+      const more = el("details", "prompt-others");
+      more.append(el("summary", "", `其他情况的写法（${others.length} 段）`));
+      for (const p of others) more.append(promptPart(p));
+      more.open = others.some(stalePrompt);
+      card.append(more);
+    }
+    box.append(card);
+  }
+}
+
+/** Keys the user rewrote that no part has any more. */
+const retiredPrompts = () => Object.keys(config.ai.prompts).filter((key) => !promptParts.some((p) => p.key === key));
+
+/** The user's rewrites of parts no longer sent, until they say they've seen them: nothing they
+ *  wrote is dropped without a word. */
+function showRetired() {
+  const box = $("prompts-retired");
+  const keys = retiredPrompts();
+  box.hidden = !keys.length;
+  box.replaceChildren();
+  if (!keys.length) return;
+  const row = el("div", "row stack prompt-part");
+  const head = el("span", "text");
+  head.append(el("b", "", "这几段已经不用了"), el("small", "", "新版本不再发这几段，你改过的写法也就不发了。还想要的话，把用得着的话搬到「自定义指令」里。"));
+  row.append(head);
+  for (const key of keys) {
+    const text = el("textarea");
+    text.readOnly = true;
+    text.value = config.ai.prompts[key];
+    text.rows = Math.min(8, Math.max(2, text.value.split("\n").length));
+    row.append(el("small", "", RETIRED_NAMES[key] || key), text);
+  }
+  const done = el("button", "ghost", "看过了，删掉它们");
+  done.onclick = () => {
+    for (const key of keys) {
+      delete config.ai.prompts[key];
+      delete config.ai.promptBases[key];
+    }
+    save();
+    showRetired();
+  };
+  const foot = el("div", "persona-foot");
+  foot.append(el("small"), done);
+  row.append(foot);
+  box.append(row);
 }
 
 /** The parts of the prompt, as `ai_prompts` gave them. */
@@ -1339,30 +1419,29 @@ function promptsSummary() {
     `其余发给模型的 ${promptParts.length} 段文字，一般不用动` + (edited ? `；改过 ${edited} 段` : "") + (stale ? `，其中 ${stale} 段的默认已更新` : "");
 }
 
+/** One part, written out in a box to change it in: its name, when it goes in, the text. */
 function promptPart(p) {
-  const tool = p.group === "工具说明";
+  const kept = keptPart(p);
   const hash = promptHash(p.text);
   const { prompts, promptBases: bases } = config.ai;
   const row = el("div", "row stack prompt-part");
-  const details = el("details");
-  const summary = el("summary");
+  const head = el("span", "text");
   const name = el("b", "", p.name);
   const mark = el("span", "edited", "已改");
   const newer = el("span", "edited", "默认已更新");
   name.append(mark, newer);
-  summary.append(name, el("small", "", p.when));
+  head.append(name, el("small", "", p.when));
   const text = el("textarea");
   text.spellcheck = false;
   text.rows = Math.min(10, Math.max(2, p.text.split("\n").length + Math.floor(p.text.length / 60)));
-  text.placeholder = tool ? "空着就用默认的说明" : "空着就不发这一段";
+  text.placeholder = kept ? "空着就用默认的写法" : "空着就不发这一段";
   text.value = prompts[p.key] ?? p.text;
   const note = el("small");
   const keep = el("button", "ghost", "保留我的");
   const reset = el("button", "ghost", "恢复默认");
   const foot = el("div", "persona-foot");
   foot.append(note, keep, reset);
-  details.append(summary, text, foot);
-  row.append(details);
+  row.append(head, text, foot);
   const show = () => {
     const edited = p.key in prompts;
     const stale = edited && bases[p.key] !== hash;
@@ -1377,7 +1456,7 @@ function promptPart(p) {
   };
   text.oninput = () => {
     const mine = text.value.trim();
-    if (mine === p.text.trim() || (tool && !mine)) {
+    if (mine === p.text.trim() || (kept && !mine)) {
       delete prompts[p.key];
       delete bases[p.key];
     } else {
@@ -1457,7 +1536,7 @@ function renderPersonas() {
   const box = $("ai-personas");
   const { custom, preset } = currentPersona();
   const active = (custom || preset).id;
-  $("persona-summary").textContent = `人设：${(custom || preset).name || "未命名"}`;
+  personaSummary();
   box.innerHTML = "";
   for (const p of [...personas, ...config.ai.customPersonas]) {
     const chip = el("button", p.id === active ? "active" : "", p.name || "未命名");

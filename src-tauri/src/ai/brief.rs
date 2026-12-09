@@ -106,7 +106,7 @@ mod tests {
     fn says_what_is_needed_and_no_more() {
         let ai = AiConfig { persona: "sunny".into(), ..Default::default() };
         let of = |chat: &[Turn], clock: &str, missed| reminder(&ai, chat, clock, missed, false);
-        assert_eq!(of(&[turn("user", "下班啦")], "18:05", false), "（现在 18:05；元气的口吻，像发消息一样短）");
+        assert_eq!(of(&[turn("user", "下班啦")], "18:05", false), "（现在 18:05；元气的口吻，用户没要长的就像发消息一样短）");
         assert_eq!(of(&[turn("user", "翻译一下：你好")], "", false), "");
         assert_eq!(of(&[turn("user", "晚饭吃什么？")], "", true), "（用户上一句里该记的，补进 <m>；先给答案，说清楚就停）");
         assert_eq!(of(&[], "", false), "");

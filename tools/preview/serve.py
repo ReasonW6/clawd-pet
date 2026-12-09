@@ -14,6 +14,8 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 UI = HERE.parent.parent / "ui"
+# The chat's prompt parts, which mock-tauri.js reads as ai/prompts.rs does.
+PROMPTS = HERE.parent.parent / "src-tauri" / "src" / "ai" / "prompts.md"
 MOCK = '<script src="/__preview/mock-tauri.js"></script>\n    <script src='
 
 
@@ -35,6 +37,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send(self.config, "application/json")
         if path == "/__preview/mock-tauri.js":
             return self.send((HERE / "mock-tauri.js").read_bytes(), "text/javascript")
+        if path == "/__preview/prompts.md":
+            return self.send(PROMPTS.read_bytes(), "text/markdown; charset=utf-8")
         if path in ("/", "/index.html", "/settings.html"):
             page = UI / ("index.html" if path == "/" else path[1:])
             html = page.read_text("utf-8").replace("<script src=", MOCK, 1)

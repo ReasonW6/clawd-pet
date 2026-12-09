@@ -15,7 +15,7 @@ pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out <�
 ```
 
 - `smoke.ps1` 在已有桌宠在跑时拒绝开始；本机跑会像真会话一样往 `~/.clawd-pet` 的回顾、图鉴里记一笔，平常交给 CI 跑。
-- `tools/preview/`：`serve.py` 把 ui/ 当网页伺服，在页面脚本前插入 `mock-tauri.js`（命令答默认值，默认配置由 `config-dump` 从 `config.rs` 生成，事件用 `__preview.emit` 发）。服务商、人设、提示词是 `ai/` 里的静态数据，离开 Tauri 编不了，假后端只给一份占位的。WebKitGTK 不是 WebView2，字体和细节会有出入；窗口最窄约 447 像素，主窗口截图比真实的 340 宽。
+- `tools/preview/`：`serve.py` 把 ui/ 当网页伺服，在页面脚本前插入 `mock-tauri.js`（命令答默认值，默认配置由 `config-dump` 从 `config.rs` 生成，事件用 `__preview.emit` 发）。服务商、人设是 `ai/` 里的静态数据，离开 Tauri 编不了，假后端只给一份占位的；提示词由 `serve.py` 直接送出 `ai/prompts.md`，`mock-tauri.js` 照 `prompts.rs` 的写法读。WebKitGTK 不是 WebView2，字体和细节会有出入；窗口最窄约 447 像素，主窗口截图比真实的 340 宽。
 - lint 是 rustfmt（`src-tauri/rustfmt.toml`：行宽 140，尽量少折行）和 clippy，警告也算失败。单元测试写在各模块自己的 `mod tests` 里（`ai`、`collection`、`gaze`、`hotkeys`、`memory`、`quota`、`recap`、`secrets`、`store` 等），`secrets` 读写凭据管理器的那组只在 Windows 上编，其余在 Linux 上也能跑。加 `--release` 是为了和 `cargo check --release`、`npm run build` 走同一套配置，不用再编一遍 debug 版的依赖。`secrets` 的测试读写开发机真实的凭据管理器（`clawd-pet/test-<pid>-*`，测试结束时删掉，失败也删）。前端的测试用 `node:test`，放在 `tests/*.test.mjs`，`npm test` 跑（不用装依赖）；被测的是 `ui/` 里不碰页面的 ES module（`slug.js`、`quota.js`、`sessions.js`），测试直接 `import`。改完 JS 至少跑一下 `node --check` 和 `npm test`。验证方式主要是 fmt、clippy、单元测试，加上实际运行。
 
 ## 动画素材

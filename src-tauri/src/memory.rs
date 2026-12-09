@@ -210,10 +210,10 @@ struct Store {
 /// The chat that is open, as far as memory goes.
 struct Open {
     chat: u64,
-    /// What it is told. Stays as it was when the chat started (unless the user changes the
-    /// cards): what it noted down since is in the chat itself, and what the provider has
+    /// What it is told. Stays as it was when the chat started (unless everything is
+    /// forgotten): what it noted down since is in the chat itself, and what the provider has
     /// cached of the chat stays good.
-    told: Option<String>,
+    told: Option<ForChat>,
     /// Something the user said sounded worth remembering and wasn't noted down.
     missed: bool,
     /// `FORGETS` as the chat began, and as the latest message was sent.
@@ -685,35 +685,27 @@ fn describe(d: &Day) -> String {
     }
 }
 
-/// The line about how long they have known each other, and how close that makes them.
-fn bond_line(bond: &Bond, day: &str) -> String {
-    let n = known(bond, day);
-    let close = if n < 7 && bond.chats < 10 {
-        "还在互相熟悉，说话别太随便"
-    } else if n < 60 && bond.chats < 60 {
-        "已经挺熟了"
-    } else {
-        "是老朋友了，说话可以更随意"
-    };
-    format!("你们认识第 {n} 天（一起过了 {} 天），聊过 {} 次天，{close}。", bond.days.max(1), bond.chats)
+/// What a chat is told of memory: what it remembers (with the rest of what stays the same from
+/// one chat to the next), how long they have known each other, and the day so far (with what
+/// is the chat's own; ai/prompts.rs puts them where they go).
+#[derive(Clone, Default)]
+pub struct ForChat {
+    /// Empty with memory off.
+    pub notes: String,
+    /// Which day of knowing each other it is, and how many chats there were.
+    pub known: Option<(i64, u32)>,
+    /// What happened today, in words; empty for nothing yet.
+    pub today: String,
 }
 
-/// How the chat is told what it remembers, unless the user rewrote it (`ai::PROMPTS`).
-pub const CHAT_FRAME: &str = "你记得的事：\n\
-     {关系}\n\
-     今天到现在：{今天}。\n\
-     {笔记}\n\
-     自然地接着说，不说“我记得”“根据记忆”；和眼下聊的无关就不提。用户现在说的和这里不一样时，以现在说的为准。";
-
-/// What chat number `chat` is told to remember: who they are to each other, the day so far,
-/// and the cards, all as they were when it started. Empty with memory off, or with the user's
-/// rewrite of it left empty.
-pub fn for_chat(chat: u64, day: &str) -> String {
+/// What chat number `chat` is told of memory, all as it was when the chat started: changes in
+/// the settings meanwhile go to the next chat. Nothing with memory off, or with the part of
+/// the prompt about it emptied.
+pub fn for_chat(chat: u64, day: &str) -> ForChat {
     let cfg = cfg();
-    let frame = ai::part(&cfg.ai.prompts, "memory");
     // Emptied (blank counts) is memory left out of the chat.
-    if !on(&cfg) || frame.trim().is_empty() {
-        return String::new();
+    if !on(&cfg) || ai::part(&cfg.ai.prompts, "memory").trim().is_empty() {
+        return ForChat::default();
     }
     let mut open = OPEN.locked();
     if open.chat != chat {
@@ -724,10 +716,8 @@ pub fn for_chat(chat: u64, day: &str) -> String {
         .get_or_insert_with(|| {
             with(|s| {
                 let st = &s.state;
-                let bond = bond_line(&st.bond, day);
-                let today = st.pending.get(day).map(describe).unwrap_or_else(|| "还没发生什么".into());
-                // {待整理} was in this until the cards came, and may still be in a rewrite.
-                ai::fill(frame, &[("{关系}", &bond), ("{今天}", &today), ("{笔记}", &s.told()), ("{待整理}", "")])
+                let today = st.pending.get(day).map(describe).unwrap_or_default();
+                ForChat { notes: s.told(), known: Some((known(&st.bond, day), st.bond.chats)), today }
             })
             .unwrap_or_default()
         })
@@ -1276,10 +1266,13 @@ pub fn edit(app: &AppHandle, edit: Edit) {
         }
         s.edit(edit);
     });
-    let mut open = OPEN.locked();
-    open.told = None;
-    open.missed &= !forget;
-    drop(open);
+    // A change goes to the next chat: the one open goes on with what it was told, and what the
+    // provider has cached of it stays good. Forgetting everything is for now, though.
+    if forget {
+        let mut open = OPEN.locked();
+        open.told = None;
+        open.missed = false;
+    }
     changed(app);
 }
 

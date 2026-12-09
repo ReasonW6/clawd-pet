@@ -1469,7 +1469,7 @@ a.link[hidden] {
   display: none;
 }
 
-#ai-identity,
+#ai-instructions,
 #ai-persona-prompt,
 .prompt-part textarea {
   box-sizing: border-box;
@@ -1487,39 +1487,35 @@ a.link[hidden] {
   resize: vertical;
 }
 
-#ai-persona-prompt {
+#ai-persona-prompt,
+#ai-instructions {
   min-height: 120px;
 }
 
-#ai-identity:focus,
+#ai-instructions:focus,
 #ai-persona-prompt:focus,
 .prompt-part textarea:focus {
   border-color: var(--clawd);
 }
 
-/* One part of the chat's prompt: folded to its name and when it goes in. */
-.prompt-part summary {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  cursor: pointer;
-  list-style: none;
-}
-
-.prompt-part summary::-webkit-details-marker {
-  display: none;
-}
-
-.prompt-part summary b::before {
-  content: "▸ ";
+/* The parts of the prompt for other cases than the settings make now: folded under the rest. */
+.prompt-others > summary {
+  padding: 9px 14px;
   color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
 }
 
-.prompt-part details[open] summary b::before {
-  content: "▾ ";
+.prompt-others[open] > summary {
+  border-bottom: 1px solid var(--line);
 }
 
-.prompt-part summary small {
+/* `.row + .row` draws the line between the parts. */
+.prompt-part + .prompt-others {
+  border-top: 1px solid var(--line);
+}
+
+.prompt-part .text small {
   color: var(--muted);
   font-size: 12px;
 }
@@ -1534,8 +1530,12 @@ a.link[hidden] {
   font-weight: normal;
 }
 
-.prompt-part details > textarea {
-  margin: 8px 0 6px;
+.prompt-part > textarea {
+  margin: 6px 0 4px;
+}
+
+#prompts-retired[hidden] {
+  display: none;
 }
 
 .persona-foot {

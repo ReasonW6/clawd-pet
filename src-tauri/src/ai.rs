@@ -42,7 +42,7 @@ use exa::{
     MAX_DEEP, MAX_PAGES, PAGE_CHARS, SEARCH_CHARS, TURN_CHARS, TURN_FLOOR,
 };
 use fail::{describe, explain, net, refuses_tools, rejects_images, rejects_search, status, too_long, Fail};
-pub use prompts::{fill, part, persona_prompt, Persona, PromptPart, IDENTITY, PERSONAS, PROMPTS};
+pub use prompts::{part, persona_prompt, prompts, Persona, PromptPart, System, PERSONAS};
 use prompts::{system_prompt, Facts, Sight, Web};
 pub use providers::{Provider, PROVIDERS};
 use providers::{Search, Wire};
@@ -276,7 +276,7 @@ async fn converse(
     id: u64,
     chat: u64,
     t: &Target,
-    system: &str,
+    system: &System,
     history: &[Turn],
     eye: Option<&Eye>,
     looked: bool,
@@ -564,6 +564,12 @@ pub struct Talk {
     pub day: String,
     /// What the pet said to start it, if it did.
     pub opener: String,
+    /// What memory.rs gives it to remember, empty with memory off; how long they have known
+    /// each other (which day of it, and chats so far), and the day so far in words. All as
+    /// they were when the chat started.
+    pub memory: String,
+    pub known: Option<(i64, u32)>,
+    pub today: String,
 }
 
 /// What goes after the last message of `history` (brief.rs): for `start`, and for the front
@@ -587,9 +593,8 @@ fn opens_links(t: &Target, history: &[Turn], looked: bool) -> bool {
 
 /// Starts answering the conversation `history` (ending with the user's message) as
 /// answer `id`. Any chat still answering is dropped. `looked`: the chat has looked at the
-/// screen in an earlier turn. `memory`: what it remembers, empty with memory off.
-#[allow(clippy::too_many_arguments)]
-pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Turn>, eye: Option<Eye>, looked: bool, memory: String) {
+/// screen in an earlier turn.
+pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Turn>, eye: Option<Eye>, looked: bool) {
     let chat = talk.chat;
     CURRENT.store(id, Ordering::SeqCst);
     seen_open(chat);
@@ -620,7 +625,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                 };
                 let persona = persona_prompt(&ai);
                 // Nothing new is noted down with the part about it emptied.
-                let notes = !memory.trim().is_empty() && !part(&ai.prompts, "notes").trim().is_empty();
+                let notes = !talk.memory.trim().is_empty() && !part(&ai.prompts, "notes").trim().is_empty();
                 // Turned off during the chat, the model still sees itself write the line.
                 let hidden = notes || history.iter().any(|h| h.tail.contains("<m>"));
                 // The settings tool, with a model that does tools.
@@ -631,9 +636,16 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                     let tool_eye = if let Sight::Tool = sight { eye.as_ref() } else { None };
                     let exa = matches!(web, Web::Exa { .. }).then_some(exa_key.as_str());
                     let search = matches!(web, Web::On);
-                    let facts =
-                        Facts { nickname: &talk.nickname, birthday: &talk.birthday, now: &talk.now, memory: &memory, opener: &talk.opener };
-                    let system = system_prompt(&ai.prompts, &ai.identity, &persona, &facts, setting, sight, web);
+                    let facts = Facts {
+                        nickname: &talk.nickname,
+                        birthday: &talk.birthday,
+                        now: &talk.now,
+                        memory: &talk.memory,
+                        known: talk.known,
+                        today: &talk.today,
+                        opener: &talk.opener,
+                    };
+                    let system = system_prompt(&ai, &persona, &facts, setting, sight, web);
                     match converse(&app, id, chat, &t, &system, &history, tool_eye, looked, exa, search, links, hidden, setting).await {
                         // Turned down for the search, or for offering the screenshot tool:
                         // once more without it. Each goes once, so this ends.
@@ -737,7 +749,7 @@ async fn ask(t: &Target, kind: usage::Kind, system: &str, user: &str, refused: &
     let msgs = [json!({ "role": "user", "content": user })];
     let kit = Kit { shot: false, exa: false, deep: false, search: false, links: false, setting: false };
     let mut out = Speaker { kind, ..Default::default() };
-    let round = send(t, system, &msgs, kit, false, &mut out).await?;
+    let round = send(t, &System::plain(system), &msgs, kit, false, &mut out).await?;
     if round.refused {
         return Err(Fail::Other(refused.into()));
     }
@@ -882,7 +894,7 @@ data: [DONE]
             t.search = Search::Body("{}");
             let mut out = Speaker::default();
             let kit = Kit { shot: false, exa: false, deep: false, search: true, links: false, setting: false };
-            assert!(tauri::async_runtime::block_on(send(&t, "s", &[], kit, false, &mut out)).is_ok());
+            assert!(tauri::async_runtime::block_on(send(&t, &System::plain("s"), &[], kit, false, &mut out)).is_ok());
             out.online
         };
         assert!(online(r#","usage":{"prompt_tokens":9,"x_tools":{"search":{"count":1}}}"#));
@@ -992,8 +1004,9 @@ data: [DONE]
         let (tx, rx) = std::sync::mpsc::channel();
         let heard = app.listen_any("ai", move |e| tx.send(serde_json::from_str::<Value>(e.payload()).unwrap()).unwrap());
         let none = String::new;
-        let talk = Talk { chat: id, nickname: none(), birthday: none(), now: none(), day: none(), opener: none() };
-        start(app.clone(), ai, id, talk, history, None, false, memory);
+        let (known, today) = (None, none());
+        let talk = Talk { chat: id, nickname: none(), birthday: none(), now: none(), day: none(), opener: none(), memory, known, today };
+        start(app.clone(), ai, id, talk, history, None, false);
         let mut events: Vec<Value> = Vec::new();
         while !events.last().is_some_and(|e| e["kind"] == "done" || e["kind"] == "error") {
             events.push(rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap());

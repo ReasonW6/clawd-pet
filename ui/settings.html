@@ -213,7 +213,7 @@
             <i class="chevron right"></i>
           </a>
           <a class="row more" id="persona-open">
-            <span class="text"><b>身份、人设与提示词</b><small id="persona-summary"></small></span>
+            <span class="text"><b>自定义指令与提示词</b><small id="persona-summary"></small></span>
             <i class="chevron right"></i>
           </a>
         </div>
@@ -337,16 +337,15 @@
         <p class="hint" id="ai-usage"></p>
       </section>
 
-      <!-- ------------------------------------------------ 身份、人设与提示词（AI 聊天的子页面） -->
+      <!-- ------------------------------------------------ 自定义指令与提示词（AI 聊天的子页面） -->
       <section id="tab-persona">
-        <h2><a class="back" data-back="ai">‹ AI 聊天</a> 身份、人设与提示词</h2>
+        <h2><a class="back" data-back="ai">‹ AI 聊天</a> 自定义指令与提示词</h2>
         <div class="card">
           <div class="row stack">
-            <span class="text"><b>身份</b><small>叫什么、是什么、住在哪儿</small></span>
-            <textarea id="ai-identity" rows="2" spellcheck="false"></textarea>
+            <span class="text"><b>自定义指令</b><small>放在发给模型的所有内容最前面，和别的提示词冲突时以这里为准</small></span>
+            <textarea id="ai-instructions" rows="6" spellcheck="false" placeholder="想让它怎么说话、怎么做事，或者希望它一直记着的关于你的事，写在这里。空着就什么都不加。"></textarea>
             <div class="persona-foot">
-              <small id="ai-identity-note"></small>
-              <button id="ai-identity-reset" class="ghost">恢复默认</button>
+              <small id="ai-instructions-note"></small>
             </div>
           </div>
         </div>
@@ -365,12 +364,13 @@
         </div>
         <div class="card">
           <a class="row more" id="prompts-toggle">
-            <span class="text"><b>完整提示词</b><small id="prompts-summary"></small></span>
+            <span class="text"><b>其余的系统提示词</b><small id="prompts-summary"></small></span>
             <i class="chevron"></i>
           </a>
         </div>
         <div id="prompts-box" hidden>
-          <p class="hint">每次聊天只带上当时用得着的几段。花括号里的词会换成当时的内容，清空就不发这一段。</p>
+          <div id="prompts-retired" class="card" hidden></div>
+          <p class="hint">按发给模型的顺序排着，每次聊天只带上当时用得着的几段。花括号里的词会换成当时的内容，清空就不发这一段。</p>
           <div id="ai-prompts"></div>
         </div>
       </section>
