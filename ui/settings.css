@@ -1670,6 +1670,15 @@ a.back {
   display: none;
 }
 
+#memory-portrait {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#memory-portrait-card[hidden],
 #memory-milestones-row[hidden] {
   display: none;
 }

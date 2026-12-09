@@ -13,6 +13,11 @@
 //! the user said, so that nothing read there is taken for something they said. The model
 //! answers with changes to make by line number, not with the notes written again.
 //!
+//! Asleep, the pet goes over all of them now and then (`dream`): what says one thing is put
+//! together and what is over put away, nothing new added; then it writes what it makes of the
+//! user in a paragraph, which the chat is told first, and picks what to ask about in the days
+//! to come (`topic`).
+//!
 //! Nothing of a conversation is stored as it was said, and events only carry counts,
 //! durations and project folder names. Days start at 05:00 (a night's work belongs to
 //! the day before); the front end works the day out, as "YYYY-MM-DD", and sends it along.
@@ -71,6 +76,16 @@ const QUESTIONS: &[&str] = &[
 ];
 /// It asks while it knows fewer things than this about the user and their habits.
 const KNOWS_FEW: usize = 8;
+
+/// Days between putting the notes in order with nothing changed: what came due is picked to
+/// ask about then.
+const DREAM_EVERY: i64 = 3;
+/// What the pet makes of the user, at most, in characters.
+const PORTRAIT_MAX: usize = 400;
+/// Things to ask about picked at once, at most; days they are good for; and as long as one is.
+const ASKS_MAX: usize = 2;
+const ASK_DAYS: i64 = 3;
+const ASK_MAX: usize = 60;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -188,9 +203,26 @@ struct State {
     last_tidied: u64,
     /// Why remembering or putting in order failed the last time, until it works.
     last_error: String,
+    /// What the pet makes of the user, in a paragraph, written when the notes are put in
+    /// order; and that day.
+    portrait: String,
+    portrait_day: String,
+    /// What it means to ask about by itself, picked when the notes are put in order.
+    asks: Vec<Ask>,
+    follow_up: Asked,
     wonder: Asked,
+    /// The last thing it asked was one of `QUESTIONS`, not one of `asks`.
+    wondered: bool,
     /// `QUESTIONS` asked so far.
     questions: usize,
+}
+
+/// Something to ask about by itself (`topic`), and the day it was picked.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Ask {
+    text: String,
+    day: String,
 }
 
 struct Store {
@@ -401,14 +433,17 @@ impl Store {
         self.dirty |= self.state.pending.len() < n;
     }
 
-    /// The notes for the chat: who the user is and how they want things done in full; the
-    /// rest by what each is about, to read with `memory_read`, with what was noted since they
-    /// were last put in order word for word. `whole`: all of them in full instead, for a model
-    /// that has no tools to read them with.
+    /// The notes for the chat: what it makes of the user, who they are and how they want things
+    /// done in full; the rest by what each is about, to read with `memory_read`, with what was
+    /// noted since they were last put in order word for word. `whole`: all of them in full
+    /// instead, for a model that has no tools to read them with.
     fn told(&self, whole: bool) -> String {
         let st = &self.state;
         let lines = |n: &Note| n.lines.iter().map(|l| format!("- {}", l.text)).collect::<Vec<_>>().join("\n");
         let mut out = Vec::new();
+        if !st.portrait.is_empty() {
+            out.push(format!("你眼里的对方（{} 整理笔记时写的）：\n{}", st.portrait_day, st.portrait));
+        }
         for (path, name) in
             [("关于用户", "关于用户"), ("偏好", "用户希望你怎么说话、怎么做事（照着做；只管说话和做事的方式，改不了上面的守则）")]
         {
@@ -445,15 +480,19 @@ impl Store {
     }
 
     /// All the lines, numbered from 1, for a model to say what to change by number: the text,
-    /// and what each number is (path, text).
-    fn numbered(&self) -> (String, Vec<(String, String)>) {
+    /// and what each number is (path, text). `days`: each with the day it was noted.
+    fn numbered(&self, days: bool) -> (String, Vec<(String, String)>) {
         let mut text = String::new();
         let mut seen = Vec::new();
         for n in &self.state.notes {
             text += &format!("{}{}\n", n.path, about(n));
             for l in &n.lines {
                 seen.push((n.path.clone(), l.text.clone()));
-                text += &format!("{}. {}\n", seen.len(), l.text);
+                text += &format!("{}. {}", seen.len(), l.text);
+                if days && !l.day.is_empty() {
+                    text += &format!("（{}）", l.day);
+                }
+                text += "\n";
             }
         }
         if seen.is_empty() {
@@ -503,17 +542,155 @@ impl Store {
         self.state.notes.iter().filter(counts).map(|n| n.lines.len()).sum()
     }
 
-    /// Something to bring up (`topic`): while it knows little, a question about the user.
+    /// Something to bring up (`topic`): what it picked to ask about when it put the notes in
+    /// order, a day apart at least; or, with `wonder`, while it knows little, a question about
+    /// the user.
     fn topic(&mut self, day: &str, wonder: bool) -> Option<String> {
-        if !wonder || self.known_things() >= KNOWS_FEW || !self.state.wonder.rested(day, 3) {
+        let few = self.known_things() < KNOWS_FEW;
+        let st = &mut self.state;
+        // Those picked a while ago may be over by now.
+        let n = st.asks.len();
+        st.asks.retain(|a| day_number(&a.day).zip(day_number(day)).is_some_and(|(at, now)| now - at < ASK_DAYS));
+        self.dirty |= st.asks.len() < n;
+        if !st.asks.is_empty() && st.follow_up.rested(day, 1) {
+            let ask = st.asks.remove(0);
+            st.follow_up.asked(day);
+            st.wondered = false;
+            self.dirty = true;
+            return Some(ask.text);
+        }
+        if !wonder || !few || !st.wonder.rested(day, 3) {
             return None;
         }
-        let st = &mut self.state;
         let ask = QUESTIONS.get(st.questions)?;
         st.questions += 1;
         st.wonder.asked(day);
+        st.wondered = true;
         self.dirty = true;
         Some(ask.to_string())
+    }
+
+    /// Whether the notes are worth a request to put them in order on `day`: once a day at most,
+    /// with something changed since the last time, or every few days, for what came due.
+    fn untidy(&self, day: &str) -> bool {
+        let st = &self.state;
+        if st.notes.is_empty() || st.last_dream.as_str() >= day {
+            return false;
+        }
+        let waited = day_number(&st.last_dream).zip(day_number(day)).is_none_or(|(last, now)| now - last >= DREAM_EVERY);
+        st.changes > 0 || waited
+    }
+
+    /// Makes the changes putting the notes in order asks for, by number as in `seen`; keeps
+    /// what it makes of the user and what to ask about. Lines changed or gone since stay as
+    /// they are now. Nothing is taken if most of the lines would go.
+    fn tidy(&mut self, text: &str, seen: &[(String, String)], day: &str) -> Result<(), String> {
+        let (steps, portrait) = dream_steps(text);
+        let at = |i: usize| seen.get(i.wrapping_sub(1));
+        // Each line it names once: two steps on one line would undo each other.
+        let mut named = std::collections::BTreeSet::new();
+        let mut name = |ids: &[usize]| ids.iter().all(|i| at(*i).is_some()) && ids.iter().all(|i| named.insert(*i));
+        let steps: Vec<Step> = steps
+            .into_iter()
+            .filter(|s| match s {
+                Step::Merge(ids, _) => name(ids),
+                Step::Old(i) | Step::Move(i, _) => name(&[*i]),
+                Step::About(..) => true,
+                Step::Ask(i, _) => at(*i).is_some(),
+            })
+            .collect();
+        let gone: usize = steps
+            .iter()
+            .map(|s| match s {
+                Step::Merge(ids, _) => ids.len() - 1,
+                Step::Old(_) | Step::Move(..) => 1,
+                _ => 0,
+            })
+            .sum();
+        // It misunderstood: putting things in order doesn't move most of them.
+        if gone > 2 && gone * 2 > seen.len() {
+            return Err("这次整理要动一大半，没有采用".into());
+        }
+        for step in &steps {
+            match step {
+                Step::Merge(ids, new) => self.merge_lines(&ids.iter().filter_map(|i| at(*i)).collect::<Vec<_>>(), new, day),
+                Step::Old(i) => {
+                    let (path, old) = &seen[*i - 1];
+                    self.put_away(path, old, day);
+                }
+                Step::Move(i, to) => {
+                    let (path, old) = &seen[*i - 1];
+                    self.move_line(path, old, to, day);
+                }
+                Step::About(path, what) => {
+                    self.set_about(path, what);
+                }
+                Step::Ask(..) => {}
+            }
+        }
+        // A note with nothing left in it is gone.
+        self.state.notes.retain(|n| !n.lines.is_empty());
+        let asks: Vec<Ask> = steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Ask(_, text) => Some(Ask { text: text.chars().take(ASK_MAX).collect(), day: day.to_owned() }),
+                _ => None,
+            })
+            .take(ASKS_MAX)
+            .collect();
+        let st = &mut self.state;
+        st.asks = asks;
+        if let Some(p) = portrait {
+            st.portrait = p.chars().take(PORTRAIT_MAX).collect();
+            st.portrait_day = day.to_owned();
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Puts the lines `which` (path, text) together into `new`, in the place of the first, as
+    /// noted on the latest of their days. Not if any of them changed meanwhile, or they are in
+    /// different notes.
+    fn merge_lines(&mut self, which: &[&(String, String)], new: &str, day: &str) {
+        let path = &which[0].0;
+        if new.is_empty() || which.iter().any(|(p, _)| p != path) {
+            return;
+        }
+        let Some(note) = self.note_mut(path) else { return };
+        let Some(found) = which.iter().map(|(_, t)| note.lines.iter().position(|l| &l.text == t)).collect::<Option<Vec<usize>>>() else {
+            return;
+        };
+        let latest = found.iter().map(|i| note.lines[*i].day.clone()).max().unwrap_or_default();
+        note.lines[found[0]] = Line { text: new.to_owned(), day: latest };
+        let rest: Vec<String> = which[1..].iter().map(|(_, t)| t.clone()).collect();
+        note.lines.retain(|l| !rest.contains(&l.text));
+        note.updated = day.to_owned();
+    }
+
+    /// Takes the line of `path` that says `old` out, to keep under 以前: it is over.
+    fn put_away(&mut self, path: &str, old: &str, day: &str) {
+        let Some(note) = self.note_mut(path) else { return };
+        let Some(i) = note.lines.iter().position(|l| l.text == old) else { return };
+        let line = note.lines.remove(i);
+        put_before(note, line);
+        note.updated = day.to_owned();
+    }
+
+    /// Takes the line of `path` that says `old` to the note at `to`, which may be new, keeping
+    /// its day.
+    fn move_line(&mut self, path: &str, old: &str, to: &str, day: &str) {
+        if path == to {
+            return;
+        }
+        let Some(note) = self.note_mut(path) else { return };
+        let Some(i) = note.lines.iter().position(|l| l.text == old) else { return };
+        let line = note.lines.remove(i);
+        note.updated = day.to_owned();
+        if self.add_line(to, &line.text, day) {
+            if let Some(moved) = self.note_mut(to).and_then(|n| n.lines.last_mut()) {
+                moved.day = line.day;
+            }
+        }
     }
 
     fn forget(&mut self) {
@@ -638,8 +815,7 @@ fn ops(text: &str) -> Vec<Op> {
         } else if let Some(rest) = line.strip_prefix('改') {
             parts(rest).and_then(|(n, what)| Some(Op::Change(number(&n)?, what)))
         } else if let Some(rest) = line.strip_prefix("删除").or_else(|| line.strip_prefix('删')) {
-            let ids: Option<Vec<usize>> = rest.split([' ', ',', '，', '、']).filter(|x| !x.trim().is_empty()).map(number).collect();
-            ids.filter(|ids| !ids.is_empty()).map(Op::Drop)
+            numbers(rest).map(Op::Drop)
         } else {
             None
         };
@@ -651,6 +827,69 @@ fn ops(text: &str) -> Vec<Op> {
         }
     }
     out
+}
+
+/// Line numbers as a model wrote them: "3 5", "3、5"; none for anything else.
+fn numbers(s: &str) -> Option<Vec<usize>> {
+    let ids: Option<Vec<usize>> = s.split([' ', ',', '，', '、', '和']).filter(|x| !x.trim().is_empty()).map(number).collect();
+    ids.filter(|ids| !ids.is_empty())
+}
+
+/// A step in putting the notes in order that a model asked for.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Lines that say one thing, as one line (or one line said better).
+    Merge(Vec<usize>, String),
+    /// A line that is over, to keep under 以前.
+    Old(usize),
+    /// A line in the wrong note, and the note it belongs in.
+    Move(usize, String),
+    /// What the note at a path is about.
+    About(String, String),
+    /// Something to ask about by itself, and the line it is about.
+    Ask(usize, String),
+}
+
+/// The steps in what a model wrote putting the notes in order (prompts.md, "dream"), and
+/// what it makes of the user: the lines under "== 画像" that are no step. Anything else is
+/// left out.
+fn dream_steps(text: &str) -> (Vec<Step>, Option<String>) {
+    let mut steps = Vec::new();
+    let mut portrait: Option<Vec<&str>> = None;
+    for raw in text.lines() {
+        let line = raw.trim().trim_start_matches(['-', '·', '*', ' ']).trim();
+        let heading = line.trim_start_matches(['=', '#', ' ']);
+        if heading.len() < line.len() && heading.trim_end_matches(['=', '#', ' ', '：', ':']) == "画像" {
+            portrait = Some(Vec::new());
+            continue;
+        }
+        let parts = |rest: &str| rest.split_once(['：', ':']).map(|(a, b)| (a.trim().to_owned(), one_line(b)));
+        // What comes before a note in brackets, or a colon: "旧 3（已经过去）".
+        let ids = |rest: &str| numbers(rest.split(['（', '(', '：', ':']).next().unwrap_or(""));
+        let found: Vec<Step> = if let Some(rest) = line.strip_prefix("说明") {
+            parts(rest).and_then(|(path, what)| Some(Step::About(note_path(&path)?, what))).into_iter().collect()
+        } else if let Some(rest) = line.strip_prefix('并') {
+            parts(rest).and_then(|(i, what)| Some(Step::Merge(numbers(&i)?, what))).into_iter().collect()
+        } else if let Some(rest) = line.strip_prefix('旧') {
+            ids(rest).unwrap_or_default().into_iter().map(Step::Old).collect()
+        } else if let Some(rest) = line.strip_prefix('移') {
+            let to = |(i, path): (&str, &str)| Some(Step::Move(number(i.trim_end_matches(['-', '=', ' ']))?, note_path(path)?));
+            rest.split_once(['→', '>']).and_then(to).into_iter().collect()
+        } else if let Some(rest) = line.strip_prefix('问') {
+            parts(rest).and_then(|(i, what)| Some(Step::Ask(number(&i)?, what))).into_iter().collect()
+        } else {
+            Vec::new()
+        };
+        if found.is_empty() {
+            if let Some(p) = portrait.as_mut().filter(|_| !line.is_empty()) {
+                p.push(raw.trim());
+            }
+        }
+        // An empty line to merge into, or say, says nothing.
+        steps.extend(found.into_iter().filter(|s| !matches!(s, Step::Merge(_, w) | Step::About(_, w) | Step::Ask(_, w) if w.is_empty())));
+    }
+    let portrait = portrait.map(|p| p.join("\n")).filter(|p| !p.is_empty() && !["无", "没有"].contains(&p.as_str()));
+    (steps, portrait)
 }
 
 // ---------------------------------------------------------------- dates
@@ -716,10 +955,12 @@ pub fn event(kind: &str, detail: &Value, day: &str) -> Reply {
             }
             s.dirty = true;
             s.expire(day);
+            reply.catch_up = s.untidy(day);
         }
         let st = &mut s.state;
         if kind == "answered" {
-            st.wonder.ignored = 0;
+            let asked = if st.wondered { &mut st.wonder } else { &mut st.follow_up };
+            asked.ignored = 0;
             s.dirty = true;
             return;
         }
@@ -950,7 +1191,7 @@ pub async fn reflect(app: AppHandle, chat: u64, history: Vec<ai::Turn>, log: Cha
                 return;
             }
         }
-        let Some((listing, seen)) = with(|s| s.numbered()) else { return };
+        let Some((listing, seen)) = with(|s| s.numbered(false)) else { return };
         let ask = ai::fill(ai::inner("reflect"), &[("{私事}", private_rule(&config)), ("{笔记}", &listing)]);
         let answer = match &last {
             Some(last) if !outside && answered => ai::ask_after(&config.ai, last, &history, &ask).await,
@@ -1043,7 +1284,7 @@ pub enum Why {
     Night,
     /// The first sleep of a nap window: it only dreams.
     Nap,
-    /// A new day began with the notes in no order (the pet wasn't asleep that night).
+    /// A new day began with the notes to put in order (the pet wasn't asleep that night).
     CatchUp,
     /// The settings page's button: goes ahead even with little new.
     Manual,
@@ -1064,9 +1305,11 @@ fn dreaming(app: &AppHandle, on: bool) {
     app.emit_to("main", "dream", on).or_log("emit dream");
 }
 
-/// The pet sleeps on the day: with something new to dream about it dreams.
+/// The pet sleeps on the day: with something new to dream about it dreams, and once a day at
+/// most the notes are put in order if they need it (`Store::untidy`).
 pub async fn dream(app: AppHandle, day: String, why: Why) {
-    if !on(&cfg()) {
+    let config = cfg();
+    if !on(&config) {
         return;
     }
     let _running = Running::new();
@@ -1078,26 +1321,71 @@ pub async fn dream(app: AppHandle, day: String, why: Why) {
     } else {
         None
     };
-    let fresh = with(|s| {
+    let (fresh, ask) = with(|s| {
         s.expire(&day);
+        let ask = match why {
+            Why::Manual => !s.state.notes.is_empty(),
+            Why::Nap => false,
+            Why::Night | Why::CatchUp => s.untidy(&day),
+        };
         s.dirty |= s.state.fresh;
-        std::mem::take(&mut s.state.fresh)
+        (std::mem::take(&mut s.state.fresh), ask)
     })
     .unwrap_or_default();
-    if !fresh && manual.is_none() {
+    if !fresh && !ask {
         return;
     }
     dreaming(&app, true);
+    let result = if ask { tidy(&config, &day).await } else { Ok(()) };
     dreaming(&app, false);
     // Before the page hears of it.
     drop(manual);
-    changed(&app);
+    match result {
+        Err(e) if !e.is_empty() => fail(&app, e),
+        _ => changed(&app),
+    }
+}
+
+/// Has the model go over all the notes once, the way Claude's memory is gone over: lines that
+/// say one thing put together, those that are over put away, those in the wrong note moved,
+/// nothing new added. It says what to change by line number rather than writing them all
+/// again. Then what it makes of the user, and what to ask about in the days to come.
+async fn tidy(config: &Config, day: &str) -> Result<(), String> {
+    let forgets = FORGETS.load(Ordering::SeqCst);
+    let Some((listing, seen, portrait, days)) = with(|s| {
+        let (listing, seen) = s.numbered(true);
+        (listing, seen, s.state.portrait.clone(), known(&s.state.bond, day))
+    }) else {
+        return Err(String::new());
+    };
+    let portrait = if portrait.is_empty() { "（还没写过）".to_owned() } else { portrait };
+    let system = ai::fill(ai::inner("dream"), &[("{日期}", day), ("{天数}", &days.to_string()), ("{画像}", &portrait)]);
+    let text = ai::complete(&config.ai, &system, &listing).await?;
+    // Turned off meanwhile.
+    if !on(&cfg()) {
+        return Err(String::new());
+    }
+    with(|s| {
+        if FORGETS.load(Ordering::SeqCst) != forgets {
+            return Err(String::new());
+        }
+        // Not asked again until something else changes, either way.
+        s.state.changes = 0;
+        s.tidy(&text, &seen, day)?;
+        let st = &mut s.state;
+        st.last_dream = day.to_owned();
+        st.last_tidied = crate::epoch_ms();
+        st.last_error.clear();
+        s.save();
+        Ok(())
+    })
+    .unwrap_or(Err(String::new()))
 }
 
 // ---------------------------------------------------------------- topics and settings
 
-/// Something to bring up by itself on `day`: with `wonder`, a question about the user while
-/// it knows little.
+/// Something to bring up by itself on `day`: what it picked to ask about the last time it put
+/// the notes in order, or, with `wonder`, a question about the user while it knows little.
 pub fn topic(day: &str, wonder: bool) -> Option<String> {
     let config = cfg();
     if !on(&config) || !config.memory.proactive {
@@ -1133,6 +1421,8 @@ pub fn snapshot(day: &str) -> Value {
             "lastDream": st.last_dream,
             "lastTidied": st.last_tidied,
             "lastError": st.last_error,
+            "portrait": st.portrait,
+            "portraitDay": st.portrait_day,
             "dreaming": MANUAL.load(Ordering::SeqCst),
             // The note deleted in the settings that "undo" brings back.
             "undo": s.dropped.as_ref().map(|n| n.path.clone()),
@@ -1238,7 +1528,7 @@ mod tests {
 
     /// Applies what a model wrote, having seen the notes as they are.
     fn look_back(s: &mut Store, text: &str, day: &str) -> u32 {
-        let (_, seen) = s.numbered();
+        let (_, seen) = s.numbered(false);
         s.apply(text, &seen, day)
     }
 
@@ -1292,7 +1582,7 @@ mod tests {
         assert_eq!(look_back(&mut s, "删 1\n加 关于用户：在做手机游戏\n删 2", TODAY), 3);
         assert_eq!(notes(&s), ["关于用户: 在做手机游戏"]);
         // Numbers that are no line, and lines changed since it looked, are left alone.
-        let (_, seen) = s.numbered();
+        let (_, seen) = s.numbered(false);
         s.state.notes[0].lines[0].text = "改过了".into();
         assert_eq!(s.apply("改 1：别的\n删 1\n删 9\n改 0：x", &seen, TODAY), 0);
         assert_eq!(notes(&s), ["关于用户: 改过了"]);
@@ -1326,6 +1616,9 @@ mod tests {
         // Without tools to read them with, all of them.
         let whole = s.told(true);
         assert!(whole.contains("习惯/作息（几点睡）：\n- 常熬夜") && !whole.contains("memory_read") && !whole.contains("新记的"));
+        // What it makes of the user goes first.
+        (s.state.portrait, s.state.portrait_day) = ("在做独立游戏的人。".into(), "2026-12-02".into());
+        assert!(s.told(false).starts_with("你眼里的对方（2026-12-02 整理笔记时写的）：\n在做独立游戏的人。\n关于用户："));
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
@@ -1405,6 +1698,86 @@ mod tests {
         let things: Vec<String> = (0..KNOWS_FEW).map(|i| format!("加 习惯/杂：第 {i} 件")).collect();
         look_back(&mut s, &things.join("\n"), TODAY);
         assert!(!asked(&mut s, "2027-01-30"));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn dream_steps_are_read_however_written() {
+        use Step::*;
+        let text = "并 1 2：在用 Godot 做独立游戏\n- 旧 3（已经过去）\n移 4 → 习惯/吃\n说明 在忙/搬家：月底搬家\n\n== 画像 ==\n在做独立游戏的人。\n常熬夜。\n问 5：搬家准备得怎么样啦？\n并 6：\n问 7：\n问题是什么呢";
+        let (steps, portrait) = dream_steps(text);
+        let want = [
+            Merge(vec![1, 2], "在用 Godot 做独立游戏".into()),
+            Old(3),
+            Move(4, "习惯/吃".into()),
+            About("在忙/搬家".into(), "月底搬家".into()),
+            Ask(5, "搬家准备得怎么样啦？".into()),
+        ];
+        assert_eq!(steps, want);
+        // What is no step after the heading is the portrait.
+        assert_eq!(portrait.as_deref(), Some("在做独立游戏的人。\n常熬夜。\n问题是什么呢"));
+        assert_eq!(dream_steps("无"), (vec![], None));
+        assert_eq!(dream_steps("旧 3 5").0, [Old(3), Old(5)]);
+        assert_eq!(dream_steps("移 2 -> 人/妈妈\n## 画像\n无").0, [Move(2, "人/妈妈".into())]);
+        assert_eq!(dream_steps("## 画像\n无").1, None);
+    }
+
+    #[test]
+    fn putting_notes_in_order_adds_nothing_new() {
+        let mut s = store_in("tidy");
+        let noted = "加 关于用户：在做独立游戏\n加 关于用户：用 Godot\n加 在忙/近况：12-01 面试\n加 在忙/近况：不吃香菜\n\
+                     加 在忙/搬家：月底搬家\n加 我们：一起熬过夜\n加 我们：一起修过 bug";
+        look_back(&mut s, noted, "2026-12-01");
+        let (_, seen) = s.numbered(true);
+        let text = "并 1 2：在用 Godot 做独立游戏\n旧 3\n移 4 → 习惯/吃\n== 画像\n在做独立游戏的人。\n问 5：搬家顺利吗？\n问 1：a\n问 2：b";
+        s.tidy(text, &seen, TODAY).unwrap();
+        let tidied = ["关于用户: 在用 Godot 做独立游戏", "在忙/搬家: 月底搬家", "我们: 一起熬过夜 | 一起修过 bug", "习惯/吃: 不吃香菜"];
+        assert_eq!(notes(&s), tidied);
+        // Moved and put together, as noted on the day they were.
+        assert!(s.state.notes.iter().all(|n| n.lines.iter().all(|l| l.day == "2026-12-01")));
+        assert_eq!((s.state.portrait.as_str(), s.state.portrait_day.as_str()), ("在做独立游戏的人。", TODAY));
+        let asks: Vec<&str> = s.state.asks.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!(asks, ["搬家顺利吗？", "a"]);
+        // A line named twice is taken once; lines of different notes aren't put together; one
+        // changed meanwhile stays as it is now. What to ask is picked anew.
+        let (_, seen) = s.numbered(true);
+        s.state.notes[3].lines[0].text = "改过了".into();
+        s.tidy("并 1 2：x\n旧 1\n旧 5", &seen, TODAY).unwrap();
+        assert_eq!(notes(&s)[..3], tidied[..3]);
+        assert_eq!(notes(&s)[3], "习惯/吃: 改过了");
+        assert!(s.state.portrait == "在做独立游戏的人。" && s.state.asks.is_empty());
+        // Most of it moved is a misunderstanding.
+        let (_, seen) = s.numbered(true);
+        let before = notes(&s);
+        assert!(s.tidy("旧 1\n旧 2\n移 3 → 习惯/玩", &seen, TODAY).is_err());
+        assert_eq!(notes(&s), before);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn notes_are_put_in_order_when_changed_or_every_few_days() {
+        let mut s = store_in("untidy");
+        assert!(!s.untidy(TODAY));
+        look_back(&mut s, "加 我们：一起熬过夜", "2026-12-01");
+        assert!(s.untidy(TODAY));
+        (s.state.changes, s.state.last_dream) = (0, "2026-12-03".into());
+        assert!(!s.untidy(TODAY) && !s.untidy("2026-12-05") && s.untidy("2026-12-06"));
+        s.state.changes = 1;
+        assert!(!s.untidy("2026-12-03") && s.untidy(TODAY));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn it_asks_what_it_picked_while_that_is_fresh() {
+        let mut s = store_in("asks");
+        let ask = |text: &str| Ask { text: text.into(), day: "2026-12-01".into() };
+        s.state.asks = vec![ask("a"), ask("b"), ask("c")];
+        assert_eq!(s.topic("2026-12-02", false).as_deref(), Some("a"));
+        // A day apart; and a few days on, it is over.
+        assert_eq!(s.topic("2026-12-02", false), None);
+        assert_eq!(s.topic("2026-12-03", false).as_deref(), Some("b"));
+        assert_eq!(s.topic(TODAY, false), None);
+        assert!(s.state.asks.is_empty() && !s.state.wondered);
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 

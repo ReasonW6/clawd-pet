@@ -1653,6 +1653,10 @@ async function showMemory() {
   $("memory-counts").textContent = memory.met ? `一起过了 ${memory.days} 天 · 聊过 ${memory.chats} 次 · 一起完成了 ${memory.tasks} 个任务` : "打开记忆后，从下一次见面开始算";
   $("memory-milestones-row").hidden = !memory.milestones.length;
   $("memory-milestones").textContent = memory.milestones.map((m) => `${m.name}（${m.day}）`).join("、");
+  // Written when the notes are put in order; read only.
+  $("memory-portrait-card").hidden = !memory.portrait;
+  $("memory-portrait").textContent = memory.portrait || "";
+  $("memory-portrait-day").textContent = memory.portraitDay ? `${memory.portraitDay} 整理笔记时写的，聊天时它会带着` : "";
   showKinds(on);
   if (kindShown) showKind(kindShown);
   if (notePath) showNote(on);

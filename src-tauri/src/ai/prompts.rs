@@ -539,6 +539,7 @@ mod tests {
             "toolMemory",
             "reflect",
             "reflectAlone",
+            "dream",
             "shorten",
         ];
         let keys: Vec<&str> = parsed().iter().map(|p| p.key.as_str()).collect();
@@ -546,7 +547,7 @@ mod tests {
         assert_eq!(keys.len(), USED.len());
         assert!(parsed().iter().all(|p| !p.text.trim().is_empty() && !p.name.is_empty() && !p.when.is_empty()));
         // The pet's own aren't shown as the chat's.
-        assert!(prompts().iter().all(|p| p.group != INNER) && prompts().len() + 3 == parsed().len());
+        assert!(prompts().iter().all(|p| p.group != INNER) && prompts().len() + 4 == parsed().len());
         assert!(inner("shorten").contains("{字数}") && inner("reflect").contains("{笔记}"));
     }
 
