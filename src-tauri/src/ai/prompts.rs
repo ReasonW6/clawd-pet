@@ -395,7 +395,6 @@ pub fn system_prompt(ai: &AiConfig, persona: &str, facts: &Facts, setting: bool,
     }
     blocks.push(s);
     if remembers {
-        blocks.push(p("notes").to_owned());
         // {关系} and {今天} were in this until they went to the chat's own part, and may still
         // be in a rewrite; {待整理} before that.
         let vars = [("{笔记}", facts.memory), ("{关系}", ""), ("{今天}", ""), ("{待整理}", "")];
@@ -525,7 +524,6 @@ mod tests {
             "memoryQuery",
             "nickname",
             "birthday",
-            "notes",
             "memory",
             "now",
             "bond",
@@ -538,6 +536,9 @@ mod tests {
             "toolSearch",
             "toolFetch",
             "toolSetting",
+            "toolMemory",
+            "reflect",
+            "reflectAlone",
             "shorten",
         ];
         let keys: Vec<&str> = parsed().iter().map(|p| p.key.as_str()).collect();
@@ -545,8 +546,8 @@ mod tests {
         assert_eq!(keys.len(), USED.len());
         assert!(parsed().iter().all(|p| !p.text.trim().is_empty() && !p.name.is_empty() && !p.when.is_empty()));
         // The pet's own aren't shown as the chat's.
-        assert!(prompts().iter().all(|p| p.group != INNER) && prompts().len() + 1 == parsed().len());
-        assert!(inner("shorten").contains("{字数}"));
+        assert!(prompts().iter().all(|p| p.group != INNER) && prompts().len() + 3 == parsed().len());
+        assert!(inner("shorten").contains("{字数}") && inner("reflect").contains("{笔记}"));
     }
 
     #[test]

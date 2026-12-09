@@ -1471,6 +1471,7 @@ a.link[hidden] {
 
 #ai-instructions,
 #ai-persona-prompt,
+#memory-text,
 .prompt-part textarea {
   box-sizing: border-box;
   width: 100%;
@@ -1488,12 +1489,14 @@ a.link[hidden] {
 }
 
 #ai-persona-prompt,
-#ai-instructions {
+#ai-instructions,
+#memory-text {
   min-height: 120px;
 }
 
 #ai-instructions:focus,
 #ai-persona-prompt:focus,
+#memory-text:focus,
 .prompt-part textarea:focus {
   border-color: var(--clawd);
 }
@@ -1585,19 +1588,9 @@ a.back {
   cursor: pointer;
 }
 
-/* What it remembers: the kind, then a line each, changed in place. */
-.memory-list::before {
-  content: attr(data-name);
-  display: block;
-  padding: 9px 14px 5px;
+/* What it remembers: a row a kind, a row a note, then a note's lines with their days. */
+.memory-none b {
   color: var(--muted);
-  font-size: 12px;
-}
-
-/* Lists with nothing in them aren't shown: the line goes between those that are. */
-.memory-list:not(:empty) ~ .memory-list:not(:empty),
-#memory-cards + .row {
-  border-top: 1px solid var(--line);
 }
 
 .memory-empty {
@@ -1607,20 +1600,21 @@ a.back {
   font-size: 12px;
 }
 
-.memory-list .memory-over {
-  flex: none;
-  color: #c0392b;
+.memory-dropped {
+  color: var(--muted);
+  font-size: 12px;
 }
 
-.memory-list .item {
+#memory-lines .item,
+#memory-before-lines .item {
   align-items: baseline;
   background: none;
-  border: 0;
-  padding-top: 3px;
-  padding-bottom: 3px;
 }
 
-.memory-list small {
+#memory-lines small,
+#memory-before-lines small,
+#memory-note-updated {
+  flex: none;
   color: var(--muted);
   font-size: 12px;
 }
@@ -1628,31 +1622,39 @@ a.back {
 .memory-text {
   flex: 1;
   min-width: 0;
-  min-height: 1.5em;
-  border-radius: 4px;
-  outline: none;
   overflow-wrap: anywhere;
 }
 
-.memory-text:focus {
-  box-shadow: 0 0 0 2px var(--clawd);
+#memory-before-lines .memory-text {
+  color: var(--muted);
 }
 
-.memory-list .icon {
-  opacity: 0;
+#memory-text-note.over {
+  color: #c0392b;
 }
 
-.memory-list .item:hover .icon,
-.memory-list .icon:focus-visible {
-  opacity: 1;
+#memory-note-foot span {
+  display: flex;
+  gap: 6px;
 }
 
-.memory-add {
-  margin-right: 6px;
+.memory-before > summary {
+  padding: 9px 14px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
 }
 
-#memory-undo {
-  margin-left: auto;
+.memory-before[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+#memory-write[hidden],
+#memory-lines[hidden],
+#memory-note-foot[hidden],
+#memory-before[hidden],
+#memory-note-foot button[hidden] {
+  display: none;
 }
 
 /* Under the button that tidies, to the second. */
@@ -1665,10 +1667,6 @@ a.back {
 }
 
 #memory-last:empty {
-  display: none;
-}
-
-#memory-undo[hidden] {
   display: none;
 }
 
@@ -1699,6 +1697,7 @@ button.danger:hover {
 
 /* Asks for a second click before deleting. */
 #memory-forget.armed,
+#memory-drop.armed,
 #ai-persona-delete.armed,
 #ai-provider-delete.armed {
   border-style: solid;

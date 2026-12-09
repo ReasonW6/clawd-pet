@@ -257,7 +257,7 @@ for (const tab of document.querySelectorAll("nav button")) {
 }
 
 for (const back of document.querySelectorAll("a.back")) {
-  back.onclick = () => showTab(back.dataset.back);
+  back.onclick = () => showTab(back.dataset.back, back.dataset.under);
 }
 
 // The links between pages have no href, so Tab and Enter reach them this way.
@@ -1285,7 +1285,7 @@ const PROMPT_NOW = {
 };
 
 /** What parts that are no longer sent were called, for showing the user's rewrites of them. */
-const RETIRED_NAMES = {};
+const RETIRED_NAMES = { notes: "怎么记事" };
 
 /** A part that goes out either way, so that emptied is its default again. */
 const keptPart = (p) => p.group === "工具说明" || p.key === "identity";
@@ -1617,35 +1617,55 @@ let memory = null;
 let forgetTimer;
 /** The button's dream is under way (its call comes back when it is over). */
 let dreaming = false;
+/** The kind the kind page shows, and the note (its path) the note page shows. */
+let kindShown = null;
+let notePath = null;
+let dropTimer;
+
+/** The kinds of note, as memory.rs keeps them: one note each, or many under a name
+ *  ("习惯/作息"). */
+const NOTE_KINDS = [
+  { path: "关于用户", name: "关于你", about: "你是谁、做什么" },
+  { path: "偏好", name: "偏好", about: "你希望它怎么说话、怎么做事" },
+  { path: "习惯", name: "习惯和喜好", about: "作息、口味、爱好、常聊的", many: true },
+  { path: "在忙", name: "在忙的事", about: "正在做的事，打算、日子和进展", many: true },
+  { path: "人", name: "身边的人", about: "你身边的人，按关系称呼", many: true },
+  { path: "我们", name: "我们之间", about: "你们之间的事、共同的梗" },
+];
+
+/** As long as a line can be (`LINE_MAX` in memory.rs). */
+const LINE_MAX = 100;
+
+const kindOf = (path) => NOTE_KINDS.find((k) => (k.many ? path.startsWith(`${k.path}/`) : path === k.path));
+const notesOf = (kind) => memory.notes.filter((n) => kindOf(n.path) === kind);
+/** A note's name: what is after the slash, or its kind's. */
+const noteName = (path) => (path.includes("/") ? path.slice(path.indexOf("/") + 1) : (kindOf(path)?.name ?? path));
+const memoryOn = () => config.ai.enabled && config.memory.enabled;
 
 async function showMemory() {
   memory = await invoke("memory_get", { day: memDay() });
   if (!memory) return;
-  const on = config.ai.enabled && config.memory.enabled;
-  $("memory-summary").textContent = !on
-    ? "还没打开"
-    : memory.met
-      ? `认识第 ${memory.known} 天 · 记着 ${memory.cards.length} 件事`
-      : "还什么都没记";
+  const on = memoryOn();
+  const things = memory.notes.reduce((n, note) => n + note.lines.length, 0);
+  $("memory-summary").textContent = !on ? "还没打开" : memory.met ? `认识第 ${memory.known} 天 · 记着 ${things} 件事` : "还什么都没记";
   $("memory-off").hidden = on;
   $("memory-known").textContent = memory.met ? `认识第 ${memory.known} 天` : "还不认识呢";
-  $("memory-counts").textContent = memory.met ? `一起过了 ${memory.days} 天 · 聊过 ${memory.chats} 次 · 一起完成了 ${memory.tasks} 个任务${memory.again ? ` · 最近 30 天又教了它 ${memory.again} 次` : ""}` : "打开记忆后，从下一次见面开始算";
+  $("memory-counts").textContent = memory.met ? `一起过了 ${memory.days} 天 · 聊过 ${memory.chats} 次 · 一起完成了 ${memory.tasks} 个任务` : "打开记忆后，从下一次见面开始算";
   $("memory-milestones-row").hidden = !memory.milestones.length;
   $("memory-milestones").textContent = memory.milestones.map((m) => `${m.name}（${m.day}）`).join("、");
-  // Not while the user is writing in one.
-  if (!$("memory-cards").contains(document.activeElement)) showCards(on);
-  // Only while there is one to bring back: the backend keeps the last one dropped.
-  $("memory-undo").hidden = !(on && memory.undo);
+  showKinds(on);
+  if (kindShown) showKind(kindShown);
+  if (notePath) showNote(on);
   $("memory-last").textContent = on ? lastTidied(memory) : "";
   $("memory-error").hidden = !memory.lastError;
-  $("memory-error").textContent = memory.lastError ? `上次整理没成功：${memory.lastError}` : "";
+  $("memory-error").textContent = memory.lastError ? `上次没成功：${memory.lastError}` : "";
   // Also one asked for before the page was reopened.
   const busy = dreaming || memory.dreaming;
   $("memory-dream").textContent = busy ? "整理中…" : "现在整理一次";
   $("memory-dream").disabled = busy || !on;
 }
 
-/** When the cards were last put in order, to the second; only the day for a tidy from
+/** When the notes were last put in order, to the second; only the day for a tidy from
  *  before the time was kept. */
 function lastTidied(memory) {
   if (!memory.lastTidied) return memory.lastDream ? `上次整理：${memory.lastDream}` : "还没整理过";
@@ -1654,85 +1674,125 @@ function lastTidied(memory) {
   return `上次整理：${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-/** As long as a card can be (`CARD_MAX` in memory.rs). */
-const CARD_MAX = 100;
-
-const CARD_KINDS = [
-  ["rule", "规矩"],
-  ["about", "关于你"],
-  ["plan", "接下来的事"],
-  ["us", "你们之间"],
-  ["recent", "最近"],
-];
-
-/** What it remembers, by kind. Off, nothing would keep what is changed in it. */
-function showCards(on) {
-  const box = $("memory-cards");
-  box.replaceChildren();
-  if (!memory.cards.length) {
-    box.append(el("p", "memory-empty", on ? "还什么都没记。聊着聊着它会记下来，也可以点下面自己加。" : "还什么都没记。"));
-  }
-  for (const [kind, name] of CARD_KINDS) {
-    const list = el("div", "list memory-list");
-    list.dataset.kind = kind;
-    list.dataset.name = name;
-    // The latest first.
-    for (const c of memory.cards.filter((c) => c.kind === kind).reverse()) list.append(memoryCard(c, on));
-    box.append(list);
-  }
-  for (const b of document.querySelectorAll(".memory-add")) b.disabled = !on;
+/** A row that opens a page; made here, so it gets the keys the ones in the page get. */
+function moreRow(name, about, open) {
+  const row = el("a", "row more");
+  const text = el("span", "text");
+  text.append(el("b", "", name), el("small", "", about));
+  row.append(text, el("i", "chevron right"));
+  row.tabIndex = 0;
+  row.onclick = open;
+  row.onkeydown = (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    open();
+  };
+  return row;
 }
 
-/** A card to change by its text; one without an id is new, and kept once it says something. */
-function memoryCard(c, on) {
-  const row = el("div", "item");
-  const text = el("div", "memory-text", c.text);
-  text.contentEditable = on ? "plaintext-only" : "false";
-  text.spellcheck = false;
-  text.setAttribute("role", "textbox");
-  text.setAttribute("aria-label", "记得的事");
-  // One line: a line break would make it two cards to the chat, and one it can't forget.
-  const written = () => text.textContent.replace(/\s+/g, " ").trim();
-  const about = [];
-  if (c.due) about.push(c.ask ? `${c.due} 之后会问：${c.ask}` : c.due);
-  if (c.again?.length) about.push(`又提醒过它 ${c.again.length} 次`);
-  row.title = about.join("，");
-  if (c.due) row.append(el("small", "", c.due.slice(5)));
-  // What doesn't fit on a card isn't kept: said while writing, not found out after.
-  const over = el("small", "memory-over");
-  over.hidden = true;
-  row.append(text, over);
-  text.oninput = () => {
-    const n = [...written()].length;
-    over.hidden = n <= CARD_MAX;
-    over.textContent = `${n}/${CARD_MAX}，多出来的存不下`;
-  };
-  text.onkeydown = (e) => {
-    if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
-    e.preventDefault();
-    if (e.key === "Escape") text.textContent = c.text;
-    text.blur();
-  };
-  text.onblur = () => {
-    const said = written();
-    if (c.id && said && said !== c.text) editMemory({ op: "change", id: c.id, text: said });
-    else if (!c.id && said) {
-      // Once: until the page shows it again, it has no id to change it by.
-      text.contentEditable = "false";
-      editMemory({ op: "add", kind: c.kind, text: said, day: memDay() });
-    } else showMemory();
-  };
-  if (on && c.id) {
-    row.append(
-      removeButton(() => {
-        $("memory-undo").hidden = false;
-        // Taking the focus along, which would keep the cards from being shown again.
-        row.remove();
-        editMemory({ op: "drop", id: c.id });
-      }),
-    );
+/** What it remembers, a row a kind; the note deleted last, to bring back. */
+function showKinds(on) {
+  const box = $("memory-kinds");
+  box.replaceChildren();
+  for (const kind of NOTE_KINDS) {
+    const notes = notesOf(kind);
+    if (!notes.length) {
+      const row = el("div", "row memory-none");
+      const text = el("span", "text");
+      text.append(el("b", "", kind.name), el("small", "", `还没有 · ${kind.about}`));
+      row.append(text);
+      box.append(row);
+      continue;
+    }
+    const lines = notes.reduce((n, note) => n + note.lines.length, 0);
+    const about = kind.many ? `${notes.length} 条笔记：${notes.map((n) => noteName(n.path)).join("、")}` : `${lines} 件事 · ${kind.about}`;
+    box.append(moreRow(kind.name, about, () => (kind.many ? openKind(kind) : openNote(notes[0].path))));
   }
+  // Only while there is one to bring back: the backend keeps the last one deleted.
+  if (on && memory.undo) {
+    const row = el("div", "row");
+    row.append(el("small", "memory-dropped", `删掉了「${noteName(memory.undo)}」`));
+    const undo = el("button", "ghost", "撤销删除");
+    undo.onclick = () => {
+      row.remove();
+      editMemory({ op: "undo" });
+    };
+    row.append(undo);
+    box.append(row);
+  }
+}
+
+function openKind(kind) {
+  kindShown = kind;
+  showKind(kind);
+  showTab("memory-kind", "ai");
+}
+
+/** The notes of a kind that has many. */
+function showKind(kind) {
+  $("memory-kind-name").textContent = kind.name;
+  $("memory-kind-about").textContent = kind.about;
+  const box = $("memory-notes");
+  box.replaceChildren();
+  for (const n of notesOf(kind)) {
+    const about = [n.about, `${n.lines.length} 件事`, n.updated && `${n.updated.slice(5)} 更新`].filter(Boolean).join(" · ");
+    box.append(moreRow(noteName(n.path), about, () => openNote(n.path)));
+  }
+  if (!box.childElementCount) box.append(el("p", "memory-empty", "这一类还没有笔记。"));
+}
+
+function openNote(path) {
+  notePath = path;
+  const kind = kindOf(path);
+  if (kind?.many) openKind(kind);
+  closeWrite();
+  disarmDrop();
+  showNote(memoryOn());
+  showTab("memory-note", "ai");
+}
+
+/** The note `notePath` names, a line a thing, with its day; what it said before folded. */
+function showNote(on) {
+  const note = memory.notes.find((n) => n.path === notePath);
+  if (!note) {
+    // Gone meanwhile (deleted, or all forgotten): back to the kinds, where it can be undone.
+    notePath = null;
+    if ($("tab-memory-note").classList.contains("active")) showTab("memory", "ai");
+    return;
+  }
+  // Not while the user is writing in it.
+  if (!$("memory-write").hidden) return;
+  const kind = kindOf(note.path);
+  const back = $("memory-note-back");
+  back.dataset.back = kind?.many ? "memory-kind" : "memory";
+  back.textContent = `‹ ${kind?.many ? kind.name : "记忆"}`;
+  $("memory-note-name").textContent = noteName(note.path);
+  $("memory-note-about").textContent = note.about;
+  $("memory-lines").replaceChildren(...note.lines.map(lineRow));
+  $("memory-note-updated").textContent = note.updated ? `${note.updated} 更新` : "";
+  $("memory-edit").hidden = !on;
+  $("memory-drop").hidden = !on;
+  $("memory-before").hidden = !note.before.length;
+  // The latest first.
+  $("memory-before-lines").replaceChildren(...[...note.before].reverse().map(lineRow));
+}
+
+function lineRow(line) {
+  const row = el("div", "item");
+  row.append(el("span", "memory-text", line.text), el("small", "", line.day.slice(5)));
   return row;
+}
+
+function closeWrite() {
+  $("memory-write").hidden = true;
+  $("memory-lines").hidden = false;
+  $("memory-note-foot").hidden = false;
+}
+
+function disarmDrop() {
+  clearTimeout(dropTimer);
+  $("memory-drop").classList.remove("armed");
+  $("memory-drop").textContent = "删除这条笔记";
 }
 
 /** The page shows it again once it is done (the "memory" event). */
@@ -1740,17 +1800,43 @@ const editMemory = (edit) => invoke("memory_edit", { edit });
 
 function initMemory() {
   $("memory-open").onclick = () => showTab("memory", "ai");
-  for (const b of document.querySelectorAll(".memory-add")) {
-    b.onclick = () => {
-      document.querySelector(".memory-empty")?.remove();
-      const row = memoryCard({ kind: b.dataset.kind, text: "" }, true);
-      document.querySelector(`.memory-list[data-kind="${b.dataset.kind}"]`).prepend(row);
-      row.querySelector(".memory-text").focus();
-    };
-  }
-  $("memory-undo").onclick = () => {
-    $("memory-undo").hidden = true;
-    editMemory({ op: "undo" });
+  $("memory-edit").onclick = () => {
+    const note = memory.notes.find((n) => n.path === notePath);
+    if (!note) return;
+    $("memory-text").value = note.lines.map((l) => l.text).join("\n");
+    $("memory-text").dispatchEvent(new Event("input"));
+    $("memory-write").hidden = false;
+    $("memory-lines").hidden = true;
+    $("memory-note-foot").hidden = true;
+    $("memory-text").focus();
+  };
+  // What doesn't fit on a line isn't kept: said while writing, not found out after.
+  $("memory-text").oninput = () => {
+    const long = $("memory-text").value.split("\n").findIndex((l) => [...l.trim()].length > LINE_MAX);
+    $("memory-text-note").textContent = long < 0 ? `一行一件事，每行最多 ${LINE_MAX} 字` : `第 ${long + 1} 行超过 ${LINE_MAX} 字，多出来的存不下`;
+    $("memory-text-note").classList.toggle("over", long >= 0);
+  };
+  $("memory-cancel").onclick = () => {
+    closeWrite();
+    showNote(memoryOn());
+  };
+  $("memory-save").onclick = () => {
+    const lines = $("memory-text").value.split("\n").map((l) => l.trim()).filter(Boolean);
+    closeWrite();
+    // Written empty, it is deleted, and can be brought back.
+    editMemory({ op: "write", path: notePath, lines, day: memDay() });
+  };
+  $("memory-drop").onclick = () => {
+    const b = $("memory-drop");
+    if (!b.classList.contains("armed")) {
+      b.classList.add("armed");
+      b.textContent = "再点一次删除";
+      clearTimeout(dropTimer);
+      dropTimer = setTimeout(disarmDrop, 2500);
+      return;
+    }
+    disarmDrop();
+    editMemory({ op: "drop", path: notePath });
   };
   $("memory-dream").onclick = () => {
     $("memory-dream").textContent = "整理中…";
@@ -1768,7 +1854,6 @@ function initMemory() {
       return;
     }
     disarmForget();
-    $("memory-undo").hidden = true;
     editMemory({ op: "forget" });
   };
   // Switching memory on or off changes what the page says.
@@ -1780,7 +1865,7 @@ function initMemory() {
 function dreamDone() {
   dreaming = false;
   $("memory-dream").textContent = "现在整理一次";
-  $("memory-dream").disabled = !(config.ai.enabled && config.memory.enabled);
+  $("memory-dream").disabled = !memoryOn();
 }
 
 function disarmForget() {

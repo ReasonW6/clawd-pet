@@ -196,11 +196,14 @@ pub struct MemoryConfig {
     pub enabled: bool,
     /// Bring up what it remembers in its own bubbles now and then.
     pub proactive: bool,
+    /// Also remember private things the user tells of (health, beliefs...), which it
+    /// otherwise leaves out.
+    pub sensitive: bool,
 }
 
 impl Default for MemoryConfig {
     fn default() -> Self {
-        Self { enabled: false, proactive: true }
+        Self { enabled: false, proactive: true, sensitive: false }
     }
 }
 

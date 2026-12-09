@@ -6,7 +6,7 @@ use super::providers::Reasoning::{Anthropic as Claude, Budget, Effort, OpenRoute
 use super::providers::{Search, Wire};
 use super::speaker::Speaker;
 use super::target::{client, Target};
-use super::tools::{exa_tools, reads_links, setting_input, Kit, SETTING_TOOL, TOOL};
+use super::tools::{exa_tools, memory_input, reads_links, setting_input, Kit, MEMORY_TOOL, SETTING_TOOL, TOOL};
 use super::{usage, COUNTS};
 use crate::lock::Locked;
 use serde_json::{json, Value};
@@ -155,6 +155,9 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
     }
     if kit.setting {
         list.push(json!({ "type": "function", "function": { "name": SETTING_TOOL, "description": tool_part(&t.edits, "toolSetting"), "parameters": setting_input() } }));
+    }
+    if kit.memory {
+        list.push(json!({ "type": "function", "function": { "name": MEMORY_TOOL, "description": tool_part(&t.edits, "toolMemory"), "parameters": memory_input() } }));
     }
     if search {
         match t.search {
@@ -403,6 +406,9 @@ async fn anthropic_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, 
     }
     if kit.setting {
         list.push(json!({ "name": SETTING_TOOL, "description": tool_part(&t.edits, "toolSetting"), "input_schema": setting_input() }));
+    }
+    if kit.memory {
+        list.push(json!({ "name": MEMORY_TOOL, "description": tool_part(&t.edits, "toolMemory"), "input_schema": memory_input() }));
     }
     if kit.search && t.search == Search::Anthropic {
         // The plain version: the newer one filters results with code first, which takes

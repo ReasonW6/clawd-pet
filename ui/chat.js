@@ -83,8 +83,8 @@ export function openChat(opener = "") {
   pet.attend();
   // looked: it has looked at the screen, so links aren't opened for the rest of the chat.
   // log: the whole chat, which history (sent as context) is only the end of, for memory
-  // to go over when something in it wasn't noted down; searched: it went online at some
-  // point. today, day: the day it started, which stays what the model is told.
+  // to go over once it closes; searched: it went online at some point. today, day: the day
+  // it started, which stays what the model is told.
   const started = { today: pet.todayText(), day: pet.memDay(), saidAt: 0 };
   chat = { seq: ++chatSeq, req: 0, history: [], stack: [], phase: "idle", reply: null, quietSince: now(), looked: false, opener, log: [], searched: false, ...started };
   if (opener) addMsg("ai").body.append(el("div", "text", opener));
@@ -111,15 +111,18 @@ export function chatPoke() {
 /** Turns of a chat kept in its log. */
 const CHAT_LOG_MAX = 60;
 
-/** The chat is closing: memory goes over it if something wasn't noted down, which it knows
- *  by itself. */
-function mergeChat() {
-  if (!pet.memOn() || !chat.log.length) return;
-  invoke("memory_merge", {
+/** The chat is closing: memory goes over it once for what to remember, if anything was said
+ *  and answered. With the chat as it was sent along up to the last reply, so that it is asked
+ *  where the provider has the chat cached; with only the user's words where replies may tell
+ *  what was on the screen or on a page (the backend picks). */
+function reflectChat() {
+  if (!pet.memOn() || !chat.log.some((t) => t.role === "assistant")) return;
+  const last = chat.history.findLastIndex((h) => h.role === "assistant");
+  invoke("memory_reflect", {
     chat: chat.seq,
-    // Replies may tell what was on the screen or on a page: only the user's words go then.
-    log: { turns: mergedTurns(), private: chat.looked || chat.searched, opener: chat.opener, today: pet.todayText(), cut: halfway(chat.reply) },
-    day: pet.memDay(),
+    history: chat.history.slice(0, last + 1),
+    log: { turns: chat.log, private: chat.looked || chat.searched, opener: chat.opener, today: chat.today },
+    day: chat.day,
   });
 }
 
@@ -133,18 +136,6 @@ function clock() {
   return today === chat.today ? time : `${today} ${time}`;
 }
 
-/** The reply has begun to come in and not ended. What it notes down comes last. */
-const halfway = (r) => Boolean(r && !r.ended && r.full.trim());
-
-/** The chat's log for memory. A question without any reply yet stays out; a reply that has
- *  all come in and is only being typed out goes in. */
-function mergedTurns() {
-  const r = chat.reply;
-  if (!r || r.finished || halfway(r)) return chat.log;
-  if (r.ended && !r.error && !r.refused && r.full.trim()) return [...chat.log, { role: "assistant", text: r.full.trim() }];
-  return chat.log.slice(0, -1);
-}
-
 function logChat(role, text) {
   chat.log.push({ role, text });
   if (chat.log.length > CHAT_LOG_MAX) chat.log.splice(0, chat.log.length - CHAT_LOG_MAX);
@@ -152,7 +143,7 @@ function logChat(role, text) {
 
 export function closeChat() {
   if (!chat) return;
-  mergeChat();
+  reflectChat();
   invoke("ai_cancel");
   for (const m of chat.stack) leave(m, "down");
   if (chat.standby) leave(chat.standby, "down");
@@ -343,7 +334,7 @@ function sendChat(m) {
   m.body.replaceChildren(el("div", "text", text));
   // ...and the reply comes up from below, pushing it up.
   const r = addMsg("ai");
-  Object.assign(r, { full: "", shown: "", buffer: "", chip: null, text: null, looked: false, blind: false, web: [], remembered: false, ended: false, error: null });
+  Object.assign(r, { full: "", shown: "", buffer: "", chip: null, text: null, looked: false, blind: false, web: [], ended: false, error: null });
   r.body.append(dots());
   chat.reply = r;
   // Once a chat, even if its first question goes unanswered and out of the log.
@@ -394,10 +385,9 @@ function chipFor(r) {
   const done = Boolean(r.text) || r.ended;
   const sight = r.blind ? "🙈 这个模型看不了图" : r.looked && (done ? "👀 看了一眼屏幕" : "👀 瞄一眼屏幕…");
   const web = ["search", "link", "read"].map((how) => webWords(r, how));
-  const memo = r.remembered && "📝 记下了";
   const set = r.set && "⚙️ 改了设置";
   const short = { busy: "🗜️ 聊得太长，压缩一下…", answering: "🗜️ 压缩好了，接着回答…", done: "🗜️ 压缩了太长的内容" }[r.short];
-  return [short, sight, ...web, memo, set].filter(Boolean).join(" · ");
+  return [short, sight, ...web, set].filter(Boolean).join(" · ");
 }
 
 /** One way of going online ("search", "link", "read") in a few words: which time it is
@@ -478,11 +468,6 @@ export function onAi({ id, kind, text }) {
     if (w) w.state = kind === "web-done" ? "done" : "fail";
     setChip(r, chipFor(r));
     pet.render();
-  } else if (kind === "remember") {
-    r.remembered = true;
-    setChip(r, chipFor(r));
-  } else if (kind === "tail") {
-    r.tail = text;
   } else if (kind === "asked-tail") {
     // The reminder sent with the question, changed on the way (its search turned down).
     const asked = chat.history.findLast((h) => h.role === "user");
@@ -590,7 +575,7 @@ function finishReply(r) {
     chat.log.pop();
     chat.saidAt = 0;
   } else {
-    chat.history.push({ role: "assistant", text: r.full.trim(), tail: r.tail || "" });
+    chat.history.push({ role: "assistant", text: r.full.trim() });
     logChat("assistant", r.full.trim());
   }
   chat.phase = "idle";

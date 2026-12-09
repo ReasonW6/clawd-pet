@@ -1,7 +1,6 @@
 //! Hands a reply on to the page as it streams in, without the thinking some models write
 //! into it.
 
-use super::aside::Aside;
 use super::usage::Kind;
 use super::{emit, stopped};
 use tauri::AppHandle;
@@ -141,8 +140,6 @@ pub struct Speaker<'a> {
     /// It went online through the provider this turn.
     pub online: bool,
     pub thoughts: Thoughts,
-    /// The line about memory, which isn't for the user.
-    pub aside: Aside,
     /// All the turn said, as the front end has it.
     pub said: String,
     /// `said`'s length and `newline` as the round began, to take the round back to.
@@ -157,7 +154,6 @@ impl Speaker<'_> {
         if back {
             self.unsay();
         }
-        let s = self.aside.feed(&s, &self.said[self.mark.0..]);
         self.tell(&s);
     }
 
@@ -183,7 +179,6 @@ impl Speaker<'_> {
     /// Before a round: its text is looked at afresh for thinking.
     pub fn begin(&mut self) {
         self.thoughts = Thoughts::default();
-        self.aside.begin();
         self.mark = (self.said.len(), self.newline);
         self.marked = false;
     }
@@ -191,14 +186,12 @@ impl Speaker<'_> {
     /// After a round: gives out what was held back in case it began a tag.
     pub fn end(&mut self) {
         let rest = self.thoughts.finish();
-        let rest = self.aside.feed(&rest, &self.said[self.mark.0..]) + &self.aside.finish();
         self.tell(&rest);
         self.settle();
     }
 
     /// What the round said was thinking: the front end goes back to what came before.
     pub fn unsay(&mut self) {
-        self.aside.unsay();
         let (len, newline) = self.mark;
         if self.said.len() == len {
             return;
@@ -313,64 +306,6 @@ mod tests {
         assert_eq!(shown(&["a <"]), "a <");
         assert_eq!(shown(&["<"]), "<");
         assert_eq!(shown(&["<b>粗</b>"]), "<b>粗</b>");
-    }
-
-    #[test]
-    fn the_line_about_memory_is_not_shown() {
-        // What shows, and what the line says.
-        let heard = |pieces: &[&str]| {
-            let mut out = Speaker { aside: Aside::new(true), ..Default::default() };
-            out.begin();
-            for p in pieces {
-                out.say(p);
-            }
-            out.end();
-            (out.said, out.aside.got)
-        };
-        let got = |said: &str, line: &str| (said.to_owned(), Some(line.to_owned()));
-        assert_eq!(heard(&["早点睡。\n<m></m>"]), got("早点睡。", ""));
-        assert_eq!(heard(&["早点睡。", "\n", "<", "m>我 养了", "猫\n近 在加班</", "m>\n"]), got("早点睡。", "我 养了猫\n近 在加班"));
-        assert_eq!(heard(&["好嘞 <m>规 要命令时：只给命令"]), got("好嘞", "规 要命令时：只给命令"));
-        assert_eq!(heard(&["<m>我 爱喝茶</m>", "记着呢"]), got("记着呢", "我 爱喝茶"));
-        // Not written, or written about.
-        assert_eq!(heard(&["a < b", "\n\n<b>"]), ("a < b\n\n<b>".to_owned(), None));
-        assert_eq!(heard(&["用 `<m>` 就行"]), ("用 `<m>` 就行".to_owned(), None));
-        assert_eq!(heard(&["用 `std::array<", "m>` 就行。\n<m></m>"]), got("用 `std::array<m>` 就行。", ""));
-        assert_eq!(heard(&["没有 <m> 这个标签。\n<m></m>"]), got("没有 <m> 这个标签。", ""));
-        assert_eq!(heard(&["没有 <m> 这个标签"]), ("没有 <m> 这个标签".to_owned(), None));
-        assert_eq!(heard(&["用 <m> 和 </m> 包起来"]), ("用 <m> 和 </m> 包起来".to_owned(), None));
-        assert_eq!(heard(&["```\n<m>a</m>\n```\n好\n<m></m>"]), got("```\n<m>a</m>\n```\n好", ""));
-        // After code, or code that never ended.
-        assert_eq!(heard(&["跑 `npm test` <m></m>"]), got("跑 `npm test`", ""));
-        assert_eq!(heard(&["```\nnpm test\n```<m>我 用 npm</m>"]), got("```\nnpm test\n```", "我 用 npm"));
-        assert_eq!(heard(&["```\nnpm test\n<m>我 用 npm</m>"]), got("```\nnpm test", "我 用 npm"));
-        // Begun and never ended, the reply is still the reply.
-        assert_eq!(heard(&["<m>\n你好", "呀"]).0, "你好呀");
-        // Thinking taken back takes its line along.
-        assert_eq!(heard(&["想想 <m>我 x</m>", "</think>好", "<m></m>"]), got("好", ""));
-        // Not told to write it: just text.
-        assert_eq!(shown(&["看 <m>这个</m> "]), "看 <m>这个</m> ");
-        // In the middle of a line with words after it, a tag that looks like the line is the
-        // reply talking about it: nothing is taken out, nothing noted down.
-        let said = "我记事会写成 <m>我 喜欢猫</m> 这样一行，你看不到。";
-        assert_eq!(heard(&[said, "\n<m></m>"]), got(said, ""));
-        assert_eq!(heard(&["我记事会写成 <m>我 喜欢猫</m>", " 这样一行，你看不到。\n<m></m>"]), got(said, ""));
-        assert_eq!(heard(&["用 <m></m> 包起来就行"]), ("用 <m></m> 包起来就行".to_owned(), None));
-        assert_eq!(heard(&["用 <m></m> 包起来就行。\n<m></m>"]), got("用 <m></m> 包起来就行。", ""));
-        // At the end of one, it is still the line.
-        assert_eq!(heard(&["好嘞 <m>我 爱喝茶</m>", "\n"]), got("好嘞", "我 爱喝茶"));
-    }
-
-    #[test]
-    fn a_tag_named_in_passing_does_not_hold_the_rest_back() {
-        let mut out = Speaker { aside: Aside::new(true), ..Default::default() };
-        out.begin();
-        out.say("用 <m> 标");
-        out.say("签写，后面的字照常出来");
-        assert_eq!(out.said, "用 <m> 标签写，后面的字照常出来");
-        out.say("\n<m></m>");
-        out.end();
-        assert_eq!((out.said.as_str(), out.aside.got.as_deref()), ("用 <m> 标签写，后面的字照常出来", Some("")));
     }
 
     #[test]
