@@ -262,6 +262,9 @@ struct Store {
     dirty: bool,
     /// The note last deleted in the settings, to bring back.
     dropped: Option<Note>,
+    /// Lines forgotten since it was loaded: what was asked for with one of them still there
+    /// isn't taken.
+    forgot: u64,
 }
 
 /// The chat that is open, as far as memory goes.
@@ -333,7 +336,7 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> Option<R> {
 /// Reads what was remembered, at startup.
 pub fn load(dir: PathBuf, config: Arc<Mutex<Config>>) {
     let _ = CONFIG.set(config);
-    let mut s = Store { state: store::load(&dir.join("state.json")), dir, dirty: false, dropped: None };
+    let mut s = Store { state: store::load(&dir.join("state.json")), dir, dirty: false, dropped: None, forgot: 0 };
     s.migrate();
     *STORE.locked() = Some(s);
 }
@@ -427,12 +430,14 @@ impl Store {
         true
     }
 
-    /// Takes the line of `path` that says `old` out, with all of it that is kept (`forget`).
+    /// Takes the line of `path` that says `old` out, or out of its 以前, with all of it that is
+    /// kept (`forget_line`).
     fn drop_line(&mut self, path: &str, old: &str, day: &str) -> bool {
         let Some(note) = self.note_mut(path) else { return false };
-        let n = note.lines.len();
+        let n = note.lines.len() + note.before.len();
         note.lines.retain(|l| l.text != old);
-        if note.lines.len() == n {
+        note.before.retain(|l| l.text != old);
+        if note.lines.len() + note.before.len() == n {
             return false;
         }
         note.updated = day.to_owned();
@@ -452,6 +457,7 @@ impl Store {
         st.portrait.clear();
         st.portrait_day.clear();
         st.changes += 1;
+        self.forgot += 1;
         self.dirty = true;
     }
 
@@ -530,17 +536,23 @@ impl Store {
     }
 
     /// All the lines, numbered from 1, for a model to say what to change by number: the text,
-    /// and what each number is (path, text). `days`: each with the day it was noted.
-    fn numbered(&self, days: bool) -> (String, Vec<(String, String)>) {
+    /// and what each number is (path, text). To put them in order (`tidy`), each with the day
+    /// it was noted; to look back at a chat, with what is kept under 以前 too, to be forgotten
+    /// if the user asks.
+    fn numbered(&self, tidy: bool) -> (String, Vec<(String, String)>) {
         let mut text = String::new();
         let mut seen = Vec::new();
         for n in &self.state.notes {
             text += &format!("{}{}\n", n.path, about(n));
-            for l in &n.lines {
+            let before = if tidy { &[][..] } else { &n.before[..] };
+            for (l, was) in n.lines.iter().map(|l| (l, false)).chain(before.iter().map(|l| (l, true))) {
                 seen.push((n.path.clone(), l.text.clone()));
                 text += &format!("{}. {}", seen.len(), l.text);
-                if days && !l.day.is_empty() {
+                if tidy && !l.day.is_empty() {
                     text += &format!("（{}）", l.day);
+                }
+                if was {
+                    text += "（以前）";
                 }
                 text += "\n";
             }
@@ -937,10 +949,12 @@ fn ops(text: &str) -> Vec<Op> {
 /// that there are none.
 fn understood(text: &str) -> bool {
     let bare = text.trim().trim_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace() || "。！～…「」（）".contains(c));
-    // "无", or "无" and a word on why; not a word that begins with it ("无法…" turning it down).
-    let mut chars = bare.chars();
-    let nothing = chars.next() == Some('无') && chars.next().is_none_or(|c| !c.is_alphanumeric());
-    let none = nothing && bare.chars().count() <= 20 || ["没有", "none", "nothing"].contains(&bare.to_lowercase().as_str());
+    // A few words that there is nothing ("无", "无需记录", "没有新的"), but not turning it down
+    // ("无法…", "没法…").
+    let lower = bare.to_lowercase();
+    let says_none = ["无", "没有", "none", "nothing"].iter().any(|w| lower.starts_with(w));
+    let refuses = ["无法", "没法", "没有办法"].iter().any(|w| lower.starts_with(w));
+    let none = says_none && !refuses && bare.chars().count() <= 20;
     none || !ops(text).is_empty()
 }
 
@@ -1473,9 +1487,9 @@ pub async fn dream(app: AppHandle, day: String, why: Why) {
 /// again. Then what it makes of the user, and what to ask about in the days to come.
 async fn tidy(config: &Config, day: &str) -> Result<(), String> {
     let forgets = FORGETS.load(Ordering::SeqCst);
-    let Some((listing, seen, portrait, days)) = with(|s| {
+    let Some((listing, seen, portrait, days, forgot)) = with(|s| {
         let (listing, seen) = s.numbered(true);
-        (listing, seen, s.state.portrait.clone(), known(&s.state.bond, day))
+        (listing, seen, s.state.portrait.clone(), known(&s.state.bond, day), s.forgot)
     }) else {
         return Err(String::new());
     };
@@ -1487,7 +1501,9 @@ async fn tidy(config: &Config, day: &str) -> Result<(), String> {
         return Err(String::new());
     }
     with(|s| {
-        if FORGETS.load(Ordering::SeqCst) != forgets {
+        // Something forgotten meanwhile: what it made of the user and would ask about may tell
+        // of it. Asked again later, as that is a change.
+        if FORGETS.load(Ordering::SeqCst) != forgets || s.forgot != forgot {
             return Err(String::new());
         }
         // Not asked again until something else changes or a few days pass, either way.
@@ -1663,7 +1679,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("clawd-pet-memory-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Store { dir, state: State::default(), dirty: false, dropped: None }
+        Store { dir, state: State::default(), dirty: false, dropped: None, forgot: 0 }
     }
 
     /// The notes as "path: line | line".
@@ -1861,8 +1877,12 @@ mod tests {
         assert_eq!(notes(&s)[1], "关于用户: 在做独立游戏，常熬夜到一点");
         // Forgotten: what it said before goes, in the note it was moved from too, and so do
         // what was asked about it, what is to be, and what was made of the user.
-        assert_eq!(look_back(&mut s, "删 2", "2026-12-06"), 1);
+        // Numbered with what is under 以前: 2 is "常熬夜", 3 the line it became part of.
+        let forgot = s.forgot;
+        assert_eq!(look_back(&mut s, "删 3", "2026-12-06"), 1);
         assert_eq!(notes(&s), ["习惯/作息: 午睡", "我们: 一起修过 bug | 一起熬过夜"]);
+        // So a tidy asked for before it is not taken.
+        assert!(s.forgot > forgot);
         let st = &s.state;
         assert!(st.notes.iter().all(|n| n.before.is_empty()) && st.asks.is_empty() && st.asked.is_empty() && st.portrait.is_empty());
         std::fs::remove_dir_all(&s.dir).unwrap();
@@ -1895,7 +1915,15 @@ mod tests {
         let n = &s.state.notes[0];
         let before: Vec<&str> = n.before.iter().map(|l| l.text.as_str()).collect();
         assert_eq!((notes(&s)[0].as_str(), before), ("习惯/作息: 午睡", vec!["早睡"]));
+        // What is under 以前 is shown when looking back at a chat, to be forgotten if asked, and
+        // not changed.
+        assert!(s.numbered(false).0.contains("2. 早睡（以前）") && !s.numbered(true).0.contains("早睡"));
+        assert_eq!(look_back(&mut s, "改 2：早起", TODAY), 0);
+        assert_eq!(look_back(&mut s, "删 2", TODAY), 1);
+        assert!(s.state.notes[0].before.is_empty());
         // And 以前 can be cleared.
+        look_back(&mut s, "改 1：午睡一小时", TODAY);
+        assert_eq!(s.state.notes[0].before.len(), 1);
         s.edit(Edit::Clear { path: "习惯/作息".into() });
         assert!(s.state.notes[0].before.is_empty());
         std::fs::remove_dir_all(&s.dir).unwrap();
@@ -2017,7 +2045,10 @@ mod tests {
     #[test]
     fn a_look_back_in_another_form_is_told_apart() {
         assert!(understood("无") && understood("无～") && understood("None.") && understood("- 加 我们：一起熬过夜"));
-        assert!(understood("无，这次没什么要记的") && !understood("无法回顾这段聊天"));
+        assert!(
+            understood("无，这次没什么要记的") && understood("无需记录") && understood("没有需要记的") && understood("Nothing to note.")
+        );
+        assert!(!understood("无法回顾这段聊天") && !understood("没法按这个格式写"));
         assert!(!understood("Add 习惯/作息: stays up late") && !understood("好的，我都记住啦！") && !understood(""));
     }
 
