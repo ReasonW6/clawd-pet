@@ -38,7 +38,7 @@ jobs:
           cache: npm
 
       # The same toolchain as ci.yml.
-      - uses: dtolnay/rust-toolchain@1.100
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -104,7 +104,7 @@ jobs:
 
       # serve.py builds config-dump with cargo: the toolchain rust-toolchain.toml names,
       # installed here rather than left to rustup to fetch.
-      - uses: dtolnay/rust-toolchain@1.100
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Install WebKitGTK WebDriver
         # man-db rebuilds its index after every install, which takes minutes on the runner.

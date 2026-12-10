@@ -1656,7 +1656,11 @@ impl Store {
             }
             Edit::Clear { path } => {
                 let Some(note) = self.note_mut(&path) else { return };
-                note.before.clear();
+                // Forgotten, as each line would be: what was made of the user or is to be asked
+                // may tell of them.
+                for line in std::mem::take(&mut note.before) {
+                    self.forget_line(&line.text);
+                }
             }
             Edit::Undo => {
                 if let Some(note) = self.dropped.take().filter(|n| self.note(&n.path).is_none()) {
@@ -1921,11 +1925,16 @@ mod tests {
         assert_eq!(look_back(&mut s, "改 2：早起", TODAY), 0);
         assert_eq!(look_back(&mut s, "删 2", TODAY), 1);
         assert!(s.state.notes[0].before.is_empty());
-        // And 以前 can be cleared.
+        // And 以前 can be cleared: forgotten, as when each line is.
         look_back(&mut s, "改 1：午睡一小时", TODAY);
         assert_eq!(s.state.notes[0].before.len(), 1);
+        let ask = |about: &str| Ask { text: "还午睡吗？".into(), day: TODAY.into(), about: about.into() };
+        (s.state.asks, s.state.portrait) = (vec![ask("午睡"), ask("午睡一小时")], "爱午睡的人。".into());
+        let forgot = s.forgot;
         s.edit(Edit::Clear { path: "习惯/作息".into() });
-        assert!(s.state.notes[0].before.is_empty());
+        let st = &s.state;
+        assert!(st.notes[0].before.is_empty() && st.portrait.is_empty() && s.forgot > forgot);
+        assert_eq!(st.asks.iter().map(|a| a.about.as_str()).collect::<Vec<_>>(), ["午睡一小时"]);
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 

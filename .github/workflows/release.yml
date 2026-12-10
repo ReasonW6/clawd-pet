@@ -70,7 +70,7 @@ jobs:
           python-version: "3.12"
 
       # The same toolchain as ci.yml.
-      - uses: dtolnay/rust-toolchain@1.100
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: Swatinem/rust-cache@v2
         with:
