@@ -567,7 +567,7 @@ mod tests {
         // The pet's own aren't shown as the chat's.
         assert!(prompts().iter().all(|p| p.group != INNER) && prompts().len() + 5 == parsed().len());
         assert!(inner("shorten").contains("{字数}") && inner("reflect").contains("{笔记}"));
-        assert!(inner("change").contains("{笔记}") && inner("change").contains("{打开的}"));
+        assert!(["{日期}", "{打开的}", "{笔记}"].iter().all(|k| inner("change").contains(k)));
     }
 
     #[test]

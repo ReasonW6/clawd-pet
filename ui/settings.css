@@ -1644,6 +1644,11 @@ a.back {
   color: #fff;
 }
 
+/* Editing isn't deleting: not red. */
+.memory-acts button.edit:hover {
+  background: var(--clawd);
+}
+
 .memory-none {
   cursor: default;
 }
@@ -1765,6 +1770,7 @@ a.back {
 }
 
 .memory-ask button.icon {
+  justify-self: end;
   width: 34px;
   height: 34px;
   border: 2px solid var(--ink);
@@ -1784,10 +1790,21 @@ a.back {
 }
 
 .memory-ask small {
-  grid-column: 1 / -1;
+  grid-column: 1;
   padding: 0 14px;
   color: var(--muted);
   font-size: 12px;
+}
+
+.memory-unchange {
+  grid-column: 2;
+  justify-self: end;
+  padding: 2px 10px;
+  font-size: 12px;
+}
+
+.memory-unchange[hidden] {
+  display: none;
 }
 
 .memory-ask small:empty {

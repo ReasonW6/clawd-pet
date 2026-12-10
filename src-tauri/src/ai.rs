@@ -794,10 +794,11 @@ pub fn stop() {
 /// which levels a model takes isn't known well enough (a gateway turned "none" down).
 /// Streamed like the chat all the same: a model that thinks first can outlast the read
 /// timeout, and DashScope only answers a request with thinking on as a stream. Chats
-/// opening and closing meanwhile leave it alone. Gives back the text of the reply.
-pub async fn complete(ai: &AiConfig, system: &str, user: &str) -> Result<String, String> {
+/// opening and closing meanwhile leave it alone. `refused`: what to say if the model turns
+/// it down. Gives back the text of the reply.
+pub async fn complete(ai: &AiConfig, system: &str, user: &str, refused: &str) -> Result<String, String> {
     let t = target(ai, &ai.provider, true)?;
-    ask(&t, usage::Kind::Memory, system, user, "模型不肯做这次整理").await.map_err(|f| explain(f, &t))
+    ask(&t, usage::Kind::Memory, system, user, refused).await.map_err(|f| explain(f, &t))
 }
 
 /// One message to `t` with no tools or search, a `kind` of request: what it said, with any
@@ -927,7 +928,7 @@ mod tests {
     fn tidying_memory_thinks_as_the_user_set_it() {
         let asked = |reasoning: &str| {
             let (port, rx) = answer(|_| says("ok"));
-            assert_eq!(tauri::async_runtime::block_on(complete(&at(port, reasoning), "s", "u")).unwrap(), "ok");
+            assert_eq!(tauri::async_runtime::block_on(complete(&at(port, reasoning), "s", "u", "")).unwrap(), "ok");
             rx.recv().unwrap()
         };
         // Left to the model: nothing about it goes out (a gateway turned "none" down).
@@ -1138,7 +1139,7 @@ data: [DONE]
     #[test]
     fn a_provider_that_wont_count_answers_all_the_same() {
         let (port, rx) = answer(|got| if got.contains("include_usage") { http("400 Bad Request", "{}") } else { says("在呢") });
-        let ask = || tauri::async_runtime::block_on(complete(&at(port, ""), "s", "u")).unwrap();
+        let ask = || tauri::async_runtime::block_on(complete(&at(port, ""), "s", "u", "")).unwrap();
         assert_eq!((ask(), ask()), ("在呢".into(), "在呢".into()));
         // Asked for it once, and not again.
         let asked: Vec<bool> = (0..3).map(|_| rx.recv().unwrap().contains("include_usage")).collect();

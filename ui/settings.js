@@ -1622,6 +1622,8 @@ let notePath = null;
 const PORTRAIT = "#portrait";
 let dropTimer;
 let clearTimer;
+/** The "告诉它要改什么" box whose change can be undone from it. */
+let changedFrom = null;
 /** A row's delete button waiting for the second click. */
 let armedRow = null;
 let armedTimer;
@@ -1649,8 +1651,13 @@ const NOTE_GROUPS = [
 const LINE_MAX = 100;
 
 const kindOf = (path) => NOTE_KINDS.find((k) => (k.many ? path.startsWith(`${k.path}/`) : path === k.path));
-/** A note's name: what is after the slash, or its kind's. */
-const noteName = (path) => (path.includes("/") ? path.slice(path.indexOf("/") + 1) : (kindOf(path)?.name ?? path));
+/** A note's name: what is after the slash, or its kind's. "其他" says of what: there is
+ *  one under 习惯 and one under 人, both listed under 主题. */
+function noteName(path) {
+  if (!path.includes("/")) return kindOf(path)?.name ?? path;
+  const name = path.slice(path.indexOf("/") + 1);
+  return name === "其他" ? `其他${kindOf(path)?.name ?? ""}` : name;
+}
 const memoryOn = () => config.ai.enabled && config.memory.enabled;
 
 /** "2026-12-05" as "12月5日", or with the year. */
@@ -1694,6 +1701,10 @@ async function showMemory() {
   $("memory-dream").textContent = busy ? "整理中…" : "现在整理一次";
   $("memory-dream").disabled = busy || !on;
   $("memory-list-ask").hidden = !on;
+  // Only where it was asked for, and while nothing else has changed the notes since.
+  for (const form of document.querySelectorAll(".memory-ask")) {
+    form.querySelector(".memory-unchange").hidden = !(on && memory.unchange && form === changedFrom);
+  }
 }
 
 /** When the notes were last put in order, to the second; only the day for a tidy from
@@ -1749,7 +1760,7 @@ function noteRow(note, on) {
   const row = listRow(noteName(note.path), note.about || note.lines[0]?.text || "", updatedAgo(note.updated), () => openNote(note.path));
   if (!on) return row;
   const acts = el("span", "memory-acts");
-  const edit = el("button", "icon");
+  const edit = el("button", "icon edit");
   edit.title = "编辑";
   edit.innerHTML = icon("pencil");
   edit.onclick = (e) => {
@@ -1798,7 +1809,11 @@ function openNote(path, write = false) {
   closeWrite();
   disarmDrop();
   disarmClear();
-  $("memory-note-ask").querySelector("small").textContent = "";
+  // What was written or said about another note isn't this one's.
+  const ask = $("memory-note-ask");
+  if (changedFrom === ask) changedFrom = null;
+  ask.querySelector("input").value = "";
+  ask.querySelector("small").textContent = "";
   showNote(memoryOn());
   showTab("memory-note", "ai");
   if (write) startWrite();
@@ -1862,6 +1877,7 @@ function startWrite() {
   $("memory-write").hidden = false;
   $("memory-lines").hidden = true;
   $("memory-edit").hidden = true;
+  $("memory-drop").hidden = true;
   $("memory-text").focus();
 }
 
@@ -1885,32 +1901,66 @@ function disarmClear() {
 /** The page shows it again once it is done (the "memory" event). */
 const editMemory = (edit) => invoke("memory_edit", { edit });
 
+/** What a change asked for in words made (`Made` in memory.rs), in words; "" for nothing. */
+function madeText(made) {
+  const kinds = [
+    [made?.added, "加了", "行"],
+    [made?.changed, "改了", "行"],
+    [made?.dropped, "删了", "行"],
+    [made?.about, "改了", "条摘要"],
+  ];
+  return kinds
+    .filter(([n]) => n)
+    .map(([n, verb, unit]) => `${verb} ${n} ${unit}`)
+    .join("、");
+}
+
 /** "告诉它要改什么", as in Claude's memory: the model makes the change in the notes
  *  (memory_change), as lines the user wrote; on a note's page, that note is meant unless
- *  another is named. */
+ *  another is named. What it made is said by kind, and can be undone while nothing else has
+ *  changed the notes since (the model may have misread it). */
 function initAsk(form) {
   const input = form.querySelector("input");
-  const button = form.querySelector("button");
+  const send = form.querySelector("button[type=submit]");
   const note = form.querySelector("small");
-  button.innerHTML = icon("send");
+  const undo = form.querySelector(".memory-unchange");
+  send.innerHTML = icon("send");
   form.onsubmit = async (e) => {
     e.preventDefault();
     const text = input.value.trim();
     if (!text || input.disabled) return;
-    input.disabled = button.disabled = true;
+    const open = form.dataset.open || null;
+    input.disabled = send.disabled = true;
+    undo.hidden = true;
     note.classList.remove("over");
     note.textContent = "改动中…";
+    let made = null;
+    let failed = "";
     try {
-      const n = await invoke("memory_change", { text, open: form.dataset.open || null, day: memDay() });
-      input.value = "";
-      note.textContent = n ? `改好了 ${n} 处，下次聊天起生效` : "没看出要改什么，换个说法试试？";
+      made = await invoke("memory_change", { text, open, day: memDay() });
     } catch (err) {
-      note.classList.add("over");
-      note.textContent = `没改成：${err}`;
-    } finally {
-      input.disabled = button.disabled = false;
-      input.focus();
+      failed = `没改成：${err}`;
     }
+    input.disabled = send.disabled = false;
+    // Gone on to another note meanwhile: what came of this isn't that one's to say.
+    if ((form.dataset.open || null) !== open) return;
+    const what = madeText(made);
+    note.classList.toggle("over", !!failed);
+    note.textContent = failed || (what ? `${what}，下次聊天起生效` : "没看出要改什么，换个说法试试？");
+    if (what) {
+      input.value = "";
+      changedFrom = form;
+      // For whether it can be undone, as the backend has it now.
+      showMemory();
+    }
+    input.focus();
+  };
+  undo.onclick = () => {
+    undo.hidden = true;
+    changedFrom = null;
+    note.classList.remove("over");
+    note.textContent = "撤销了这次改动";
+    editMemory({ op: "unchange" });
   };
 }
 

@@ -157,7 +157,7 @@ impl Line {
 
 /// A note on one topic: `path` is one of `SINGLE`, or one of `MANY` with a name after a
 /// slash.
-#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Note {
     path: String,
@@ -265,6 +265,34 @@ struct Store {
     /// Lines forgotten since it was loaded: what was asked for with one of them still there
     /// isn't taken.
     forgot: u64,
+    /// What the last change the user asked for in words (`change`) left behind, and the notes
+    /// it made: to undo it while nothing else has changed them since.
+    unchange: Option<(Kept, Vec<Note>)>,
+}
+
+/// What a change can touch, as it was before it.
+struct Kept {
+    notes: Vec<Note>,
+    portrait: String,
+    portrait_day: String,
+    asks: Vec<Ask>,
+    asked: Vec<Ask>,
+}
+
+/// What a look back at a chat, or a change asked for in words, made, by kind.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize)]
+pub struct Made {
+    added: u32,
+    changed: u32,
+    dropped: u32,
+    /// What notes are about.
+    about: u32,
+}
+
+impl Made {
+    fn total(&self) -> u32 {
+        self.added + self.changed + self.dropped + self.about
+    }
 }
 
 /// The chat that is open, as far as memory goes.
@@ -336,7 +364,7 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> Option<R> {
 /// Reads what was remembered, at startup.
 pub fn load(dir: PathBuf, config: Arc<Mutex<Config>>) {
     let _ = CONFIG.set(config);
-    let mut s = Store { state: store::load(&dir.join("state.json")), dir, dirty: false, dropped: None, forgot: 0 };
+    let mut s = Store { state: store::load(&dir.join("state.json")), dir, dirty: false, dropped: None, forgot: 0, unchange: None };
     s.migrate();
     *STORE.locked() = Some(s);
 }
@@ -569,35 +597,63 @@ impl Store {
     /// it is now. `mine`: what the user asked for in the settings (`change`), the lines it
     /// writes theirs. Gives back how many changes it made.
     fn apply(&mut self, text: &str, seen: &[(String, String)], day: &str, mine: bool) -> u32 {
+        self.apply_made(text, seen, day, mine).total()
+    }
+
+    /// `apply`, giving back what it made by kind.
+    fn apply_made(&mut self, text: &str, seen: &[(String, String)], day: &str, mine: bool) -> Made {
         let ops = ops(text);
         let at = |i: usize| seen.get(i.wrapping_sub(1));
-        let mut n = 0;
+        let mut made = Made::default();
         for op in &ops {
             if let Op::Drop(ids) = op {
                 for (path, old) in ids.iter().filter_map(|i| at(*i)) {
-                    n += u32::from(self.drop_line(path, old, day));
+                    made.dropped += u32::from(self.drop_line(path, old, day));
                 }
             }
         }
         for op in &ops {
             if let Op::Change(i, new) = op {
                 if let Some((path, old)) = at(*i) {
-                    n += u32::from(self.change_line(path, old, new, day, mine));
+                    made.changed += u32::from(self.change_line(path, old, new, day, mine));
                 }
             }
         }
         for op in &ops {
             if let Op::Add(path, what) = op {
-                n += u32::from(self.add_line(path, Line { mine, ..Line::new(what, day) }));
+                made.added += u32::from(self.add_line(path, Line { mine, ..Line::new(what, day) }));
             }
         }
         for op in &ops {
             if let Op::About(path, what) = op {
-                n += u32::from(self.set_about(path, what));
+                made.about += u32::from(self.set_about(path, what));
             }
         }
-        self.changed(n);
-        n
+        self.changed(made.total());
+        made
+    }
+
+    /// Makes a change the user asked for in words (`change`), as lines they wrote, keeping
+    /// what to undo it with.
+    fn make_change(&mut self, reply: &str, seen: &[(String, String)], day: &str) -> Made {
+        let kept = self.kept();
+        let made = self.apply_made(reply, seen, day, true);
+        if made.total() > 0 {
+            self.unchange = Some((kept, self.state.notes.clone()));
+        }
+        made
+    }
+
+    /// What a change can touch, as it is now (`unchange`).
+    fn kept(&self) -> Kept {
+        let st = &self.state;
+        Kept {
+            notes: st.notes.clone(),
+            portrait: st.portrait.clone(),
+            portrait_day: st.portrait_day.clone(),
+            asks: st.asks.clone(),
+            asked: st.asked.clone(),
+        }
     }
 
     /// How many things it knows about the user and their habits.
@@ -797,6 +853,7 @@ impl Store {
     fn forget(&mut self) {
         self.state = State::default();
         self.dropped = None;
+        self.unchange = None;
         self.save();
         // The note early versions kept, which may still be there.
         let note = self.dir.join("note.md");
@@ -1290,6 +1347,8 @@ fn private_rule(cfg: &Config) -> &'static str {
     }
 }
 
+const REFUSED_LOOK_BACK: &str = "模型不肯回顾这次聊天";
+
 /// Chat number `chat` closed on `day`: it is gone over once for what to remember. Where it
 /// left off, as `last` (its latest turn) went out, with `history` (the chat as it was sent
 /// along, ending with a reply): all of that the provider has cached. A chat that looked at
@@ -1329,10 +1388,10 @@ pub async fn reflect(app: AppHandle, chat: u64, history: Vec<ai::Turn>, log: Cha
             Some(last) if !outside && answered => match ai::ask_after(&config.ai, last, &history, &ask).await {
                 // Not in the form asked for: the user's instructions or the persona may have
                 // won over it. Asked again apart from the chat, with only the user's words.
-                Ok(text) if !understood(&text) => ai::complete(&config.ai, &system, &chat_text(&log)).await,
+                Ok(text) if !understood(&text) => ai::complete(&config.ai, &system, &chat_text(&log), REFUSED_LOOK_BACK).await,
                 other => other,
             },
-            _ => ai::complete(&config.ai, &system, &chat_text(&log)).await,
+            _ => ai::complete(&config.ai, &system, &chat_text(&log), REFUSED_LOOK_BACK).await,
         };
         // Turned off meanwhile.
         if !on(&cfg()) {
@@ -1361,38 +1420,42 @@ pub async fn reflect(app: AppHandle, chat: u64, history: Vec<ai::Turn>, log: Cha
 
 /// What the user asked for on the memory page, in their own words (`text`): the model writes
 /// it as the changes a look back makes, and the lines it writes are the user's. `open`: the
-/// note they had open. Gives back how many changes were made; nothing of the reply goes into
-/// an error, which is shown.
-pub async fn change(app: AppHandle, text: String, open: Option<String>, day: String) -> Result<u32, String> {
+/// note they had open. What it did can be undone (`Edit::Unchange`) while nothing else has
+/// changed the notes since: the model may have misread it, and what it deletes is forgotten.
+/// Gives back what it made; nothing of the reply goes into an error, which is shown.
+pub async fn change(app: AppHandle, text: String, open: Option<String>, day: String) -> Result<Made, String> {
     let config = cfg();
     if !on(&config) {
         return Err("记忆没有打开".into());
     }
     let text = text.trim();
     if text.is_empty() {
-        return Ok(0);
+        return Ok(Made::default());
     }
     let forgets = FORGETS.load(Ordering::SeqCst);
     let _running = Running::new();
     let Some((listing, seen)) = with(|s| s.numbered(false)) else { return Err("记忆还没读进来".into()) };
     let open = open.as_deref().unwrap_or("全部笔记");
-    let system = ai::fill(ai::inner("change"), &[("{打开的}", open), ("{笔记}", &listing)]);
-    let reply = ai::complete(&config.ai, &system, text).await?;
+    let system = ai::fill(ai::inner("change"), &[("{日期}", &day), ("{打开的}", open), ("{笔记}", &listing)]);
+    let reply = ai::complete(&config.ai, &system, text, "模型不肯照这句话改记忆").await?;
     if !understood(&reply) {
         return Err("没看懂要怎么改，换个说法试试".into());
     }
-    // Under the store's lock, as forgetting is; not if everything was forgotten meanwhile.
-    let n = with(|s| {
-        if FORGETS.load(Ordering::SeqCst) != forgets {
-            return 0;
+    // Under the store's lock, as forgetting is.
+    let made = with(|s| {
+        if !on(&cfg()) {
+            return Err("记忆关掉了，这次没改".to_owned());
         }
-        let n = s.apply(&reply, &seen, &day, true);
+        if FORGETS.load(Ordering::SeqCst) != forgets {
+            return Err("期间全部忘掉了，这次没改".to_owned());
+        }
+        let made = s.make_change(&reply, &seen, &day);
         s.save();
-        n
+        Ok(made)
     })
-    .unwrap_or(0);
+    .unwrap_or(Ok(Made::default()))?;
     changed(&app);
-    Ok(n)
+    Ok(made)
 }
 
 fn fail(app: &AppHandle, e: String) {
@@ -1533,7 +1596,7 @@ async fn tidy(config: &Config, day: &str) -> Result<(), String> {
     };
     let portrait = if portrait.is_empty() { "（还没写过）".to_owned() } else { portrait };
     let system = ai::fill(ai::inner("dream"), &[("{日期}", day), ("{天数}", &days.to_string()), ("{画像}", &portrait)]);
-    let text = ai::complete(&config.ai, &system, &listing).await?;
+    let text = ai::complete(&config.ai, &system, &listing, "模型不肯做这次整理").await?;
     // Turned off meanwhile.
     if !on(&cfg()) {
         return Err(String::new());
@@ -1603,6 +1666,8 @@ pub fn snapshot(day: &str) -> Value {
             "dreaming": MANUAL.load(Ordering::SeqCst),
             // The note deleted in the settings that "undo" brings back.
             "undo": s.dropped.as_ref().map(|n| n.path.clone()),
+            // The last change asked for in words can still be undone.
+            "unchange": s.unchange.as_ref().is_some_and(|(_, made)| *made == st.notes),
         })
     })
     .unwrap_or(Value::Null)
@@ -1627,6 +1692,8 @@ pub enum Edit {
     Clear { path: String },
     /// Brings back the last one deleted.
     Undo,
+    /// Undoes the last change asked for in words (`change`), if nothing changed the notes since.
+    Unchange,
     /// Forgets everything: the notes, the bond, the days.
     Forget,
 }
@@ -1701,9 +1768,36 @@ impl Store {
                 }
             }
             Edit::Undo => {
-                if let Some(note) = self.dropped.take().filter(|n| self.note(&n.path).is_none()) {
-                    self.state.notes.push(note);
+                let Some(note) = self.dropped.take() else { return };
+                match self.note_mut(&note.path) {
+                    // Started again meanwhile: what it had goes back into it.
+                    Some(now) => {
+                        for line in note.lines {
+                            if !now.lines.iter().any(|l| plain(&l.text) == plain(&line.text)) {
+                                now.lines.push(line);
+                            }
+                        }
+                        for line in note.before {
+                            if !now.before.iter().any(|l| l.text == line.text) {
+                                now.before.push(line);
+                            }
+                        }
+                        if now.about.is_empty() {
+                            now.about = note.about;
+                        }
+                    }
+                    None => self.state.notes.push(note),
                 }
+            }
+            Edit::Unchange => {
+                let Some((kept, made)) = self.unchange.take() else { return };
+                if made != self.state.notes {
+                    return;
+                }
+                let st = &mut self.state;
+                (st.notes, st.portrait, st.portrait_day) = (kept.notes, kept.portrait, kept.portrait_day);
+                (st.asks, st.asked) = (kept.asks, kept.asked);
+                st.changes += 1;
             }
             Edit::Forget => return self.forget(),
         }
@@ -1721,7 +1815,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("clawd-pet-memory-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Store { dir, state: State::default(), dirty: false, dropped: None, forgot: 0 }
+        Store { dir, state: State::default(), dirty: false, dropped: None, forgot: 0, unchange: None }
     }
 
     /// The notes as "path: line | line".
@@ -1881,6 +1975,10 @@ mod tests {
         // Written empty is deleted too, all of it to bring back.
         s.edit(write(&[], &["爱吃辣", "爱吃甜", "爱吃酸", "爱喝绿茶"]));
         assert!(s.state.notes.is_empty() && s.dropped.as_ref().is_some_and(|n| n.lines.len() == 4));
+        // Started again before it was brought back: what it had goes back into it.
+        look_back(&mut s, "加 习惯/吃：爱吃苦\n加 习惯/吃：爱吃甜。", TODAY);
+        s.edit(Edit::Undo);
+        assert_eq!(notes(&s), ["习惯/吃: 爱吃苦 | 爱吃甜。 | 爱吃辣 | 爱吃酸 | 爱喝绿茶"]);
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
@@ -1908,9 +2006,25 @@ mod tests {
         let mut s = store_in("change");
         look_back(&mut s, "加 习惯/吃：爱喝茶\n加 习惯/吃：不吃辣", TODAY);
         let (_, seen) = s.numbered(false);
-        assert_eq!(s.apply("改 1：爱喝绿茶\n加 人/妈妈：住在老家", &seen, TODAY, true), 2);
+        let made = s.make_change("改 1：爱喝绿茶\n加 人/妈妈：住在老家\n说明 人/妈妈：妈妈的事", &seen, TODAY);
+        assert_eq!(made, Made { added: 1, changed: 1, about: 1, ..Made::default() });
         let lines: Vec<(&str, bool)> = s.state.notes.iter().flat_map(|n| n.lines.iter().map(|l| (l.text.as_str(), l.mine))).collect();
         assert_eq!(lines, [("爱喝绿茶", true), ("不吃辣", false), ("住在老家", true)]);
+        // Misread, it can be undone, what it forgot too.
+        s.state.portrait = "爱喝茶的人。".into();
+        let before = s.state.notes.clone();
+        let (_, seen) = s.numbered(false);
+        assert_eq!(s.make_change("删 1\n删 2", &seen, TODAY).dropped, 2);
+        assert!(s.state.notes.len() == 1 && s.state.portrait.is_empty());
+        s.edit(Edit::Unchange);
+        assert!(s.state.notes == before && s.state.portrait == "爱喝茶的人。");
+        // Not once something else changed the notes since.
+        // (3 is what 1 said before, under 以前.)
+        let (_, seen) = s.numbered(false);
+        assert_eq!(s.make_change("删 4", &seen, TODAY).dropped, 1);
+        look_back(&mut s, "加 我们：一起熬过夜", TODAY);
+        s.edit(Edit::Unchange);
+        assert_eq!(notes(&s), ["习惯/吃: 爱喝绿茶 | 不吃辣", "我们: 一起熬过夜"]);
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
