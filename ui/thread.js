@@ -82,3 +82,32 @@ export function wheelHolds(dy, last) {
   if (!dy || Math.sign(dy) !== Math.sign(last)) return false;
   return Math.abs(dy) < Math.abs(last) || Math.abs(dy) <= 2;
 }
+
+const FENCE = /^ {0,3}(```|~~~)/;
+
+/**
+ * What of a reply still coming in to draw, so that its Markdown doesn't show as it is
+ * meanwhile: on its last line, a link or image whose label or address hasn't closed yet
+ * ("[中国天气网" or "[中国天气网](http://ww") is left out until it has, and a "**" or "`"
+ * not yet closed is left out of the text after it. Inside a code block still open,
+ * everything shows as it comes.
+ */
+export function settledText(text) {
+  const start = text.lastIndexOf("\n") + 1;
+  const fences = text.slice(0, start).split("\n").filter((l) => FENCE.test(l)).length;
+  let line = text.slice(start);
+  if (fences % 2 || FENCE.test(line)) return text;
+  const link = /!?\[[^[\]\n]{0,300}(?:\]\([^)\s]*|\])?$/.exec(line);
+  if (link) line = line.slice(0, link.index);
+  for (const mark of ["**", "`"]) {
+    if (line.split(mark).length % 2) continue;
+    const i = line.lastIndexOf(mark);
+    line = line.slice(0, i) + line.slice(i + mark.length);
+  }
+  return text.slice(0, start) + line;
+}
+
+/** An error worth going to the settings for: the key, the address, the model or a level
+ *  of reasoning (ai/target.rs and ai/fail.rs say so in these words). Network trouble, a
+ *  busy provider or a chat too long are tried again instead. */
+export const fixInSettings = (error) => /设置|密钥|API 地址|找不到这个模型|余额/.test(error || "");

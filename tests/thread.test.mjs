@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds } = await import("../ui/thread.js");
+const { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds, settledText, fixInSettings } = await import("../ui/thread.js");
 
 const asks = (m) => m.kind === "me";
 const me = (n) => ({ kind: "me", n });
@@ -108,4 +108,26 @@ test("a touchpad's coast keeps the wheel resting, a mouse wheel or a slow slide 
   // The other way, or nothing.
   assert.equal(wheelHolds(-5, 20), false);
   assert.equal(wheelHolds(0, 20), false);
+});
+
+test("a reply coming in doesn't show its Markdown half-written", () => {
+  assert.equal(settledText("天气看这里：[中国天气"), "天气看这里：");
+  assert.equal(settledText("天气看这里：[中国天气网]"), "天气看这里：");
+  assert.equal(settledText("天气看这里：[中国天气网](http://www.wea"), "天气看这里：");
+  assert.equal(settledText("天气看这里：[中国天气网](http://www.weather.com.cn)"), "天气看这里：[中国天气网](http://www.weather.com.cn)");
+  assert.equal(settledText("这是**重点"), "这是重点");
+  assert.equal(settledText("这是**重点**，还有 `npm i"), "这是**重点**，还有 npm i");
+  // Only the last line: an earlier one stays as it was written.
+  assert.equal(settledText("[脚注]\n接着"), "[脚注]\n接着");
+  // Inside a code block still open, as it comes.
+  assert.equal(settledText("```js\nconst a = b[i"), "```js\nconst a = b[i");
+  assert.equal(settledText("```js\nx\n```\n见 [链"), "```js\nx\n```\n见 ");
+});
+
+test("only the errors the settings can fix send the user there", () => {
+  assert.ok(fixInSettings("先在设置里填上 API 密钥吧～"));
+  assert.ok(fixInSettings("API 密钥不对，或者没有权限（401）"));
+  assert.ok(!fixInSettings("连不上服务器，看看网络或代理？"));
+  assert.ok(!fixInSettings("服务商那边出错了（503）"));
+  assert.ok(!fixInSettings(null));
 });

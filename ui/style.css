@@ -1348,7 +1348,7 @@ body.tight #quota-card {
 .md p,
 .md ul,
 .md ol,
-.md pre,
+.md .code,
 .md blockquote,
 .md .table,
 .md .math {
@@ -1394,13 +1394,86 @@ body.tight #quota-card {
   font: 12px/1.5 "Cascadia Mono", Consolas, monospace;
 }
 
+/* A code block: its lines as written, scrolling sideways when long (a command breaks
+   nowhere in the middle), with a button to copy it in its corner. */
+.md .code {
+  position: relative;
+}
+
 .md pre {
+  margin: 0;
   padding: 6px 8px;
   border-radius: 6px;
   background: #2b2b2b;
   color: #f3e9dc;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.md pre::-webkit-scrollbar {
+  height: 6px;
+}
+
+.md pre::-webkit-scrollbar-thumb {
+  background: rgba(243, 233, 220, 0.3);
+  border-radius: 999px;
+}
+
+.md .code-copy {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: rgba(43, 43, 43, 0.9);
+  color: #f3e9dc;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.md .code:hover .code-copy,
+.md .code-copy:focus-visible,
+.md .code-copy.done {
+  opacity: 1;
+}
+
+.md .code-copy:hover {
+  background: var(--clawd-deep);
+  color: #fff;
+}
+
+.md .code-copy svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.md .code-copy .i-ok,
+.md .code-copy.done .i-copy {
+  display: none;
+}
+
+.md .code-copy.done .i-ok {
+  display: block;
+}
+
+.md .code-copy.done {
+  background: #5a9e62;
+  color: #fff;
 }
 
 .md pre code {
@@ -1914,6 +1987,7 @@ body.tight #quota-card {
 
 .msg .chip {
   width: max-content;
+  max-width: 100%;
   margin: 1px 0 4px;
   padding: 0 8px;
   border-radius: 999px;
@@ -1925,7 +1999,7 @@ body.tight #quota-card {
 }
 
 .msg .err {
-  color: #b4472c;
+  color: var(--bad);
 }
 
 /* Stopped for an edit before it said anything. */
@@ -1933,10 +2007,50 @@ body.tight #quota-card {
   color: var(--muted);
 }
 
-.msg .err a {
-  margin-left: 6px;
-  color: inherit;
+/* Trying again, and the settings when they are what's wrong. */
+.msg .err-acts {
+  display: flex;
+  gap: 12px;
+  margin-top: 3px;
+}
+
+.msg .link {
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: var(--clawd-deep);
+  font: inherit;
+  font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.msg .link:hover {
+  color: var(--ink);
+}
+
+/* Under the last reply while no box is up: a faint way to go on talking. */
+.msg .more {
+  display: block;
+  margin: 3px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  opacity: 0.75;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.msg .more:hover,
+.msg .more:focus-visible {
+  color: var(--clawd-deep);
+  opacity: 1;
 }
