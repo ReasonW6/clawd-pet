@@ -209,10 +209,12 @@
       <section id="tab-ai">
         <h2>AI 聊天</h2>
         <div class="card">
-          <label class="row">
-            <span class="text"><b>和它聊天</b><small>双击它开始聊天，聊天原文不保存</small><small id="ai-setup" hidden><button class="link" id="ai-setup-open"></button></small></span>
-            <input type="checkbox" class="switch" data-key="ai.enabled" />
-          </label>
+          <!-- Not a <label> round the row like the others: a button in it would take its clicks
+               and its name from the switch. -->
+          <div class="row">
+            <span class="text"><label for="ai-enabled"><b>和它聊天</b><small>双击它开始聊天，聊天原文不保存</small></label><small id="ai-setup" hidden><button class="link" id="ai-setup-open"></button></small></span>
+            <input type="checkbox" class="switch" id="ai-enabled" data-key="ai.enabled" />
+          </div>
           <a class="row more" id="provider-open">
             <span class="text"><b>服务商与模型</b><small id="provider-summary"></small></span>
             <i class="chevron right"></i>

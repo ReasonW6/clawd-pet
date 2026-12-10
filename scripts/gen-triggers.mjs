@@ -121,7 +121,7 @@ function gitRows() {
 const claude = section(
   "claude",
   "一、Claude Code 联动",
-  "Claude Code 每发生一件事就通过 hook 通知桌宠。每个会话各记一个状态；多个会话同时在跑时，显示最紧急的那个：等你确认 &gt; 压缩上下文 &gt; 干活 &gt; 思考。气泡里有权限请求或提问卡时，状态标签说的是卡片所属的那个会话。",
+  "Claude Code 每发生一件事就通过 hook 通知桌宠。每个会话各记一个状态；多个会话同时在跑时，显示最紧急的那个：等你确认或回答 &gt; 压缩上下文 &gt; 干活 &gt; 思考。等的是回答（提问卡、MCP 的表单）时，状态标签写「等你回答」，否则写「等你确认」。气泡里有权限请求或提问卡时，状态标签说的是卡片所属的那个会话。",
   [
     sub("会话开始与结束"),
     row({ when: "执行 /clear", how: "<code>SessionStart</code>，来源是 clear。新开、恢复、退出会话都不播动画。", play: ["polite", 2200], code: "ANIMS.cleared", slugs: ANIMS.cleared }),

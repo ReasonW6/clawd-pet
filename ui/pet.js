@@ -15,6 +15,8 @@ import {
   fromDesktop,
   sessionName,
   onHook,
+  labelLead,
+  stateText,
 } from "./sessions.js";
 import { chat, msgs, openChat, chatPoke, closeChat, tidyChat, onAi, fitChat, layoutChat, chatSlug, startChat, cursorOut } from "./chat.js";
 import {
@@ -964,16 +966,6 @@ function onBack() {
 
 // ---------------------------------------------------------------- labels
 
-function stateText(s) {
-  if (s.state === "waiting") return s.question || perms.some((x) => x.ask && x.payload.session_id === s.id) ? "等你回答" : "等你确认";
-  if (s.state === "compacting") return "压缩上下文";
-  if (s.state === "thinking") return "思考中…";
-  if (s.state === "working") {
-    const base = TOOL_LABELS[s.cat] || "忙活中";
-    return s.subagents > 0 ? `${base} · 小分队 ×${s.subagents}` : base;
-  }
-  return "待命";
-}
 
 // ---------------------------------------------------------------- render
 
@@ -1024,8 +1016,7 @@ function render() {
 }
 
 function renderLabel() {
-  // With a request up, the line is about the session the card is from, not the busiest one.
-  const lead = (perms[0] && sessions.get(perms[0].payload.session_id)) || leader();
+  const lead = labelLead(perms);
   let text = "";
   if (dragging && peekPush) {
     text = "松手就躲到边上";
@@ -1034,7 +1025,7 @@ function renderLabel() {
     // started from it are busy.
     const root = rootOf(lead);
     const forks = busyKin(root).length;
-    text = `${sessionName(root)} · ${stateText(lead)}${forks ? ` · 分支 ×${forks}` : ""}`;
+    text = `${sessionName(root)} · ${stateText(lead, perms)}${forks ? ` · 分支 ×${forks}` : ""}`;
   } else if (petHit.matches(":hover") && quiet()) {
     text = `安静中 · 还剩 ${Math.ceil((quietUntil - now()) / MIN)} 分钟`;
   } else if (petHit.matches(":hover")) {
@@ -1111,7 +1102,7 @@ function renderQuota() {
     warn.hidden = !near;
     if (near && !warn.firstChild) warn.innerHTML = pix("bang");
     // What the bars show, in words, for a screen reader.
-    const said = Object.entries(wins).map(([key, w]) => `${QUOTA_NAMES[key]} ${w ? `${Math.round(w.pct)}%` : "还没有数据"}`);
+    const said = Object.entries(wins).map(([key, w]) => `${QUOTA_NAMES[key]} ${!w ? "还没有数据" : `${Math.round(w.pct)}%${quotaStale(w) ? "（可能已过时）" : ""}`}`);
     quotaEl.setAttribute("aria-label", `Claude 额度：${said.join("，")}${near ? "，快用完了" : ""}`);
     if (!quotaCard.hidden) renderQuotaCard(wins);
     warnQuota(wins);
@@ -1244,7 +1235,19 @@ function toolName(name = "") {
   const m = /^mcp__(.+?)__(.+)$/.exec(name);
   if (!m) return name;
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(m[1])) return m[2];
-  return `${m[1].replace(/^claude_ai_/, "").replace(/^plugin_[^_]+_/, "")} · ${m[2]}`;
+  return `${serverName(m[1])} · ${m[2]}`;
+}
+
+/** A plugin's server is "plugin_<plugin>_<server>". Plugin names are kebab-case, as Claude
+ *  Code asks, so the plugin's ends at the first "_"; one with a "_" in it is allowed (with
+ *  a warning), and leaves the rest of it in front of the server's, unless the server is
+ *  named as the plugin is ("plugin_my_tool_my_tool"). */
+function serverName(server) {
+  server = server.replace(/^claude_ai_/, "");
+  const plugin = /^plugin_(.+)$/.exec(server);
+  if (!plugin) return server;
+  const twice = /^(.+)_\1$/.exec(plugin[1]);
+  return twice ? twice[1] : plugin[1].replace(/^[^_]+_/, "");
 }
 
 function suggestionText(sug) {
@@ -1289,18 +1292,29 @@ function onPermHotkey(action) {
   setTimeout(() => perms.includes(req) && decide(req, action, sug), 140);
 }
 
+/** A combo written the one way (`ctrl+shift+Y`) as hotkeys.rs `parse` takes it, or null for
+ *  one it can't hold: no Ctrl, Alt or Win, a modifier it doesn't know or twice, or a key
+ *  that isn't a letter, a digit or F1–F24. */
+function comboOf(text) {
+  const parts = text.split("+").map((x) => x.trim().toLowerCase());
+  const key = parts.pop().toUpperCase();
+  const mods = ["ctrl", "alt", "shift", "win"];
+  if (parts.some((m, i) => !mods.includes(m) || parts.indexOf(m) !== i)) return null;
+  if (!["ctrl", "alt", "win"].some((m) => parts.includes(m))) return null;
+  if (!/^(?:[A-Z0-9]|F(?:[1-9]|1\d|2[0-4]))$/.test(key)) return null;
+  return [...mods.filter((m) => parts.includes(m)), key].join("+");
+}
+
 /** The hotkey for `action` (config.hotkeys), as the backend holds it: none while they are
- *  off, nor for a combo an action before it already has (hotkeys.rs, `combos`). */
+ *  off, for a combo it can't hold, nor for one an action before it already has (hotkeys.rs,
+ *  `combos`). */
 function hotkeyOf(action) {
   const keys = config.hotkeys;
   if (!keys?.enabled || !keys[action]) return "";
-  const norm = (c) => {
-    const parts = c.split("+").map((x) => x.trim().toLowerCase());
-    const key = parts.pop();
-    return [...["ctrl", "alt", "shift", "win"].filter((m) => parts.includes(m)), key].join("+");
-  };
+  const combo = comboOf(keys[action]);
+  if (!combo) return "";
   const order = ["allow", "deny", "always"];
-  const twin = order.slice(0, order.indexOf(action)).some((a) => keys[a] && norm(keys[a]) === norm(keys[action]));
+  const twin = order.slice(0, order.indexOf(action)).some((a) => keys[a] && comboOf(keys[a]) === combo);
   return twin ? "" : keys[action];
 }
 
@@ -1341,6 +1355,17 @@ function drawBubble() {
     const req = perms[0];
     if (shown && req.shownAt === undefined) req.shownAt = performance.now();
     if (req.ask) return drawAsk(req);
+    // Whether this one shows the hotkeys on its buttons: decided once, the first time it is
+    // seen, and before the key, so that coming in while the pet was hidden it gets them
+    // once shown, and in sight it isn't drawn twice.
+    if (req.caps === undefined && shown) {
+      req.caps = ["allow", "deny"].some(hotkeyOf) && capsShown() < HOTKEY_CAPS_FOR;
+      if (req.caps) {
+        try {
+          localStorage.setItem("hotkeyCaps", String(capsShown() + 1));
+        } catch {}
+      }
+    }
     const key = `perm-${req.id}-${perms.length}-${req.caps}`;
     if (bubbleKey === key) return;
     bubbleKey = key;
@@ -1356,15 +1381,6 @@ function drawBubble() {
     card.append(who, what);
     const args = summarize(p.tool_input);
     if (args) card.append(el("pre", "", args));
-    // Whether this one shows the hotkeys on its buttons: decided once, the first time it is seen.
-    if (req.caps === undefined && shown) {
-      req.caps = ["allow", "deny"].some(hotkeyOf) && capsShown() < HOTKEY_CAPS_FOR;
-      if (req.caps) {
-        try {
-          localStorage.setItem("hotkeyCaps", String(capsShown() + 1));
-        } catch {}
-      }
-    }
     // Handing it back to Claude on the left, as on a question card; above the buttons
     // when they have key caps, which take the width.
     const actions = el("div", req.caps ? "actions caps" : "actions");
@@ -1421,6 +1437,8 @@ function drawBubble() {
     line.append(text);
     if (speech.done) {
       const tick = el("span", "tick");
+      tick.role = "img";
+      tick.ariaLabel = "完成";
       tick.innerHTML = pix("tick");
       line.append(tick);
     }

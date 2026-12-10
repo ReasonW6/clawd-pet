@@ -346,6 +346,11 @@ h3 {
   min-width: 0;
 }
 
+/* A label for the switch beside it, inside the text, its lines laid out as the text's. */
+.text > label {
+  display: contents;
+}
+
 .text small:empty,
 .text small:has(> .link[hidden]:only-child) {
   display: none;
@@ -905,6 +910,35 @@ select.native {
 
 #update-notes .code-copy {
   display: none;
+}
+
+/* A wide table scrolls sideways, as in the chat. */
+#update-notes .table,
+#update-notes .math {
+  margin: 0 0 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+#update-notes table {
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+#update-notes :is(th, td) {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  text-align: left;
+}
+
+#update-notes th {
+  color: var(--ink);
+  background: var(--paper);
+}
+
+#update-notes math {
+  font-family: "Cambria Math", math;
 }
 
 /* ---- permission hotkeys: each combo in a key capture of its own (settings.js) */
@@ -2713,6 +2747,3 @@ button.danger:not(:disabled):hover {
   box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.14);
 }
 
-#update-notes {
-  white-space: pre-line;
-}

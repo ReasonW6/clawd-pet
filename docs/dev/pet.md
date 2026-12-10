@@ -26,7 +26,7 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 - 素材是 40×40 的像素画（clawd-400 里是放大 12 倍的 480×480，导入时缩回去；不是整数倍放大的图会原样保留）。显示它们的 `<img>` 都要写固定宽高和 `image-rendering: pixelated`。
 - 安静一小时：菜单项由 `main.rs` 的 `QUIET_UNTIL` 记着（不存盘），切换时发 `quiet` 给主窗口，到点由一个线程刷新托盘菜单的文字。前端 `quiet()` 期间不调 `idleLife`，`reactTo`、早晚安、`familyDone` 的提示和庆祝、长任务的咖啡休息、头顶的 `speech` 都跳过（开始安静时 `cancelLife` 停掉正在演的场景；会话在安静中停下时 `familyDone` 清掉它的 `speech`，免得结束后以「还在干活」的样子冒出来）；额度提醒等安静结束再说（`warnQuota` 不记已提醒，`setQuiet(0)` 时重画一遍）；权限请求和问题卡、出错的提示照常。托盘菜单只在切换和到点时重建，所以只写「不用安静了」，右键菜单每次重建，带还剩几分钟。
 - 对系统事件的反应（`reactTo`，`SYS_EVENTS` 和前台应用）：动画照演，那句台词（截图「咔嚓！」、断网这类）只在开着「爱说话」（`chatty`）时说。宠物窗口里不用 emoji，小图标是 `util.js` 的 `pix`（7×7 的像素格，颜色跟着文字），和设置页的像素图标一个画法。
-- 状态标签（`renderLabel`）：气泡里有权限请求或问题卡时，说的是卡片（`perms[0]`）所属的会话，不是最忙的那个；没有卡片时跟着 `leader()`。等的是回答（问题卡，包括交回 Claude 之后、MCP 的表单）时写「等你回答」（会话的 `question`，由 `wait` 的第三个参数记下），否则「等你确认」；压缩时写「压缩上下文」，不和记忆的「整理」重名。
+- 状态标签（`renderLabel`，挑哪个会话和怎么说在 `sessions.js` 的 `labelLead`、`stateText`，有测试）：气泡里有权限请求或问题卡时，说的是卡片（`perms[0]`）所属的会话，不是最忙的那个；没有卡片时跟着 `leader()`。等的是回答（问题卡，包括交回 Claude 之后、MCP 的表单）时写「等你回答」（会话的 `question`，由 `wait` 的第三个参数记下），否则「等你确认」；压缩时写「压缩上下文」，不和记忆的「整理」重名。
 - Claude 完成一轮：最后一句话（或「搞定啦」）带着勾留 15 秒（`DONE_SHOW_MS`），这一轮不到 1 分钟的只留 5 秒（`DONE_SHORT_MS`）：多半是看着它做完的。`StopFailure` 的气泡用 `sessions.js` 的 `errorText` 把常见错误翻成中文、写上怎么办，留 12 秒，点它切到那个会话；`toast` 的 `error` 让它带一个红色的「!」。
 - 请求提示音（`permSound`，默认关）：`permission-request` 到来、窗口显示、不在安静中时调 `chime`，后端用 `PlaySoundW` 放声音方案里的 `Notification.Default`（`SND_NODEFAULT`：方案里关掉了就不响）。
 - 单击先给 `#sprite` 加 `.squish`（0.18 秒的回弹），点击的反应要等 `CLICK_SETTLE_MS` 确认不是双击才播。开了 AI 聊天时也一样：点 2–4 下、停住 `CLICK_SETTLE_MS` 才打开聊天，不在第 2 下就打开，所以连点 5 下照样生气（聊天开着时点击都交给 `chatPoke`，不计数）。

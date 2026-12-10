@@ -4,7 +4,7 @@ import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
-import { sessions, leader, tidySessions, sessionName, onHook, COMPACT_MAX_MS, DONE_SHORT_MS, DONE_SHOW_MS, FORGET_IDLE_MS, LONG_TASK_MS, SPAWN_GRACE_MS, STALE_BUSY_MS } from "../ui/sessions.js";
+import { sessions, leader, tidySessions, sessionName, onHook, errorText, labelLead, stateText, COMPACT_MAX_MS, DONE_SHORT_MS, DONE_SHOW_MS, FORGET_IDLE_MS, LONG_TASK_MS, SPAWN_GRACE_MS, STALE_BUSY_MS } from "../ui/sessions.js";
 
 // anims.js is a plain script that puts its globals on `window`.
 globalThis.window = globalThis;
@@ -113,6 +113,80 @@ test("a question waits for the answer", () => {
   hook("PostToolUse", { tool_name: "AskUserQuestion" });
   assert.equal(state(), "working");
   assert.ok(played(ANIMS.answered));
+});
+
+test("a plan to look over waits for a yes or no, and an MCP form for an answer", () => {
+  hook("UserPromptSubmit");
+  hook("PreToolUse", { tool_name: "ExitPlanMode" });
+  const s = sessions.get("a");
+  assert.equal(state(), "waiting");
+  assert.equal(s.question, false);
+  assert.ok(ANIMS.planReady.includes(s.waitAnim));
+  assert.equal(stateText(s), "等你确认");
+  hook("PostToolUse", { tool_name: "ExitPlanMode" });
+  assert.equal(state(), "working");
+  assert.ok(played(ANIMS.planApproved));
+  // An MCP server asking for input, in a turn and then outside one.
+  hook("Elicitation");
+  assert.equal(state(), "waiting");
+  assert.equal(s.question, true);
+  assert.equal(stateText(s), "等你回答");
+  hook("ElicitationResult", { action: "accept" });
+  assert.equal(state(), "working");
+  assert.ok(played(ANIMS.answered));
+  hook("Stop");
+  hook("Elicitation");
+  hook("ElicitationResult", { action: "decline" });
+  assert.equal(state(), "idle");
+});
+
+test("a notification that Claude waits says whether for an answer or a yes", () => {
+  hook("UserPromptSubmit");
+  hook("Notification", { notification_type: "elicitation_dialog" });
+  assert.equal(stateText(sessions.get("a")), "等你回答");
+  hook("UserPromptSubmit", { session_id: "b" });
+  hook("Notification", { session_id: "b", notification_type: "permission_prompt" });
+  assert.equal(stateText(sessions.get("b")), "等你确认");
+  // Already shown in the bubble: the notification changes nothing.
+  hook("UserPromptSubmit", { session_id: "c" });
+  pet.perms = [{ payload: { session_id: "c" } }];
+  hook("Notification", { session_id: "c", notification_type: "permission_prompt" });
+  assert.equal(state("c"), "thinking");
+});
+
+test("the status line is about the session whose card is up, not the busiest one", () => {
+  hook("UserPromptSubmit", { session_id: "card" });
+  mock.timers.tick(10);
+  hook("PreToolUse", { session_id: "busy", tool_name: "AskUserQuestion" });
+  assert.equal(labelLead([]).id, "busy");
+  const card = { payload: { session_id: "card" } };
+  assert.equal(labelLead([card]).id, "card");
+  // A card from a session it never heard of: back to the busiest.
+  assert.equal(labelLead([{ payload: { session_id: "gone" } }]).id, "busy");
+  // A question card handed back makes its session's wait one for an answer.
+  hook("PermissionRequest", { session_id: "card" });
+  assert.equal(stateText(sessions.get("card"), [card]), "等你确认");
+  assert.equal(stateText(sessions.get("card"), [{ ...card, ask: true }]), "等你回答");
+  assert.equal(labelLead([]), leader());
+});
+
+test("each API error says what it was and what to do", () => {
+  const cases = [
+    ["rate_limit", "速率限制"],
+    ["overloaded", "太忙了"],
+    ["api_error", "服务出了问题"],
+    ["authentication_failed", "重新登录"],
+    ["billing_error", "额度或付款"],
+    ["permission_error", "没有权限"],
+    ["not_found_error", "找不到这个模型"],
+    ["invalid_request", "请求被拒了"],
+    ["max_output_tokens", "/compact 压缩"],
+  ];
+  for (const [code, says] of cases) assert.ok(errorText(code).includes(says), `${code}: ${errorText(code)}`);
+  // Too large is told apart from the rest of the bad requests.
+  assert.ok(errorText("invalid_request_error: request_too_large").startsWith("内容太长了"));
+  assert.equal(errorText("teapot"), "没认出来的错误（teapot），去 Claude 里看看");
+  assert.equal(errorText(undefined), "没认出来的错误（unknown），去 Claude 里看看");
 });
 
 test("a wait, a compaction and a squad each keep the animation picked as they start", () => {

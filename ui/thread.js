@@ -83,7 +83,9 @@ export function wheelHolds(dy, last) {
   return Math.abs(dy) < Math.abs(last) || Math.abs(dy) <= 2;
 }
 
-const FENCE = /^ {0,3}(```|~~~)/;
+// As markdown.js has it, a "`" fence's info string has no "`" in it ("```npm i```" is code
+// within a line), and inside a list item a fence may be indented further.
+const FENCE = /^\s*(`{3,}(?=[^`]*$)|~{3,})/;
 
 /**
  * What of a reply still coming in to draw, so that its Markdown doesn't show as it is
@@ -95,19 +97,43 @@ const FENCE = /^ {0,3}(```|~~~)/;
 export function settledText(text) {
   const start = text.lastIndexOf("\n") + 1;
   const fences = text.slice(0, start).split("\n").filter((l) => FENCE.test(l)).length;
-  let line = text.slice(start);
+  const line = text.slice(start);
   if (fences % 2 || FENCE.test(line)) return text;
-  const link = /!?\[[^[\]\n]{0,300}(?:\]\([^)\s]*|\])?$/.exec(line);
-  if (link) line = line.slice(0, link.index);
-  for (const mark of ["**", "`"]) {
-    if (line.split(mark).length % 2) continue;
-    const i = line.lastIndexOf(mark);
-    line = line.slice(0, i) + line.slice(i + mark.length);
+  return text.slice(0, start) + settledLine(line);
+}
+
+function settledLine(line) {
+  // Code not closed yet: only its "`" waits, and what comes after it is code to come, which
+  // no other mark counts in.
+  if ((line.split("`").length - 1) % 2) {
+    const i = line.lastIndexOf("`");
+    return settledLine(line.slice(0, i)) + line.slice(i + 1);
   }
-  return text.slice(0, start) + line;
+  // Nor in code that has closed: "`**kwargs`" or "`a[0]`" is as it is.
+  let bare = line.replace(/`[^`]*`/g, (c) => " ".repeat(c.length));
+  // A title in quotes may come after the address: "[链接](http://a.cn "标题"".
+  const link = /!?\[[^[\]\n]{0,300}(?:\]\([^)\n]{0,300}|\])?$/.exec(bare);
+  if (link) {
+    line = line.slice(0, link.index);
+    bare = bare.slice(0, link.index);
+  }
+  if ((bare.split("**").length - 1) % 2) {
+    // With any "*" next to it: "***注意" is bold and italic to come.
+    let i = bare.lastIndexOf("**");
+    let j = i + 2;
+    while (i > 0 && bare[i - 1] === "*") i--;
+    while (bare[j] === "*") j++;
+    line = line.slice(0, i) + line.slice(j);
+  }
+  return line;
 }
 
 /** An error worth going to the settings for: the key, the address, the model or a level
  *  of reasoning (ai/target.rs and ai/fail.rs say so in these words). Network trouble, a
- *  busy provider or a chat too long are tried again instead. */
-export const fixInSettings = (error) => /设置|密钥|API 地址|找不到这个模型|余额/.test(error || "");
+ *  busy provider, the balance or a chat too long are not. Only the pet's own words count:
+ *  what the provider said comes after "。服务商说：" (fail.rs `THEY_SAID`), in its words. */
+export const fixInSettings = (error) => /设置|密钥|API 地址|找不到这个模型/.test((error || "").split("。服务商说：")[0]);
+
+/** What of a reply to draw: all of it once it has ended and is typed out, and until then
+ *  what is typed out so far, with its last line settled (`settledText`). */
+export const replyText = (r) => (r.buffer || !r.ended ? settledText(r.shown) : r.shown);

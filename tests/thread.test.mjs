@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds, settledText, fixInSettings } = await import("../ui/thread.js");
+const { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds, settledText, replyText, fixInSettings } = await import("../ui/thread.js");
 
 const asks = (m) => m.kind === "me";
 const me = (n) => ({ kind: "me", n });
@@ -122,6 +122,30 @@ test("a reply coming in doesn't show its Markdown half-written", () => {
   // Inside a code block still open, as it comes.
   assert.equal(settledText("```js\nconst a = b[i"), "```js\nconst a = b[i");
   assert.equal(settledText("```js\nx\n```\n见 [链"), "```js\nx\n```\n见 ");
+  // Marks inside code count for nothing, whether the code has closed or not.
+  assert.equal(settledText("传 `**kwargs`"), "传 `**kwargs`");
+  assert.equal(settledText("传 `**kwargs"), "传 **kwargs");
+  assert.equal(settledText("取 `a[0]` 和 `b[i"), "取 `a[0]` 和 b[i");
+  // A run of "*" goes as one: no stray "*" from "***".
+  assert.equal(settledText("***注意"), "注意");
+  assert.equal(settledText("***注意***"), "***注意***");
+  assert.equal(settledText("**粗**和**加"), "**粗**和加");
+  // A link's title, still coming.
+  assert.equal(settledText("见 [文档](https://a.cn \"说明"), "见 ");
+  // A fence inside a list item, indented further, is a fence all the same.
+  assert.equal(settledText("1. 例子：\n    ```py\n    x = a[i"), "1. 例子：\n    ```py\n    x = a[i");
+  // "```npm i```" is code within a line, not a fence.
+  assert.equal(settledText("```npm i```\n见 [链"), "```npm i```\n见 ");
+});
+
+test("a reply is drawn whole once it has ended and been typed out", () => {
+  const r = { shown: "引用见 [1]", buffer: "", ended: false };
+  assert.equal(replyText(r), "引用见 ");
+  r.buffer = "";
+  r.ended = true;
+  assert.equal(replyText(r), "引用见 [1]");
+  // Ended, with more still to type out.
+  assert.equal(replyText({ shown: "见 [1", buffer: "]", ended: true }), "见 ");
 });
 
 test("only the errors the settings can fix send the user there", () => {
@@ -130,4 +154,11 @@ test("only the errors the settings can fix send the user there", () => {
   assert.ok(!fixInSettings("连不上服务器，看看网络或代理？"));
   assert.ok(!fixInSettings("服务商那边出错了（503）"));
   assert.ok(!fixInSettings(null));
+  // Topping up is done with the provider.
+  assert.ok(!fixInSettings("余额不足（402）"));
+  // What the provider said counts for nothing, only the pet's own words before it.
+  assert.ok(!fixInSettings("服务商那边出错了（500）。服务商说：请检查设置和密钥"));
+  assert.ok(fixInSettings("找不到这个模型（400）。服务商说：The model `x` does not exist"));
+  assert.ok(fixInSettings("请求被拒绝了（400）。可能是这个模型不支持这档推理：在设置的「AI 聊天 › 服务商与模型」里换一档，或者选「默认」。服务商说：bad"));
+  assert.ok(!fixInSettings("出错了。服务商说：invalid api key in settings"));
 });

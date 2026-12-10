@@ -42,14 +42,21 @@ function after(previous) {
   return next;
 }
 
+/** How many changes the chat has made (onConfig), so that a save knows if one came meanwhile. */
+let chatChanges = 0;
+
 async function write() {
-  known = structuredClone(config);
+  const sent = structuredClone(config);
+  const changes = chatChanges;
   try {
     await invoke("set_config", { config });
   } catch (e) {
+    // Not saved: the backend still has what it had, so a change from the chat meanwhile
+    // shows only in the keys it changed, and "重试" saves the edits that didn't go.
     showSaved(String(e));
     throw e;
   }
+  if (changes === chatChanges) known = sent;
   showSaved();
 }
 
@@ -286,21 +293,39 @@ $("win-close").onclick = () => getCurrentWindow().close();
 const navTabs = [...document.querySelectorAll("nav button")];
 for (const tab of navTabs) {
   tab.role = "tab";
+  tab.id = `nav-${tab.dataset.tab}`;
   tab.setAttribute("aria-controls", `tab-${tab.dataset.tab}`);
   tab.ariaSelected = String(tab.classList.contains("active"));
   tab.tabIndex = tab.classList.contains("active") ? 0 : -1;
   tab.onclick = () => showTab(tab.dataset.tab);
   // Tab comes to the one shown; up and down go through them, as in a list of tabs.
+  // Home and End go to the first and the last.
   tab.onkeydown = (e) => {
-    const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-    if (!by) return;
+    const i = navTabs.indexOf(tab);
+    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: navTabs.length - 1 }[e.key];
+    if (to === undefined) return;
     e.preventDefault();
-    const next = navTabs[(navTabs.indexOf(tab) + by + navTabs.length) % navTabs.length];
+    const next = navTabs[(to + navTabs.length) % navTabs.length];
     next.focus();
     next.click();
   };
 }
-for (const section of document.querySelectorAll("main section")) section.role = "tabpanel";
+// A page with its own tab is that tab's panel. One gone to from inside another (the AI
+// chat's provider, persona and memory pages) has no tab: it is a region named by its
+// heading, without the link back.
+for (const section of document.querySelectorAll("main section")) {
+  const tab = $(`nav-${section.id.replace(/^tab-/, "")}`);
+  if (tab) {
+    section.role = "tabpanel";
+    section.setAttribute("aria-labelledby", tab.id);
+    continue;
+  }
+  section.role = "region";
+  const h2 = section.querySelector("h2");
+  const named = h2?.querySelector("[id]:not(.back)");
+  if (named) section.setAttribute("aria-labelledby", named.id);
+  else if (h2) section.ariaLabel = [...h2.childNodes].filter((n) => !n.matches?.(".back")).map((n) => n.textContent).join("").trim();
+}
 
 for (const back of document.querySelectorAll("a.back")) {
   back.onclick = () => showTab(back.dataset.back, back.dataset.under);
@@ -402,6 +427,8 @@ function showNeeds() {
     note ??= at.appendChild(el("small", "needs"));
     note.textContent = `要先打开「${NEEDS_NAMES[off[0]]}」`;
   }
+  // Said only while the times are in use.
+  showOverlap();
 }
 
 /** The days a month can have; February's 29th for those born on it. */
@@ -455,6 +482,7 @@ function onConfig(c) {
   refreshOutputs();
   showNeeds();
   known = structuredClone(c);
+  chatChanges++;
 }
 
 // ---------------------------------------------------------------- sleep windows
@@ -483,7 +511,7 @@ function overlap(a, b) {
 
 /** Two windows that overlap: the pet goes by the first one listed meanwhile (sleepWindowAt). */
 function showOverlap() {
-  const list = config.sleepWindows;
+  const list = config.sleepEnabled ? config.sleepWindows : [];
   let said = "";
   for (let i = 0; i < list.length && !said; i++) {
     for (let j = i + 1; j < list.length && !said; j++) {
@@ -2153,8 +2181,18 @@ const linesOf = (text) =>
     .map((l) => l.trim())
     .filter(Boolean);
 
-/** Deletes a note, saying so with a way to bring it back. */
+/** Deletes a note, saying so with a way to bring it back. Only the note deleted last can
+ *  be (memory.rs keeps one): with another still waiting to be, asked first. */
 async function dropNote(path) {
+  const waiting = memory?.undo;
+  if (waiting && waiting !== path) {
+    const sure = await askFirst({
+      title: `删掉「${noteName(path)}」？`,
+      text: `只能找回最后删掉的一条：删了它，刚才删掉的「${whereName(waiting)}」就找不回了。`,
+      ok: "删掉",
+    });
+    if (!sure) return;
+  }
   await editMemory({ op: "drop", path });
   sayDone({ kind: "dropped", path });
   await showMemory();
@@ -2888,8 +2926,12 @@ function showUpdate(s) {
   button.className = s.phase === "ready" ? "primary" : "";
   button.disabled = !s.available || s.phase === "checking" || s.phase === "downloading";
   $("update-notes").hidden = !(s.phase === "ready" && s.notes);
-  // Release notes are Markdown; markdown.js leaves out any HTML in them.
-  $("update-notes").innerHTML = s.notes ? window.renderMarkdown(s.notes) : "";
+  // Release notes are Markdown; markdown.js leaves out any HTML in them. A formula in them
+  // shows as source until KaTeX is in, and is drawn again then.
+  const draw = () => {
+    if (update === s) $("update-notes").innerHTML = s.notes ? window.renderMarkdown(s.notes, draw) : "";
+  };
+  draw();
 }
 
 // ---------------------------------------------------------------- gallery

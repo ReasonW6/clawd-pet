@@ -91,6 +91,23 @@ export function leader() {
 
 export const anyBusy = () => leader() !== null;
 
+/** The session the status line is about: with a request up, the one its card (`perms[0]`)
+ *  is from, not the busiest one. */
+export const labelLead = (perms) => (perms[0] && sessions.get(perms[0].payload.session_id)) || leader();
+
+/** What session `s` is up to, as the status line says it. A question card up for it
+ *  (`perms`) means it waits for an answer, as `question` does. */
+export function stateText(s, perms = []) {
+  if (s.state === "waiting") return s.question || perms.some((x) => x.ask && x.payload.session_id === s.id) ? "等你回答" : "等你确认";
+  if (s.state === "compacting") return "压缩上下文";
+  if (s.state === "thinking") return "思考中…";
+  if (s.state === "working") {
+    const base = TOOL_LABELS[s.cat] || "忙活中";
+    return s.subagents > 0 ? `${base} · 小分队 ×${s.subagents}` : base;
+  }
+  return "待命";
+}
+
 /** Sessions nothing was heard of for long: no longer busy, and later forgotten. */
 export function tidySessions(t) {
   for (const s of [...sessions.values()]) {

@@ -13,7 +13,7 @@
 // again mid-flight carries on smoothly from wherever it is.
 
 import { MIN, now, pick, el, clamp } from "./util.js";
-import { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds, settledText, fixInSettings } from "./thread.js";
+import { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds, replyText, fixInSettings } from "./thread.js";
 
 const { invoke } = window.__TAURI__.core;
 const chatEl = document.getElementById("chat");
@@ -327,8 +327,12 @@ function copyByHand(text) {
  * the box being typed into, so an input method composes in it from the first key.
  */
 function openCompose(standby = false) {
+  // What was being typed when a question was asked again (retry) comes back, on show.
+  const draft = chat.draft || "";
+  chat.draft = null;
+  if (draft) standby = false;
   const m = addMsg("compose", standby);
-  fillCompose(m, "");
+  fillCompose(m, draft);
   if (standby) {
     placeStandby(m);
     m.input.focus({ preventScroll: true });
@@ -354,9 +358,13 @@ function fillCompose(m, text) {
   m.body.replaceChildren(input, send);
   m.input = input;
   // Which keys send and which make a new line, on one line: the friendlier way that fits.
+  // Measured as text in the box's font against its width (the body's is fixed), rather than
+  // by its height, which may or may not count the placeholder.
+  const font = getComputedStyle(input).font;
+  const fits = (hint) => (input.clientWidth ? textWidth(hint, font) <= input.clientWidth : input.scrollHeight <= 24);
   for (const hint of [`说点什么${pet.nick()}…（Enter 发送，Shift+Enter 换行）`, "说点什么…（Enter 发送，Shift+Enter 换行）", "Enter 发送，Shift+Enter 换行"]) {
     input.placeholder = hint;
-    if (input.scrollHeight <= 24) break;
+    if (fits(hint)) break;
   }
   input.addEventListener("input", () => {
     wakeCompose(m);
@@ -489,6 +497,14 @@ function wakeCompose(m) {
   pet.render();
 }
 
+let measure;
+/** How wide `text` is in `font`, in CSS px. */
+function textWidth(text, font) {
+  measure ??= document.createElement("canvas").getContext("2d");
+  measure.font = font;
+  return measure.measureText(text).width;
+}
+
 /** The text box grows with what is typed, up to four lines. */
 function fitInput(m) {
   m.input.style.height = "auto";
@@ -534,6 +550,13 @@ function sendChat(m) {
     const n = trimCount(chat.items, asks, CHAT_ITEMS_MAX);
     chat.items.splice(0, n);
     chat.folded = Math.max(-1, chat.folded - n);
+  }
+  // A reply that went wrong is asked again by this message, or not at all: no more "重试" under it.
+  if (chat.reply?.again) {
+    const acts = chat.reply.again.parentElement;
+    chat.reply.again.remove();
+    chat.reply.again = null;
+    if (!acts?.children.length) acts?.remove();
   }
   // Back to the chat as it goes: the last reply floats off (layoutChat)...
   chat.browse = null;
@@ -754,7 +777,7 @@ function showReply(r) {
     layoutChat();
   };
   // While it is still coming, a link or "**" half there waits to show until it closes.
-  const text = r.buffer || !r.ended ? settledText(r.shown) : r.shown;
+  const text = replyText(r);
   try {
     drawBlocks(r.text, renderMarkdown(text, r.redraw));
   } catch {
@@ -772,15 +795,29 @@ function drawBlocks(box, html) {
   const fresh = [...t.content.childNodes];
   const old = [...box.childNodes];
   let same = 0;
-  while (same < fresh.length && same < old.length && old[same].isEqualNode(fresh[same])) same++;
+  while (same < fresh.length && same < old.length && asDrawn(old[same]).isEqualNode(fresh[same])) same++;
   for (const n of old.slice(same)) n.remove();
   box.append(...fresh.slice(same));
+}
+
+/** Block `n` as renderMarkdown drew it: a code block's button that just copied (copyWith)
+ *  shows it a while longer, and the block isn't drawn again for that. */
+function asDrawn(n) {
+  if (!n.querySelector?.(".code-copy.done")) return n;
+  const c = n.cloneNode(true);
+  for (const b of c.querySelectorAll(".code-copy.done")) {
+    b.classList.remove("done");
+    b.title = "复制代码";
+  }
+  return c;
 }
 
 /** Once the reply has come in and been typed out: the message it answers floats off. */
 function finishReply(r) {
   if (!r.ended || r.buffer || r.finished || chat?.reply !== r) return;
   r.finished = true;
+  // Typed out before it ended, its last line was drawn settled: now it is drawn whole.
+  if (r.text && !r.error && r.full.trim()) showReply(r);
   if (r.error || !r.full.trim()) {
     chat.history.pop(); // the question goes unanswered
     chat.log.pop(); // nor is it gone over for memory
@@ -791,7 +828,8 @@ function finishReply(r) {
     r.failed = !r.stopped;
     if (r.failed) {
       const acts = el("div", "err-acts");
-      acts.append(linkButton("重试", () => retry(r)));
+      r.again = linkButton("重试", () => retry(r));
+      acts.append(r.again);
       if (fixInSettings(r.error)) acts.append(linkButton("去设置看看", () => invoke("open_settings")));
       err.append(acts);
     }
@@ -845,8 +883,11 @@ function retry(r) {
   if (!chat || chat.reply !== r || chat.phase !== "idle" || chat.editing || chatEl.classList.contains("away")) return;
   const asked = chat.items[chat.items.indexOf(r) - 1];
   if (asked?.kind !== "me") return;
+  // Whatever is typed in the box for the next message waits for the answer, and comes back.
+  const draft = [...chat.stack, chat.standby].find((x) => x?.kind === "compose")?.input?.value;
   editMsg(asked);
   sendChat(asked);
+  if (draft?.trim()) chat.draft = draft;
 }
 
 /** Under the reply that ends the chat so far, while no box for the next message is on show:

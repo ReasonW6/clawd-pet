@@ -1096,8 +1096,10 @@ body.tight #quota-card {
   animation: quota-blink 1.4s steps(1) infinite;
 }
 
+/* Numbers gone stale are no warning any more: grey and still, as the "!" goes too. */
 #quota i.stale::after {
   background: #a8a8a8;
+  animation: none;
 }
 
 @keyframes quota-blink {
