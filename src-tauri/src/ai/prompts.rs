@@ -307,11 +307,12 @@ impl System {
     }
 }
 
-/// How close they are by now, in words: `{熟悉}` in the part about it.
+/// How close they are by now, in words: `{熟悉}` in the part about it. Both long enough known
+/// and talked with often enough: many days with hardly a chat isn't close.
 fn close(days: i64, chats: u32) -> &'static str {
-    if days < 7 && chats < 10 {
+    if days < 7 || chats < 10 {
         "还在互相熟悉，说话别太随便"
-    } else if days < 60 && chats < 60 {
+    } else if days < 60 || chats < 60 {
         "已经挺熟了"
     } else {
         "是老朋友了，说话可以更随意"
@@ -332,7 +333,10 @@ pub fn system_prompt(ai: &AiConfig, persona: &str, facts: &Facts, setting: bool,
     let mut blocks = Vec::new();
     let mine = ai.instructions.trim();
     if !mine.is_empty() {
-        blocks.push(fill(p("instructions"), &[("{自定义指令}", mine)]));
+        // What the user wrote goes out whatever its wrapping says: emptied is the default.
+        let wrapped = fill(tool_part(edits, "instructions"), &[("{自定义指令}", mine)]);
+        // A wrapping rewritten without the braces would leave it out: then it goes after.
+        blocks.push(if wrapped.contains(mine) { wrapped } else { format!("{wrapped}\n{mine}") });
     }
     // Kept in `ai.identity` until the settings page moves it in with the rest.
     let identity = match ai.identity.trim() {
@@ -472,6 +476,19 @@ mod tests {
         assert!(of(&ai).starts_with("你是一只狗。"));
         ai.prompts.insert("identity".into(), " ".into());
         assert!(of(&ai).starts_with("你是 Clawd"));
+        // What the user wrote goes out however its wrapping was rewritten.
+        ai.instructions = "多用比喻".into();
+        ai.prompts.insert("instructions".into(), String::new());
+        assert!(of(&ai).starts_with("用户亲自写给你的要求") && of(&ai).contains("多用比喻"));
+        ai.prompts.insert("instructions".into(), "照这个来：".into());
+        assert!(of(&ai).starts_with("照这个来：\n多用比喻"));
+    }
+
+    #[test]
+    fn close_takes_both_days_and_chats() {
+        let new = "还在互相熟悉，说话别太随便";
+        assert_eq!([close(100, 2), close(8, 1), close(3, 50)], [new; 3]);
+        assert_eq!([close(30, 20), close(100, 30), close(100, 80)], ["已经挺熟了", "已经挺熟了", "是老朋友了，说话可以更随意"]);
     }
 
     #[test]

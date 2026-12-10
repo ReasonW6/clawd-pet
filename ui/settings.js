@@ -1288,7 +1288,7 @@ const PROMPT_NOW = {
 const RETIRED_NAMES = { notes: "怎么记事" };
 
 /** A part that goes out either way, so that emptied is its default again. */
-const keptPart = (p) => p.group === "工具说明" || p.key === "identity";
+const keptPart = (p) => p.group === "工具说明" || p.key === "identity" || p.key === "instructions";
 
 /** A short hash of a default text (FNV-1a, 32 bits), to tell when it changed. */
 function promptHash(text) {
@@ -1621,6 +1621,8 @@ let dreaming = false;
 let kindShown = null;
 let notePath = null;
 let dropTimer;
+/** The note's lines as they were when the user began to rewrite it. */
+let writingFrom = [];
 
 /** The kinds of note, as memory.rs keeps them: one note each, or many under a name
  *  ("习惯/作息"). */
@@ -1776,6 +1778,7 @@ function showNote(on) {
   $("memory-note-updated").textContent = note.updated ? `${note.updated} 更新` : "";
   $("memory-edit").hidden = !on;
   $("memory-drop").hidden = !on;
+  $("memory-clear").hidden = !on;
   $("memory-before").hidden = !note.before.length;
   // The latest first.
   $("memory-before-lines").replaceChildren(...[...note.before].reverse().map(lineRow));
@@ -1807,7 +1810,9 @@ function initMemory() {
   $("memory-edit").onclick = () => {
     const note = memory.notes.find((n) => n.path === notePath);
     if (!note) return;
-    $("memory-text").value = note.lines.map((l) => l.text).join("\n");
+    // As the user saw it: what is noted while they write isn't lost when they save.
+    writingFrom = note.lines.map((l) => l.text);
+    $("memory-text").value = writingFrom.join("\n");
     $("memory-text").dispatchEvent(new Event("input"));
     $("memory-write").hidden = false;
     $("memory-lines").hidden = true;
@@ -1828,8 +1833,9 @@ function initMemory() {
     const lines = $("memory-text").value.split("\n").map((l) => l.trim()).filter(Boolean);
     closeWrite();
     // Written empty, it is deleted, and can be brought back.
-    editMemory({ op: "write", path: notePath, lines, day: memDay() });
+    editMemory({ op: "write", path: notePath, lines, was: writingFrom, day: memDay() });
   };
+  $("memory-clear").onclick = () => editMemory({ op: "clear", path: notePath });
   $("memory-drop").onclick = () => {
     const b = $("memory-drop");
     if (!b.classList.contains("armed")) {

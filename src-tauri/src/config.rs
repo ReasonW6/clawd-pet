@@ -196,6 +196,8 @@ pub struct MemoryConfig {
     pub enabled: bool,
     /// Bring up what it remembers in its own bubbles now and then.
     pub proactive: bool,
+    /// Go over a chat once it closes for what to remember; off, it only uses what it has.
+    pub learn: bool,
     /// Also remember private things the user tells of (health, beliefs...), which it
     /// otherwise leaves out.
     pub sensitive: bool,
@@ -203,7 +205,7 @@ pub struct MemoryConfig {
 
 impl Default for MemoryConfig {
     fn default() -> Self {
-        Self { enabled: false, proactive: true, sensitive: false }
+        Self { enabled: false, proactive: true, learn: true, sensitive: false }
     }
 }
 
@@ -316,11 +318,41 @@ impl Default for Config {
 
 impl Config {
     pub fn load(path: &Path) -> Self {
-        crate::store::load(path)
+        let mut config: Self = crate::store::load(path);
+        config.carry_over();
+        config
+    }
+
+    /// Settings kept another way by earlier versions. Emptying the part of the prompt on how
+    /// to note things down ("notes") was how to have memory used and nothing new noted.
+    fn carry_over(&mut self) {
+        if self.ai.prompts.get("notes").is_some_and(|t| t.trim().is_empty()) {
+            self.memory.learn = false;
+            self.ai.prompts.remove("notes");
+            self.ai.prompt_bases.remove("notes");
+        }
     }
 
     /// Gives back whether it went through.
     pub fn save(&self, path: &Path) -> bool {
         serde_json::to_string_pretty(self).is_ok_and(|s| crate::store::write(path, &s).is_ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emptying_how_to_note_things_down_meant_noting_nothing_new() {
+        let mut c = Config::default();
+        c.ai.prompts.insert("notes".into(), " ".into());
+        c.carry_over();
+        assert!(!c.memory.learn && !c.ai.prompts.contains_key("notes"));
+        // Rewritten, it is shown to the user as no longer sent.
+        let mut c = Config::default();
+        c.ai.prompts.insert("notes".into(), "我的写法".into());
+        c.carry_over();
+        assert!(c.memory.learn && c.ai.prompts.contains_key("notes"));
     }
 }

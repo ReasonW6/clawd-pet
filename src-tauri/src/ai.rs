@@ -6,9 +6,9 @@
 //! last was thinking: text is the whole reply without it), "look" (taking a
 //! screenshot), "web-start" then "web-done" or "web-fail" for each time it goes online
 //! (text "search", "link" for reading a link the user sent, or "read" for pages read
-//! through Exa; `Speaker::web`), "remember" (it noted something down), "tail" (what goes
-//! after the reply in the chat sent along from then on; `Turn::tail`), "setting", "blind"
-//! (the model can't take images), "shorten" (the chat is too long for the model;
+//! through Exa; `Speaker::web`), "asked-tail" (what goes after the question from then on,
+//! once a search turned down took the line about links out; `Turn::tail`), "setting",
+//! "blind" (the model can't take images), "shorten" (the chat is too long for the model;
 //! shorten.rs) then, once that got an answer, "short" (text is the chat to go on with),
 //! "done" (text "refused" when the model declined) or "error".
 //!

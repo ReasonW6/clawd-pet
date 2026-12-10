@@ -1645,6 +1645,11 @@ a.back {
   cursor: pointer;
 }
 
+.memory-before .row small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .memory-before[open] > summary {
   border-bottom: 1px solid var(--line);
 }
@@ -1653,7 +1658,8 @@ a.back {
 #memory-lines[hidden],
 #memory-note-foot[hidden],
 #memory-before[hidden],
-#memory-note-foot button[hidden] {
+#memory-note-foot button[hidden],
+#memory-clear[hidden] {
   display: none;
 }
 

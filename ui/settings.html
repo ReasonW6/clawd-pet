@@ -406,6 +406,10 @@
           <div id="memory-last"></div>
           <div id="memory-error" class="error" hidden></div>
           <label class="row">
+            <span class="text"><b>聊完记下新的事</b><small>关掉就只带着记得的事聊天，聊完不再回顾</small></span>
+            <input type="checkbox" class="switch" data-key="memory.learn" />
+          </label>
+          <label class="row">
             <span class="text"><b>也记私事</b><small>健康、信仰这类你说起的事也记下；关着就不记</small></span>
             <input type="checkbox" class="switch" data-key="memory.sensitive" />
           </label>
@@ -451,6 +455,10 @@
         <details class="card memory-before" id="memory-before" hidden>
           <summary>以前</summary>
           <div id="memory-before-lines" class="list"></div>
+          <div class="row">
+            <small>改掉的旧说法和过去的事，它要细节时也会翻到</small>
+            <button id="memory-clear" class="ghost">清空以前</button>
+          </div>
         </details>
       </section>
 
