@@ -4,7 +4,7 @@
 
 ## 窗口和鼠标穿透（`main.rs`）
 
-- 主窗口透明、置顶、整体默认鼠标穿透。前端用 `set_hit_rects` 上报可点区域（小螃蟹、气泡）。后台线程读光标位置来切换 `set_ignore_cursor_events`：光标在附近时每 40 ms 一次，远时每 200 ms 一次。
+- 主窗口透明、置顶、整体默认鼠标穿透。前端用 `set_hit_rects` 上报可点区域（小螃蟹、气泡）。后台线程读光标位置来切换 `set_ignore_cursor_events`：光标在附近时每 40 ms 一次，远时每 200 ms 一次。光标离开所有点击区、切成鼠标穿透时发 `cursor-out`：那之后页面可能收不到 `mouseleave`，靠它收起跟着光标露出来的东西（聊天气泡的复制、编辑胶囊）。
 - 屏幕边缘（`edges.rs`）：
   - `set_hit_rects` 同时带上 `body`（`#pet-hit` 的位置）。窗口被子类化，在 `WM_MOVING` 里改系统要移到的位置：小螃蟹的身体（只有身体）不出光标所在显示器的工作区，窗口的其余部分可以出去（`settle`）。所以拖到边上就停住，而不是松手后再弹回来，往上也能一直拖到屏幕顶。拖动中窗口顶边可以出屏幕，但松手时系统拖动循环收尾（`WM_EXITSIZEMOVE` 之前）会把顶边出了屏幕的窗口挪回来：tao 给无边框窗口也留着 `WS_CAPTION`，系统要让标题栏露在屏幕上。所以 `WM_MOVING` 记下最后定下的顶边（`DRAGGED`），拖动循环里的 `WM_WINDOWPOSCHANGING` 要把窗口往下挪、而这个顶边又在所在显示器工作区的顶边之上时，就改回这个高度；按 Esc 取消拖动、换 DPI 时的挪动不拦。
   - 不经过拖动的移动由 `fit` 挪回来：身体位置变了（`set_body`，改大小、开关聊天后页面会报新的身体位置，所以 `resize_anchored` 自己不调 `fit`：那时 `BODY` 还是旧布局的）、DPI 变了（子类里在 `DefSubclassProc` 之后处理 `WM_DPICHANGED`，tao 那时才把窗口挪到位；不要放进 `ScaleFactorChanged` 或 `Resized`）、显示器或任务栏变了。

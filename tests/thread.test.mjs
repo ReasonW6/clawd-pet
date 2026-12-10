@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { turnsOf, stepTurn, cutAt } = await import("../ui/thread.js");
+const { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds } = await import("../ui/thread.js");
 
 const asks = (m) => m.kind === "me";
 const me = (n) => ({ kind: "me", n });
@@ -62,4 +62,43 @@ test("entries cut off the front, or folded into a summary, leave nothing before 
   items[5].said = undefined;
   assert.deepEqual(cutAt(short, items, 4, "said", 3), short.slice(0, 2));
   assert.deepEqual(cutAt(short, items, 2, "said", 3), []);
+});
+
+test("a long chat lets go of its oldest turns whole", () => {
+  const items = [ai(0), me(1), ai(1), me(2), ai(2), me(3), ai(3)];
+  assert.equal(trimCount(items, asks, 7), 0);
+  assert.equal(trimCount(items, asks, 6), 1); // the opener alone
+  assert.equal(trimCount(items, asks, 5), 3); // and a question with its reply, never half of it
+  assert.equal(trimCount(items, asks, 4), 3);
+  assert.equal(trimCount(items, asks, 3), 5);
+  assert.equal(trimCount([], asks, 0), 0);
+});
+
+test("only a reply that answered goes on as said: not one stopped halfway", () => {
+  assert.equal(replyKept({ full: "好的" }), true);
+  assert.equal(replyKept({ full: "  " }), false);
+  assert.equal(replyKept({ full: "x", error: "没有密钥" }), false);
+  assert.equal(replyKept({ full: "x", refused: true }), false);
+  // Stopped for an edit, what came may be the model thinking, unmarked till it ends.
+  assert.equal(replyKept({ full: "用户想问…", stopped: true }), false);
+});
+
+test("a message being edited holds the chat open only once changed, or with the pet focused", () => {
+  const box = (value, words) => ({ input: { value }, words });
+  const edit = box("原来的话", "原来的话");
+  assert.equal(boxHolds(edit, edit, false), false); // clicked edit and went away
+  assert.equal(boxHolds(edit, edit, true), true);
+  const changed = box("改过的话", "原来的话");
+  assert.equal(boxHolds(changed, changed, false), true);
+  const next = box("", undefined);
+  assert.equal(boxHolds(next, null, false), false);
+  assert.equal(boxHolds(box("在打字", undefined), null, false), true);
+  assert.equal(boxHolds(null, null, true), false);
+});
+
+test("a touchpad's coast keeps the wheel resting, a mouse wheel's notch doesn't", () => {
+  assert.equal(wheelHolds(12, false, 50), true);
+  assert.equal(wheelHolds(-30, false, 50), true);
+  assert.equal(wheelHolds(100, false, 50), false);
+  assert.equal(wheelHolds(100, true, 50), true); // went on from scrolling a reply to its end
 });

@@ -1619,7 +1619,7 @@ body.tight #quota-card {
 /* ---- copy and edit: a little pill on the lower edge, with the cursor on the bubble */
 
 /* Over its neighbours, whose edge the pill reaches across the gap to. */
-.msg:hover {
+.msg.hover {
   z-index: 1;
 }
 
@@ -1643,7 +1643,7 @@ body.tight #quota-card {
     transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-.msg:is(:hover, :focus-within):not(.gone, .peek, .noacts, .standby) .acts {
+.msg:is(.hover, :focus-within):not(.gone, .peek, .noacts, .standby) .acts {
   opacity: 1;
   transform: none;
   pointer-events: auto;
@@ -1723,6 +1723,8 @@ body.tight #quota-card {
   user-select: none;
   -webkit-user-select: none;
   cursor: pointer;
+  /* Nothing in it takes a click, a link included: the click goes to the bubble. */
+  pointer-events: none;
 }
 
 /* The card runs on past the cut, where the fade has hidden it, so that its rounded

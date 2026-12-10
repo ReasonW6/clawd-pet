@@ -46,3 +46,35 @@ export function cutAt(list, items, i, key, folded = -1) {
   }
   return list.slice();
 }
+
+/** How many of the oldest bubbles go so that at most `max` are kept, whole turns at a
+ *  time (the turn at the front is never split). */
+export function trimCount(items, asks, max) {
+  let n = 0;
+  for (const t of turnsOf(items, asks)) {
+    if (items.length - n <= max) break;
+    n += t.length;
+  }
+  return n;
+}
+
+/** Whether a reply that has ended goes on as said: not one that went wrong, said
+ *  nothing, was declined, or was stopped (cut off, it may be the model still thinking,
+ *  unmarked, rather than its answer). */
+export const replyKept = (r) => !r.error && Boolean(r.full?.trim()) && !r.refused && !r.stopped;
+
+/** Whether an open box keeps the chat from closing itself: something typed in it (for a
+ *  message being edited, something other than what it said), or the pet has the focus. */
+export function boxHolds(box, editing, focused) {
+  if (!box) return false;
+  const typed = box.input?.value.trim() ?? "";
+  return focused || (box === editing ? typed !== box.words : Boolean(typed));
+}
+
+/**
+ * Whether a turn of the wheel that comes while it rests after a step keeps it resting.
+ * One that went on from scrolling a long reply to its end does (`latched`); so does a
+ * small one, which a touchpad's coast after a flick is made of, so that one flick is one
+ * step. A mouse wheel's notches go well past `step` and don't, so it can step on.
+ */
+export const wheelHolds = (dy, latched, step) => latched || Math.abs(dy) < step;

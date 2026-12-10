@@ -1210,6 +1210,11 @@ fn spawn_background_loop(app: AppHandle) {
             if through != Some(!inside) {
                 let _ = w.set_ignore_cursor_events(!inside);
                 through = Some(!inside);
+                // Click-through from here on, the page may never see the cursor leave
+                // what it is on: told, it can stop showing what goes with the cursor.
+                if !inside {
+                    w.emit_to("main", "cursor-out", ()).or_log("emit cursor-out");
+                }
             }
             let near = x > -NEAR_MARGIN && y > -NEAR_MARGIN && x < width + NEAR_MARGIN && y < height + NEAR_MARGIN;
             nap = if near || dragging { POLL_NEAR } else { POLL_FAR };

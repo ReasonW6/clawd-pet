@@ -16,7 +16,7 @@ import {
   sessionName,
   onHook,
 } from "./sessions.js";
-import { chat, msgs, openChat, chatPoke, closeChat, tidyChat, onAi, fitChat, layoutChat, chatSlug, startChat } from "./chat.js";
+import { chat, msgs, openChat, chatPoke, closeChat, tidyChat, onAi, fitChat, layoutChat, chatSlug, startChat, cursorOut } from "./chat.js";
 import {
   QUOTA_STALE_MS,
   QUOTA_HIDE_MS,
@@ -1671,7 +1671,7 @@ function queueHitRects() {
       ? []
       : [
           ...chatEl.querySelectorAll(
-            ".msg:not(.gone, .standby, .peek) > .card, .msg.peek:not(.gone), .msg:not(.gone):not(.nox):not(.standby) > .x, .msg:hover:not(.gone, .peek, .noacts, .standby) > .acts",
+            ".msg:not(.gone, .standby, .peek) > .card, .msg.peek:not(.gone), .msg:not(.gone):not(.nox):not(.standby) > .x, .msg:is(.hover, :focus-within):not(.gone, .peek, .noacts, .standby) > .acts",
           ),
         ];
     const rects = [petHit, bubble, label, dot, quotaEl, menuEl]
@@ -2421,6 +2421,7 @@ async function boot() {
   await listen("farewell", farewell);
   await listen("edges", (e) => onEdges(e.payload));
   await listen("gaze", (e) => onGaze(e.payload));
+  await listen("cursor-out", cursorOut);
   await listen("peek", (e) => enterPeek(e.payload));
   await listen("peek-none", () => toast("这块屏幕两边都挨着别的屏幕或任务栏，没地方躲呀", { ms: 4000 }));
   await listen("peek-push", (e) => {
