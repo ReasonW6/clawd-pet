@@ -415,14 +415,15 @@ impl Store {
 
     /// Puts `new` in the place of the line of `path` that says `old`; the old one goes under
     /// 以前. Not if that line has changed meanwhile. Only what the user said in a chat changes
-    /// a line: one they wrote in the settings stays theirs once changed.
-    fn change_line(&mut self, path: &str, old: &str, new: &str, day: &str) -> bool {
+    /// a line: one they wrote in the settings stays theirs once changed. `mine`: the user
+    /// asked for it in the settings, so it is theirs now.
+    fn change_line(&mut self, path: &str, old: &str, new: &str, day: &str, mine: bool) -> bool {
         let Some(note) = self.note_mut(path) else { return false };
         let Some(i) = note.lines.iter().position(|l| l.text == old) else { return false };
         if new.is_empty() || plain(new) == plain(old) {
             return false;
         }
-        let mine = note.lines[i].mine;
+        let mine = mine || note.lines[i].mine;
         let mut was = std::mem::replace(&mut note.lines[i], Line { mine, ..Line::new(new, day) });
         was.became = new.to_owned();
         put_before(note, was);
@@ -565,8 +566,9 @@ impl Store {
 
     /// Makes the changes a look back at a chat asks for, by number as in `seen`: forgetting
     /// first, so that what is so now isn't taken along. A line changed or gone since stays as
-    /// it is now. Gives back how many changes it made.
-    fn apply(&mut self, text: &str, seen: &[(String, String)], day: &str) -> u32 {
+    /// it is now. `mine`: what the user asked for in the settings (`change`), the lines it
+    /// writes theirs. Gives back how many changes it made.
+    fn apply(&mut self, text: &str, seen: &[(String, String)], day: &str, mine: bool) -> u32 {
         let ops = ops(text);
         let at = |i: usize| seen.get(i.wrapping_sub(1));
         let mut n = 0;
@@ -580,13 +582,13 @@ impl Store {
         for op in &ops {
             if let Op::Change(i, new) = op {
                 if let Some((path, old)) = at(*i) {
-                    n += u32::from(self.change_line(path, old, new, day));
+                    n += u32::from(self.change_line(path, old, new, day, mine));
                 }
             }
         }
         for op in &ops {
             if let Op::Add(path, what) = op {
-                n += u32::from(self.add_line(path, Line::new(what, day)));
+                n += u32::from(self.add_line(path, Line { mine, ..Line::new(what, day) }));
             }
         }
         for op in &ops {
@@ -1345,7 +1347,7 @@ pub async fn reflect(app: AppHandle, chat: u64, history: Vec<ai::Turn>, log: Cha
                 with(|s| {
                     if FORGETS.load(Ordering::SeqCst) == forgets {
                         s.state.last_error.clear();
-                        s.apply(&text, &seen, &day);
+                        s.apply(&text, &seen, &day, false);
                         s.save();
                     }
                 });
@@ -1355,6 +1357,42 @@ pub async fn reflect(app: AppHandle, chat: u64, history: Vec<ai::Turn>, log: Cha
             Err(e) => fail(&app, e),
         }
     }
+}
+
+/// What the user asked for on the memory page, in their own words (`text`): the model writes
+/// it as the changes a look back makes, and the lines it writes are the user's. `open`: the
+/// note they had open. Gives back how many changes were made; nothing of the reply goes into
+/// an error, which is shown.
+pub async fn change(app: AppHandle, text: String, open: Option<String>, day: String) -> Result<u32, String> {
+    let config = cfg();
+    if !on(&config) {
+        return Err("记忆没有打开".into());
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(0);
+    }
+    let forgets = FORGETS.load(Ordering::SeqCst);
+    let _running = Running::new();
+    let Some((listing, seen)) = with(|s| s.numbered(false)) else { return Err("记忆还没读进来".into()) };
+    let open = open.as_deref().unwrap_or("全部笔记");
+    let system = ai::fill(ai::inner("change"), &[("{打开的}", open), ("{笔记}", &listing)]);
+    let reply = ai::complete(&config.ai, &system, text).await?;
+    if !understood(&reply) {
+        return Err("没看懂要怎么改，换个说法试试".into());
+    }
+    // Under the store's lock, as forgetting is; not if everything was forgotten meanwhile.
+    let n = with(|s| {
+        if FORGETS.load(Ordering::SeqCst) != forgets {
+            return 0;
+        }
+        let n = s.apply(&reply, &seen, &day, true);
+        s.save();
+        n
+    })
+    .unwrap_or(0);
+    changed(&app);
+    Ok(n)
 }
 
 fn fail(app: &AppHandle, e: String) {
@@ -1698,7 +1736,7 @@ mod tests {
     /// Applies what a model wrote, having seen the notes as they are.
     fn look_back(s: &mut Store, text: &str, day: &str) -> u32 {
         let (_, seen) = s.numbered(false);
-        s.apply(text, &seen, day)
+        s.apply(text, &seen, day, false)
     }
 
     #[test]
@@ -1753,7 +1791,7 @@ mod tests {
         // Numbers that are no line, and lines changed since it looked, are left alone.
         let (_, seen) = s.numbered(false);
         s.state.notes[0].lines[0].text = "改过了".into();
-        assert_eq!(s.apply("改 1：别的\n删 1\n删 9\n改 0：x", &seen, TODAY), 0);
+        assert_eq!(s.apply("改 1：别的\n删 1\n删 9\n改 0：x", &seen, TODAY, false), 0);
         assert_eq!(notes(&s), ["关于用户: 改过了"]);
         assert!(s.state.changes > 0 && s.state.fresh);
         std::fs::remove_dir_all(&s.dir).unwrap();
@@ -1862,6 +1900,17 @@ mod tests {
         // Forgetting it is the user's to ask, in a chat too.
         assert_eq!(look_back(&mut s, "删 1", TODAY), 1);
         assert_eq!(notes(&s), ["偏好: 回答要短 | 多用表情"]);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn what_the_user_asks_for_in_the_settings_is_theirs() {
+        let mut s = store_in("change");
+        look_back(&mut s, "加 习惯/吃：爱喝茶\n加 习惯/吃：不吃辣", TODAY);
+        let (_, seen) = s.numbered(false);
+        assert_eq!(s.apply("改 1：爱喝绿茶\n加 人/妈妈：住在老家", &seen, TODAY, true), 2);
+        let lines: Vec<(&str, bool)> = s.state.notes.iter().flat_map(|n| n.lines.iter().map(|l| (l.text.as_str(), l.mine))).collect();
+        assert_eq!(lines, [("爱喝绿茶", true), ("不吃辣", false), ("住在老家", true)]);
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 

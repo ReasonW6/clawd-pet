@@ -635,6 +635,13 @@ fn memory_edit(edit: memory::Edit, app: AppHandle) {
     memory::edit(&app, edit);
 }
 
+/// What to change, in the user's words on the memory page (`memory::change`); `open`, the note
+/// they had open. Comes back with how many changes were made.
+#[tauri::command]
+async fn memory_change(text: String, open: Option<String>, day: String, app: AppHandle) -> Result<u32, String> {
+    memory::change(app, text, open, day).await
+}
+
 /// Something the recap counts (`recap::event`); `at` is the time of day, "HH:MM".
 #[tauri::command]
 fn recap_event(kind: String, detail: serde_json::Value, day: String, at: String) {
@@ -1295,6 +1302,7 @@ fn main() {
             memory_topic,
             memory_get,
             memory_edit,
+            memory_change,
             recap_event,
             recap_get,
             recap_card,

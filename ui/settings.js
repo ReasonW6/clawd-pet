@@ -1617,33 +1617,57 @@ let memory = null;
 let forgetTimer;
 /** The button's dream is under way (its call comes back when it is over). */
 let dreaming = false;
-/** The kind the kind page shows, and the note (its path) the note page shows. */
-let kindShown = null;
+/** The note (its path) the note page shows; `PORTRAIT` for what the pet makes of the user. */
 let notePath = null;
+const PORTRAIT = "#portrait";
 let dropTimer;
 let clearTimer;
+/** A row's delete button waiting for the second click. */
+let armedRow = null;
+let armedTimer;
 /** The note's lines as they were when the user began to rewrite it. */
 let writingFrom = [];
 
 /** The kinds of note, as memory.rs keeps them: one note each, or many under a name
- *  ("习惯/作息"). */
+ *  ("习惯/作息"); and the group the list puts them in, as Claude's memory has You, Topics
+ *  and Areas. */
 const NOTE_KINDS = [
-  { path: "关于用户", name: "关于你", about: "你是谁、做什么" },
-  { path: "偏好", name: "偏好", about: "你希望它怎么说话、怎么做事" },
-  { path: "习惯", name: "习惯和喜好", about: "作息、口味、爱好、常聊的", many: true },
-  { path: "在忙", name: "在忙的事", about: "正在做的事，打算、日子和进展", many: true },
-  { path: "人", name: "身边的人", about: "你身边的人，按关系称呼", many: true },
-  { path: "我们", name: "我们之间", about: "你们之间的事、共同的梗" },
+  { path: "关于用户", name: "关于你", about: "你是谁、做什么", group: "you" },
+  { path: "偏好", name: "偏好", about: "你希望它怎么说话、怎么做事", group: "you" },
+  { path: "习惯", name: "习惯和喜好", many: true, group: "topics" },
+  { path: "人", name: "身边的人", many: true, group: "topics" },
+  { path: "我们", name: "我们之间", group: "topics" },
+  { path: "在忙", name: "在忙的事", many: true, group: "areas" },
+];
+const NOTE_GROUPS = [
+  { id: "you", name: "你" },
+  { id: "topics", name: "主题" },
+  { id: "areas", name: "在忙的事" },
 ];
 
 /** As long as a line can be (`LINE_MAX` in memory.rs). */
 const LINE_MAX = 100;
 
 const kindOf = (path) => NOTE_KINDS.find((k) => (k.many ? path.startsWith(`${k.path}/`) : path === k.path));
-const notesOf = (kind) => memory.notes.filter((n) => kindOf(n.path) === kind);
 /** A note's name: what is after the slash, or its kind's. */
 const noteName = (path) => (path.includes("/") ? path.slice(path.indexOf("/") + 1) : (kindOf(path)?.name ?? path));
 const memoryOn = () => config.ai.enabled && config.memory.enabled;
+
+/** "2026-12-05" as "12月5日", or with the year. */
+function longDay(day, year = true) {
+  const [y, m, d] = day.split("-").map(Number);
+  return `${year ? `${y}年` : ""}${m}月${d}日`;
+}
+
+/** When a note changed, as the list says it: lately, how long ago; else the day. */
+function updatedAgo(day) {
+  const days = Math.round((Date.parse(memDay()) - Date.parse(day)) / 864e5);
+  if (Number.isNaN(days)) return "";
+  if (days <= 0) return "更新于 今天";
+  if (days === 1) return "更新于 昨天";
+  if (days < 7) return `更新于 ${days} 天前`;
+  return `更新于 ${longDay(day, day.slice(0, 4) !== memDay().slice(0, 4))}`;
+}
 
 async function showMemory() {
   memory = await invoke("memory_get", { day: memDay() });
@@ -1656,13 +1680,12 @@ async function showMemory() {
   $("memory-counts").textContent = memory.met ? `一起过了 ${memory.days} 天 · 聊过 ${memory.chats} 次 · 一起完成了 ${memory.tasks} 个任务` : "打开记忆后，从下一次见面开始算";
   $("memory-milestones-row").hidden = !memory.milestones.length;
   $("memory-milestones").textContent = memory.milestones.map((m) => `${m.name}（${m.day}）`).join("、");
-  // Written when the notes are put in order; read only.
-  $("memory-portrait-card").hidden = !memory.portrait;
-  $("memory-portrait").textContent = memory.portrait || "";
-  $("memory-portrait-day").textContent = memory.portraitDay ? `${memory.portraitDay} 整理笔记时写的，聊天时它会带着` : "";
-  showKinds(on);
-  if (kindShown) showKind(kindShown);
+  $("memory-list-summary").textContent = things ? `记着 ${memory.notes.length} 条笔记、${things} 件事 · 查看、添加、编辑或删除` : "查看、添加、编辑或删除它记得的事";
+  showNotes(on);
   if (notePath) showNote(on);
+  // Only while there is one to bring back: the backend keeps the last one deleted.
+  $("memory-undo-card").hidden = !(on && memory.undo);
+  $("memory-dropped").textContent = memory.undo ? `删掉了「${noteName(memory.undo)}」` : "";
   $("memory-last").textContent = on ? lastTidied(memory) : "";
   $("memory-error").hidden = !memory.lastError;
   $("memory-error").textContent = memory.lastError ? `上次没成功：${memory.lastError}` : "";
@@ -1670,6 +1693,7 @@ async function showMemory() {
   const busy = dreaming || memory.dreaming;
   $("memory-dream").textContent = busy ? "整理中…" : "现在整理一次";
   $("memory-dream").disabled = busy || !on;
+  $("memory-list-ask").hidden = !on;
 }
 
 /** When the notes were last put in order, to the second; only the day for a tidy from
@@ -1681,127 +1705,175 @@ function lastTidied(memory) {
   return `上次整理：${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-/** A row that opens a page; made here, so it gets the keys the ones in the page get. */
-function moreRow(name, about, open) {
-  const row = el("a", "row more");
-  const text = el("span", "text");
-  text.append(el("b", "", name), el("small", "", about));
-  row.append(text, el("i", "chevron right"));
+/** What it remembers, listed as Claude's memory is: a group under a heading (你, 主题,
+ *  在忙的事), a row a note. */
+function showNotes(on) {
+  disarmRow();
+  const box = $("memory-groups");
+  box.replaceChildren();
+  const byName = (a, b) => noteName(a.path).localeCompare(noteName(b.path), "zh-CN");
+  for (const group of NOTE_GROUPS) {
+    const card = el("div", "card");
+    if (group.id === "you") {
+      for (const kind of NOTE_KINDS.filter((k) => k.group === "you")) {
+        const note = memory.notes.find((n) => n.path === kind.path);
+        card.append(note ? noteRow(note, on) : emptyRow(kind));
+      }
+      // Written when the notes are put in order; read only.
+      if (memory.portrait) card.append(listRow("它眼里的你", memory.portrait, updatedAgo(memory.portraitDay), () => openNote(PORTRAIT)));
+    } else {
+      const notes = memory.notes.filter((n) => kindOf(n.path)?.group === group.id).sort(byName);
+      card.append(...notes.map((n) => noteRow(n, on)));
+    }
+    if (card.childElementCount) box.append(el("h3", "", group.name), card);
+  }
+  $("memory-list-empty").hidden = memory.notes.length > 0 || !!memory.portrait;
+}
+
+/** A row that opens a page: a name, what it is about, when it changed. */
+function listRow(name, about, when, open) {
+  const row = el("div", "row memory-row");
+  row.append(el("b", "", name), el("span", "memory-about", about), el("small", "", when));
   row.tabIndex = 0;
   row.onclick = open;
   row.onkeydown = (e) => {
-    if (e.key !== "Enter" && e.key !== " ") return;
+    if (e.target !== row || (e.key !== "Enter" && e.key !== " ")) return;
     e.preventDefault();
     open();
   };
   return row;
 }
 
-/** What it remembers, a row a kind; the note deleted last, to bring back. */
-function showKinds(on) {
-  const box = $("memory-kinds");
-  box.replaceChildren();
-  for (const kind of NOTE_KINDS) {
-    const notes = notesOf(kind);
-    if (!notes.length) {
-      const row = el("div", "row memory-none");
-      const text = el("span", "text");
-      text.append(el("b", "", kind.name), el("small", "", `还没有 · ${kind.about}`));
-      row.append(text);
-      box.append(row);
-      continue;
+/** A note's row; hovered, it can be edited or (clicked twice) deleted. */
+function noteRow(note, on) {
+  const row = listRow(noteName(note.path), note.about || note.lines[0]?.text || "", updatedAgo(note.updated), () => openNote(note.path));
+  if (!on) return row;
+  const acts = el("span", "memory-acts");
+  const edit = el("button", "icon");
+  edit.title = "编辑";
+  edit.innerHTML = icon("pencil");
+  edit.onclick = (e) => {
+    e.stopPropagation();
+    openNote(note.path, true);
+  };
+  const drop = el("button", "icon");
+  drop.title = "删除";
+  drop.innerHTML = icon("trash");
+  drop.onclick = (e) => {
+    e.stopPropagation();
+    if (armedRow !== drop) {
+      disarmRow();
+      armedRow = drop;
+      drop.classList.add("armed");
+      drop.title = "再点一次删除";
+      armedTimer = setTimeout(disarmRow, 2500);
+      return;
     }
-    const lines = notes.reduce((n, note) => n + note.lines.length, 0);
-    const about = kind.many ? `${notes.length} 条笔记：${notes.map((n) => noteName(n.path)).join("、")}` : `${lines} 件事 · ${kind.about}`;
-    box.append(moreRow(kind.name, about, () => (kind.many ? openKind(kind) : openNote(notes[0].path))));
-  }
-  // Only while there is one to bring back: the backend keeps the last one deleted.
-  if (on && memory.undo) {
-    const row = el("div", "row");
-    row.append(el("small", "memory-dropped", `删掉了「${noteName(memory.undo)}」`));
-    const undo = el("button", "ghost", "撤销删除");
-    undo.onclick = () => {
-      row.remove();
-      editMemory({ op: "undo" });
-    };
-    row.append(undo);
-    box.append(row);
-  }
+    disarmRow();
+    editMemory({ op: "drop", path: note.path });
+  };
+  acts.append(edit, drop);
+  row.append(acts);
+  return row;
 }
 
-function openKind(kind) {
-  kindShown = kind;
-  showKind(kind);
-  showTab("memory-kind", "ai");
+/** One of 你 with nothing in it yet. */
+function emptyRow(kind) {
+  const row = el("div", "row memory-row memory-none");
+  row.append(el("b", "", kind.name), el("span", "memory-about", `还没有 · ${kind.about}`), el("small"));
+  return row;
 }
 
-/** The notes of a kind that has many. */
-function showKind(kind) {
-  $("memory-kind-name").textContent = kind.name;
-  $("memory-kind-about").textContent = kind.about;
-  const box = $("memory-notes");
-  box.replaceChildren();
-  for (const n of notesOf(kind)) {
-    const about = [n.about, `${n.lines.length} 件事`, n.updated && `${n.updated.slice(5)} 更新`].filter(Boolean).join(" · ");
-    box.append(moreRow(noteName(n.path), about, () => openNote(n.path)));
+function disarmRow() {
+  clearTimeout(armedTimer);
+  if (armedRow) {
+    armedRow.classList.remove("armed");
+    armedRow.title = "删除";
   }
-  if (!box.childElementCount) box.append(el("p", "memory-empty", "这一类还没有笔记。"));
+  armedRow = null;
 }
 
-function openNote(path) {
+function openNote(path, write = false) {
   notePath = path;
-  const kind = kindOf(path);
-  if (kind?.many) openKind(kind);
   closeWrite();
   disarmDrop();
   disarmClear();
+  $("memory-note-ask").querySelector("small").textContent = "";
   showNote(memoryOn());
   showTab("memory-note", "ai");
+  if (write) startWrite();
 }
 
-/** The note `notePath` names, a line a thing, with its day; what it said before folded. */
+/** The note `notePath` names, shown as Claude's memory shows one: when it last changed,
+ *  what it is about, a line a thing; what it said before folded under. What the pet makes
+ *  of the user the same way, read only. */
 function showNote(on) {
-  const note = memory.notes.find((n) => n.path === notePath);
-  if (!note) {
-    // Gone meanwhile (deleted, or all forgotten): back to the kinds, where it can be undone.
-    notePath = null;
-    if ($("tab-memory-note").classList.contains("active")) showTab("memory", "ai");
+  const ask = $("memory-note-ask");
+  if (notePath === PORTRAIT) {
+    if (!memory.portrait) return leaveNote();
+    $("memory-note-name").textContent = "它眼里的你";
+    $("memory-note-updated").textContent = memory.portraitDay ? longDay(memory.portraitDay) : "";
+    $("memory-note-about").textContent = "整理笔记时它写下的你，聊天时会带着；笔记改了，下次整理时重写";
+    $("memory-lines").replaceChildren();
+    $("memory-portrait").textContent = memory.portrait;
+    for (const id of ["memory-edit", "memory-drop", "memory-before"]) $(id).hidden = true;
+    ask.hidden = true;
     return;
   }
+  const note = memory.notes.find((n) => n.path === notePath);
+  if (!note) return leaveNote();
   // Not while the user is writing in it.
   if (!$("memory-write").hidden) return;
-  const kind = kindOf(note.path);
-  const back = $("memory-note-back");
-  back.dataset.back = kind?.many ? "memory-kind" : "memory";
-  back.textContent = `‹ ${kind?.many ? kind.name : "记忆"}`;
   $("memory-note-name").textContent = noteName(note.path);
-  $("memory-note-about").textContent = note.about;
-  $("memory-lines").replaceChildren(...note.lines.map(lineRow));
-  $("memory-note-updated").textContent = note.updated ? `${note.updated} 更新` : "";
+  $("memory-note-updated").textContent = note.updated ? longDay(note.updated) : "";
+  $("memory-note-about").textContent = note.about || "还没有摘要，下次整理时会写";
+  $("memory-lines").replaceChildren(...note.lines.map(lineItem));
+  $("memory-portrait").textContent = "";
   $("memory-edit").hidden = !on;
   $("memory-drop").hidden = !on;
   $("memory-clear").hidden = !on;
   $("memory-before").hidden = !note.before.length;
   // The latest first.
-  $("memory-before-lines").replaceChildren(...[...note.before].reverse().map(lineRow));
+  $("memory-before-lines").replaceChildren(...[...note.before].reverse().map(lineItem));
+  ask.hidden = !on;
+  ask.dataset.open = note.path;
 }
 
-function lineRow(line) {
-  const row = el("div", "item");
-  row.append(el("span", "memory-text", line.text), el("small", "", line.day.slice(5)));
-  return row;
+/** Gone meanwhile (deleted, or all forgotten): back to the list, where it can be undone. */
+function leaveNote() {
+  notePath = null;
+  if ($("tab-memory-note").classList.contains("active")) showTab("memory-list", "ai");
+}
+
+/** A line; when it was noted, and whether the user wrote it, on hover. */
+function lineItem(line) {
+  const item = el("li", "", line.text);
+  if (line.day) item.title = `${line.day} 记下${line.mine ? " · 你写的" : ""}`;
+  return item;
+}
+
+function startWrite() {
+  const note = memory.notes.find((n) => n.path === notePath);
+  if (!note) return;
+  // As the user saw it: what is noted while they write isn't lost when they save.
+  writingFrom = note.lines.map((l) => l.text);
+  $("memory-text").value = writingFrom.join("\n");
+  $("memory-text").dispatchEvent(new Event("input"));
+  $("memory-write").hidden = false;
+  $("memory-lines").hidden = true;
+  $("memory-edit").hidden = true;
+  $("memory-text").focus();
 }
 
 function closeWrite() {
   $("memory-write").hidden = true;
   $("memory-lines").hidden = false;
-  $("memory-note-foot").hidden = false;
 }
 
 function disarmDrop() {
   clearTimeout(dropTimer);
   $("memory-drop").classList.remove("armed");
-  $("memory-drop").textContent = "删除这条笔记";
+  $("memory-drop").textContent = "删除";
 }
 
 function disarmClear() {
@@ -1813,20 +1885,44 @@ function disarmClear() {
 /** The page shows it again once it is done (the "memory" event). */
 const editMemory = (edit) => invoke("memory_edit", { edit });
 
+/** "告诉它要改什么", as in Claude's memory: the model makes the change in the notes
+ *  (memory_change), as lines the user wrote; on a note's page, that note is meant unless
+ *  another is named. */
+function initAsk(form) {
+  const input = form.querySelector("input");
+  const button = form.querySelector("button");
+  const note = form.querySelector("small");
+  button.innerHTML = icon("send");
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text || input.disabled) return;
+    input.disabled = button.disabled = true;
+    note.classList.remove("over");
+    note.textContent = "改动中…";
+    try {
+      const n = await invoke("memory_change", { text, open: form.dataset.open || null, day: memDay() });
+      input.value = "";
+      note.textContent = n ? `改好了 ${n} 处，下次聊天起生效` : "没看出要改什么，换个说法试试？";
+    } catch (err) {
+      note.classList.add("over");
+      note.textContent = `没改成：${err}`;
+    } finally {
+      input.disabled = button.disabled = false;
+      input.focus();
+    }
+  };
+}
+
 function initMemory() {
   $("memory-open").onclick = () => showTab("memory", "ai");
-  $("memory-edit").onclick = () => {
-    const note = memory.notes.find((n) => n.path === notePath);
-    if (!note) return;
-    // As the user saw it: what is noted while they write isn't lost when they save.
-    writingFrom = note.lines.map((l) => l.text);
-    $("memory-text").value = writingFrom.join("\n");
-    $("memory-text").dispatchEvent(new Event("input"));
-    $("memory-write").hidden = false;
-    $("memory-lines").hidden = true;
-    $("memory-note-foot").hidden = true;
-    $("memory-text").focus();
+  $("memory-list-open").onclick = () => showTab("memory-list", "ai");
+  for (const form of document.querySelectorAll(".memory-ask")) initAsk(form);
+  $("memory-undo").onclick = () => {
+    $("memory-undo-card").hidden = true;
+    editMemory({ op: "undo" });
   };
+  $("memory-edit").onclick = startWrite;
   // What doesn't fit on a line isn't kept: said while writing, not found out after.
   $("memory-text").oninput = () => {
     const long = $("memory-text").value.split("\n").findIndex((l) => [...l.trim()].length > LINE_MAX);
@@ -1978,6 +2074,10 @@ const ICONS = {
   approvals: ["XXXXXXX", "X.....X", "X....XX", "XX..X.X", "X.XX..X", ".X...X.", "..XXX.."],
   errors: ["....XX.", "...XXXX", "..XX.XX", ".XX.XX.", "XX.XX..", "XXXX...", ".XX...."],
   peak: ["...XXX.", "..XXX..", ".XXX...", "XXXXXX.", "...XXX.", "..XX...", ".XX...."],
+  // The memory page's: to edit a note, to delete it, to send what to change.
+  pencil: ["....XX.", "...X..X", "..X..X.", ".X..X..", "X..X...", "X.X....", "XX....."],
+  trash: ["..XXX..", "XXXXXXX", ".......", ".XXXXX.", ".X.X.X.", ".X.X.X.", ".XXXXX."],
+  send: ["...X...", "..XXX..", ".X.X.X.", "X..X..X", "...X...", "...X...", "...X..."],
 };
 
 function icon(name) {
