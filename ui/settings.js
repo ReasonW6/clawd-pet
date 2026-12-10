@@ -257,7 +257,7 @@ for (const tab of document.querySelectorAll("nav button")) {
 }
 
 for (const back of document.querySelectorAll("a.back")) {
-  back.onclick = () => showTab(back.dataset.back);
+  back.onclick = () => showTab(back.dataset.back, back.dataset.under);
 }
 
 // The links between pages have no href, so Tab and Enter reach them this way.
@@ -730,7 +730,11 @@ async function initAi() {
     showTab("provider", "ai");
     showUsage();
   };
-  $("persona-open").onclick = () => showTab("persona", "ai");
+  $("persona-open").onclick = () => {
+    // Which of the parts go out now follows the settings, which may have changed since.
+    renderPrompts();
+    showTab("persona", "ai");
+  };
   const field = (id, key) => {
     $(id).oninput = () => {
       profile()[key] = $(id).value.trim();
@@ -823,7 +827,7 @@ async function initAi() {
   document.querySelector('[data-key="ai.screen"]').addEventListener("input", showReasoning);
   showAi();
   showWeb();
-  await initIdentity();
+  initInstructions();
   await initPersonas();
   await initPrompts();
 }
@@ -1079,11 +1083,24 @@ function levelTip(value) {
   return budget ? `最多想约 ${budget[1]}k token` : LEVEL_TIPS[value] || "";
 }
 
-/** The tokens used this month, as far as the provider tells. */
+/** What each kind of request is called (`usage::Kind` in ai/usage.rs). */
+const USAGE_KINDS = [
+  ["first", "开聊第一句"],
+  ["chat", "之后几句"],
+  ["memory", "记忆"],
+  ["other", "其他"],
+];
+
+/** The tokens used this month, as far as the provider tells, and how much each kind of
+ *  request found cached (kept apart only since the kinds were counted). */
 async function showUsage() {
   const u = await invoke("ai_usage");
   const many = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : n);
-  $("ai-usage").textContent = u?.sent ? `这个月发出 ${many(u.sent)} token，其中 ${Math.round((u.cached / u.sent) * 100)}% 命中缓存（便宜很多）；收到 ${many(u.back)}。` : "";
+  const share = (p) => `${Math.round((p.cached / p.sent) * 100)}%`;
+  const kinds = USAGE_KINDS.filter(([k]) => u?.kinds?.[k]?.sent).map(([k, name]) => `${name} ${share(u.kinds[k])}`);
+  $("ai-usage").textContent = u?.sent
+    ? `这个月发出 ${many(u.sent)} token，其中 ${share(u)} 命中缓存（便宜很多）；收到 ${many(u.back)}。` + (kinds.length ? `命中缓存按请求分：${kinds.join("，")}。` : "")
+    : "";
 }
 
 function showReasoning() {
@@ -1203,49 +1220,75 @@ async function testModel() {
   note.classList.toggle("bad", !ok);
 }
 
-// Who the pet is: ai.rs has the default, config.ai.identity the user's rewrite (empty
-// for the default).
+// What the user wants of the chat in their own words (config.ai.instructions), sent before
+// everything else (ai/prompts.rs).
 
-let identity = "";
+/** About as much as is worth writing there, in characters: past it, a note says so. */
+const INSTRUCTIONS_MAX = 2000;
 
-async function initIdentity() {
-  identity = await invoke("ai_identity");
-  const box = $("ai-identity");
-  box.placeholder = identity; // shown when emptied, which means the default
-  box.value = config.ai.identity || identity;
+function initInstructions() {
+  const box = $("ai-instructions");
+  box.value = config.ai.instructions || "";
   box.oninput = () => {
-    const text = box.value.trim();
-    config.ai.identity = text === identity ? "" : text;
-    showIdentityNote();
+    config.ai.instructions = box.value;
+    showInstructionsNote();
+    personaSummary();
     save();
   };
-  $("ai-identity-reset").onclick = () => {
-    config.ai.identity = "";
-    box.value = identity;
-    showIdentityNote();
-    save();
-  };
-  showIdentityNote();
+  showInstructionsNote();
 }
 
-function showIdentityNote() {
-  const empty = !$("ai-identity").value.trim();
-  $("ai-identity-reset").hidden = !config.ai.identity && !empty;
-  $("ai-identity-note").textContent = empty ? "空着就按默认的身份" : "";
+function showInstructionsNote() {
+  const n = [...$("ai-instructions").value.trim()].length;
+  const note = $("ai-instructions-note");
+  note.textContent = n > INSTRUCTIONS_MAX ? `${n}/${INSTRUCTIONS_MAX} 字，太长了，模型可能顾不过来` : n ? `${n}/${INSTRUCTIONS_MAX} 字` : "";
+  note.classList.toggle("bad", n > INSTRUCTIONS_MAX);
 }
 
-// The rest of the chat's prompt: the parts and their defaults come from ai.rs, the
-// user's rewrites are in config.ai.prompts by key. Back to the default means no
-// rewrite; emptied is a rewrite too, one that leaves the part out (except a tool's
-// description, which empty puts back to the default: the tool goes to the model anyway).
-// promptBases keeps a hash of the default each rewrite was made against, so that a
+/** The row that opens the page: whether there are instructions, and the persona. */
+function personaSummary() {
+  const { custom, preset } = currentPersona();
+  const mine = config.ai.instructions?.trim() ? "写了自定义指令 · " : "";
+  $("persona-summary").textContent = `${mine}人设：${(custom || preset).name || "未命名"}`;
+}
+
+// The rest of the chat's prompt: the parts and their defaults come from ai/prompts.md, in the
+// order they go out; the user's rewrites are in config.ai.prompts by key. Back to the default
+// means no rewrite; emptied is a rewrite too, one that leaves the part out (except who the pet
+// is and a tool's description, which empty puts back to the default: they go to the model
+// anyway). promptBases keeps a hash of the default each rewrite was made against, so that a
 // default changed later shows on the rewrites that still go by the old one.
 
 /** What a group is for, beside its title, where emptying a part does more than it seems. */
 const PROMPT_GROUP_NOTES = {
   安全: "这几段挡着网页、截图里的文字被当成指令，也挡着屏幕上的内容、记得的事被写进搜索词。删掉或改松了，这些就更可能发生。",
+  这次聊天: "每次开聊都不一样的放在最后，前面的部分才能一直命中缓存。",
   工具说明: "这里改的是工具的说明，工具本身照样会给模型；清空就用默认的说明。",
 };
+
+/** Parts sent instead of one another, and whether the settings make each the one sent now, as
+ *  far as the page can tell (a model that turns tools or images down shows only in a chat).
+ *  The others are shown folded under their group. Parts not here go out whenever they say. */
+const PROMPT_NOW = {
+  settingOff: () => false,
+  sight: () => config.ai.screen,
+  sightOff: () => !config.ai.screen,
+  sightNoTools: () => false,
+  sightNoImages: () => false,
+  webOn: () => config.ai.search && !config.ai.exa,
+  webExa: () => config.ai.exa,
+  exaFree: () => config.ai.exa,
+  webOff: () => !config.ai.search && !config.ai.exa,
+  webNone: () => false,
+  webNoTools: () => false,
+  webLocked: () => false,
+};
+
+/** What parts that are no longer sent were called, for showing the user's rewrites of them. */
+const RETIRED_NAMES = { notes: "怎么记事" };
+
+/** A part that goes out either way, so that emptied is its default again. */
+const keptPart = (p) => p.group === "工具说明" || p.key === "identity" || p.key === "instructions";
 
 /** A short hash of a default text (FNV-1a, 32 bits), to tell when it changed. */
 function promptHash(text) {
@@ -1258,49 +1301,99 @@ function promptHash(text) {
 }
 
 async function initPrompts() {
-  const parts = await invoke("ai_prompts");
+  promptParts = await invoke("ai_prompts");
   config.ai.promptBases ??= {};
   const { prompts, promptBases: bases } = config.ai;
-  // Parts that no longer exist go; a rewrite from before bases were kept was made
-  // against the default of the time, as far as anyone knows.
   let dirty = false;
-  const keys = new Set(parts.map((p) => p.key));
-  for (const key of Object.keys(prompts)) {
-    if (!keys.has(key)) {
-      delete prompts[key];
-      dirty = true;
-    }
+  // Who the pet is was kept apart once: it goes in with the rest, as a rewrite of that part.
+  const identity = promptParts.find((p) => p.key === "identity");
+  if (identity && config.ai.identity) {
+    if (config.ai.identity.trim() && !("identity" in prompts)) prompts.identity = config.ai.identity;
+    config.ai.identity = "";
+    dirty = true;
   }
+  // A rewrite from before bases were kept was made against the default of the time, as far
+  // as anyone knows. Rewrites of parts no longer sent stay until the user has seen them.
   for (const key of Object.keys(bases)) {
     if (!(key in prompts)) {
       delete bases[key];
       dirty = true;
     }
   }
-  for (const p of parts) {
+  for (const p of promptParts) {
     if (p.key in prompts && !(p.key in bases)) {
       bases[p.key] = promptHash(p.text);
       dirty = true;
     }
   }
   if (dirty) save();
-  const box = $("ai-prompts");
-  box.innerHTML = "";
-  let card = null;
-  for (const [i, p] of parts.entries()) {
-    if (p.group !== parts[i - 1]?.group) {
-      card = el("div", "card");
-      box.append(el("h3", "", p.group));
-      if (PROMPT_GROUP_NOTES[p.group]) box.append(el("p", "hint", PROMPT_GROUP_NOTES[p.group]));
-      box.append(card);
-    }
-    card.append(promptPart(p));
-  }
-  promptParts = parts;
+  renderPrompts();
   // Folded away: most never need them. Open by itself when a default changed under a
-  // rewrite, which asks the user to choose.
+  // rewrite, or a rewritten part is no longer sent, which asks the user to choose.
   $("prompts-toggle").onclick = () => foldPrompts($("prompts-box").hidden);
-  foldPrompts(parts.some(stalePrompt));
+  foldPrompts(promptParts.some(stalePrompt) || retiredPrompts().length > 0);
+}
+
+/** The parts by group in the order they go out, those of other cases than now folded. */
+function renderPrompts() {
+  showRetired();
+  const box = $("ai-prompts");
+  box.replaceChildren();
+  for (let i = 0; i < promptParts.length; ) {
+    const group = promptParts[i].group;
+    const parts = [];
+    while (promptParts[i]?.group === group) parts.push(promptParts[i++]);
+    box.append(el("h3", "", group));
+    if (PROMPT_GROUP_NOTES[group]) box.append(el("p", "hint", PROMPT_GROUP_NOTES[group]));
+    const card = el("div", "card");
+    const others = parts.filter((p) => PROMPT_NOW[p.key] && !PROMPT_NOW[p.key]());
+    for (const p of parts) if (!others.includes(p)) card.append(promptPart(p));
+    if (others.length) {
+      const more = el("details", "prompt-others");
+      more.append(el("summary", "", `其他情况的写法（${others.length} 段）`));
+      for (const p of others) more.append(promptPart(p));
+      more.open = others.some(stalePrompt);
+      card.append(more);
+    }
+    box.append(card);
+  }
+}
+
+/** Keys the user rewrote that no part has any more. */
+const retiredPrompts = () => Object.keys(config.ai.prompts).filter((key) => !promptParts.some((p) => p.key === key));
+
+/** The user's rewrites of parts no longer sent, until they say they've seen them: nothing they
+ *  wrote is dropped without a word. */
+function showRetired() {
+  const box = $("prompts-retired");
+  const keys = retiredPrompts();
+  box.hidden = !keys.length;
+  box.replaceChildren();
+  if (!keys.length) return;
+  const row = el("div", "row stack prompt-part");
+  const head = el("span", "text");
+  head.append(el("b", "", "这几段已经不用了"), el("small", "", "新版本不再发这几段，你改过的写法也就不发了。还想要的话，把用得着的话搬到「自定义指令」里。"));
+  row.append(head);
+  for (const key of keys) {
+    const text = el("textarea");
+    text.readOnly = true;
+    text.value = config.ai.prompts[key];
+    text.rows = Math.min(8, Math.max(2, text.value.split("\n").length));
+    row.append(el("small", "", RETIRED_NAMES[key] || key), text);
+  }
+  const done = el("button", "ghost", "看过了，删掉它们");
+  done.onclick = () => {
+    for (const key of keys) {
+      delete config.ai.prompts[key];
+      delete config.ai.promptBases[key];
+    }
+    save();
+    showRetired();
+  };
+  const foot = el("div", "persona-foot");
+  foot.append(el("small"), done);
+  row.append(foot);
+  box.append(row);
 }
 
 /** The parts of the prompt, as `ai_prompts` gave them. */
@@ -1326,30 +1419,29 @@ function promptsSummary() {
     `其余发给模型的 ${promptParts.length} 段文字，一般不用动` + (edited ? `；改过 ${edited} 段` : "") + (stale ? `，其中 ${stale} 段的默认已更新` : "");
 }
 
+/** One part, written out in a box to change it in: its name, when it goes in, the text. */
 function promptPart(p) {
-  const tool = p.group === "工具说明";
+  const kept = keptPart(p);
   const hash = promptHash(p.text);
   const { prompts, promptBases: bases } = config.ai;
   const row = el("div", "row stack prompt-part");
-  const details = el("details");
-  const summary = el("summary");
+  const head = el("span", "text");
   const name = el("b", "", p.name);
   const mark = el("span", "edited", "已改");
   const newer = el("span", "edited", "默认已更新");
   name.append(mark, newer);
-  summary.append(name, el("small", "", p.when));
+  head.append(name, el("small", "", p.when));
   const text = el("textarea");
   text.spellcheck = false;
   text.rows = Math.min(10, Math.max(2, p.text.split("\n").length + Math.floor(p.text.length / 60)));
-  text.placeholder = tool ? "空着就用默认的说明" : "空着就不发这一段";
+  text.placeholder = kept ? "空着就用默认的写法" : "空着就不发这一段";
   text.value = prompts[p.key] ?? p.text;
   const note = el("small");
   const keep = el("button", "ghost", "保留我的");
   const reset = el("button", "ghost", "恢复默认");
   const foot = el("div", "persona-foot");
   foot.append(note, keep, reset);
-  details.append(summary, text, foot);
-  row.append(details);
+  row.append(head, text, foot);
   const show = () => {
     const edited = p.key in prompts;
     const stale = edited && bases[p.key] !== hash;
@@ -1364,7 +1456,7 @@ function promptPart(p) {
   };
   text.oninput = () => {
     const mine = text.value.trim();
-    if (mine === p.text.trim() || (tool && !mine)) {
+    if (mine === p.text.trim() || (kept && !mine)) {
       delete prompts[p.key];
       delete bases[p.key];
     } else {
@@ -1444,7 +1536,7 @@ function renderPersonas() {
   const box = $("ai-personas");
   const { custom, preset } = currentPersona();
   const active = (custom || preset).id;
-  $("persona-summary").textContent = `人设：${(custom || preset).name || "未命名"}`;
+  personaSummary();
   box.innerHTML = "";
   for (const p of [...personas, ...config.ai.customPersonas]) {
     const chip = el("button", p.id === active ? "active" : "", p.name || "未命名");
@@ -1525,35 +1617,62 @@ let memory = null;
 let forgetTimer;
 /** The button's dream is under way (its call comes back when it is over). */
 let dreaming = false;
+/** The kind the kind page shows, and the note (its path) the note page shows. */
+let kindShown = null;
+let notePath = null;
+let dropTimer;
+let clearTimer;
+/** The note's lines as they were when the user began to rewrite it. */
+let writingFrom = [];
+
+/** The kinds of note, as memory.rs keeps them: one note each, or many under a name
+ *  ("习惯/作息"). */
+const NOTE_KINDS = [
+  { path: "关于用户", name: "关于你", about: "你是谁、做什么" },
+  { path: "偏好", name: "偏好", about: "你希望它怎么说话、怎么做事" },
+  { path: "习惯", name: "习惯和喜好", about: "作息、口味、爱好、常聊的", many: true },
+  { path: "在忙", name: "在忙的事", about: "正在做的事，打算、日子和进展", many: true },
+  { path: "人", name: "身边的人", about: "你身边的人，按关系称呼", many: true },
+  { path: "我们", name: "我们之间", about: "你们之间的事、共同的梗" },
+];
+
+/** As long as a line can be (`LINE_MAX` in memory.rs). */
+const LINE_MAX = 100;
+
+const kindOf = (path) => NOTE_KINDS.find((k) => (k.many ? path.startsWith(`${k.path}/`) : path === k.path));
+const notesOf = (kind) => memory.notes.filter((n) => kindOf(n.path) === kind);
+/** A note's name: what is after the slash, or its kind's. */
+const noteName = (path) => (path.includes("/") ? path.slice(path.indexOf("/") + 1) : (kindOf(path)?.name ?? path));
+const memoryOn = () => config.ai.enabled && config.memory.enabled;
 
 async function showMemory() {
   memory = await invoke("memory_get", { day: memDay() });
   if (!memory) return;
-  const on = config.ai.enabled && config.memory.enabled;
-  $("memory-summary").textContent = !on
-    ? "还没打开"
-    : memory.met
-      ? `认识第 ${memory.known} 天 · 记着 ${memory.cards.length} 件事`
-      : "还什么都没记";
+  const on = memoryOn();
+  const things = memory.notes.reduce((n, note) => n + note.lines.length, 0);
+  $("memory-summary").textContent = !on ? "还没打开" : memory.met ? `认识第 ${memory.known} 天 · 记着 ${things} 件事` : "还什么都没记";
   $("memory-off").hidden = on;
   $("memory-known").textContent = memory.met ? `认识第 ${memory.known} 天` : "还不认识呢";
-  $("memory-counts").textContent = memory.met ? `一起过了 ${memory.days} 天 · 聊过 ${memory.chats} 次 · 一起完成了 ${memory.tasks} 个任务${memory.again ? ` · 最近 30 天又教了它 ${memory.again} 次` : ""}` : "打开记忆后，从下一次见面开始算";
+  $("memory-counts").textContent = memory.met ? `一起过了 ${memory.days} 天 · 聊过 ${memory.chats} 次 · 一起完成了 ${memory.tasks} 个任务` : "打开记忆后，从下一次见面开始算";
   $("memory-milestones-row").hidden = !memory.milestones.length;
   $("memory-milestones").textContent = memory.milestones.map((m) => `${m.name}（${m.day}）`).join("、");
-  // Not while the user is writing in one.
-  if (!$("memory-cards").contains(document.activeElement)) showCards(on);
-  // Only while there is one to bring back: the backend keeps the last one dropped.
-  $("memory-undo").hidden = !(on && memory.undo);
+  // Written when the notes are put in order; read only.
+  $("memory-portrait-card").hidden = !memory.portrait;
+  $("memory-portrait").textContent = memory.portrait || "";
+  $("memory-portrait-day").textContent = memory.portraitDay ? `${memory.portraitDay} 整理笔记时写的，聊天时它会带着` : "";
+  showKinds(on);
+  if (kindShown) showKind(kindShown);
+  if (notePath) showNote(on);
   $("memory-last").textContent = on ? lastTidied(memory) : "";
   $("memory-error").hidden = !memory.lastError;
-  $("memory-error").textContent = memory.lastError ? `上次整理没成功：${memory.lastError}` : "";
+  $("memory-error").textContent = memory.lastError ? `上次没成功：${memory.lastError}` : "";
   // Also one asked for before the page was reopened.
   const busy = dreaming || memory.dreaming;
   $("memory-dream").textContent = busy ? "整理中…" : "现在整理一次";
   $("memory-dream").disabled = busy || !on;
 }
 
-/** When the cards were last put in order, to the second; only the day for a tidy from
+/** When the notes were last put in order, to the second; only the day for a tidy from
  *  before the time was kept. */
 function lastTidied(memory) {
   if (!memory.lastTidied) return memory.lastDream ? `上次整理：${memory.lastDream}` : "还没整理过";
@@ -1562,85 +1681,133 @@ function lastTidied(memory) {
   return `上次整理：${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-/** As long as a card can be (`CARD_MAX` in memory.rs). */
-const CARD_MAX = 100;
-
-const CARD_KINDS = [
-  ["rule", "规矩"],
-  ["about", "关于你"],
-  ["plan", "接下来的事"],
-  ["us", "你们之间"],
-  ["recent", "最近"],
-];
-
-/** What it remembers, by kind. Off, nothing would keep what is changed in it. */
-function showCards(on) {
-  const box = $("memory-cards");
-  box.replaceChildren();
-  if (!memory.cards.length) {
-    box.append(el("p", "memory-empty", on ? "还什么都没记。聊着聊着它会记下来，也可以点下面自己加。" : "还什么都没记。"));
-  }
-  for (const [kind, name] of CARD_KINDS) {
-    const list = el("div", "list memory-list");
-    list.dataset.kind = kind;
-    list.dataset.name = name;
-    // The latest first.
-    for (const c of memory.cards.filter((c) => c.kind === kind).reverse()) list.append(memoryCard(c, on));
-    box.append(list);
-  }
-  for (const b of document.querySelectorAll(".memory-add")) b.disabled = !on;
+/** A row that opens a page; made here, so it gets the keys the ones in the page get. */
+function moreRow(name, about, open) {
+  const row = el("a", "row more");
+  const text = el("span", "text");
+  text.append(el("b", "", name), el("small", "", about));
+  row.append(text, el("i", "chevron right"));
+  row.tabIndex = 0;
+  row.onclick = open;
+  row.onkeydown = (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    open();
+  };
+  return row;
 }
 
-/** A card to change by its text; one without an id is new, and kept once it says something. */
-function memoryCard(c, on) {
-  const row = el("div", "item");
-  const text = el("div", "memory-text", c.text);
-  text.contentEditable = on ? "plaintext-only" : "false";
-  text.spellcheck = false;
-  text.setAttribute("role", "textbox");
-  text.setAttribute("aria-label", "记得的事");
-  // One line: a line break would make it two cards to the chat, and one it can't forget.
-  const written = () => text.textContent.replace(/\s+/g, " ").trim();
-  const about = [];
-  if (c.due) about.push(c.ask ? `${c.due} 之后会问：${c.ask}` : c.due);
-  if (c.again?.length) about.push(`又提醒过它 ${c.again.length} 次`);
-  row.title = about.join("，");
-  if (c.due) row.append(el("small", "", c.due.slice(5)));
-  // What doesn't fit on a card isn't kept: said while writing, not found out after.
-  const over = el("small", "memory-over");
-  over.hidden = true;
-  row.append(text, over);
-  text.oninput = () => {
-    const n = [...written()].length;
-    over.hidden = n <= CARD_MAX;
-    over.textContent = `${n}/${CARD_MAX}，多出来的存不下`;
-  };
-  text.onkeydown = (e) => {
-    if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
-    e.preventDefault();
-    if (e.key === "Escape") text.textContent = c.text;
-    text.blur();
-  };
-  text.onblur = () => {
-    const said = written();
-    if (c.id && said && said !== c.text) editMemory({ op: "change", id: c.id, text: said });
-    else if (!c.id && said) {
-      // Once: until the page shows it again, it has no id to change it by.
-      text.contentEditable = "false";
-      editMemory({ op: "add", kind: c.kind, text: said, day: memDay() });
-    } else showMemory();
-  };
-  if (on && c.id) {
-    row.append(
-      removeButton(() => {
-        $("memory-undo").hidden = false;
-        // Taking the focus along, which would keep the cards from being shown again.
-        row.remove();
-        editMemory({ op: "drop", id: c.id });
-      }),
-    );
+/** What it remembers, a row a kind; the note deleted last, to bring back. */
+function showKinds(on) {
+  const box = $("memory-kinds");
+  box.replaceChildren();
+  for (const kind of NOTE_KINDS) {
+    const notes = notesOf(kind);
+    if (!notes.length) {
+      const row = el("div", "row memory-none");
+      const text = el("span", "text");
+      text.append(el("b", "", kind.name), el("small", "", `还没有 · ${kind.about}`));
+      row.append(text);
+      box.append(row);
+      continue;
+    }
+    const lines = notes.reduce((n, note) => n + note.lines.length, 0);
+    const about = kind.many ? `${notes.length} 条笔记：${notes.map((n) => noteName(n.path)).join("、")}` : `${lines} 件事 · ${kind.about}`;
+    box.append(moreRow(kind.name, about, () => (kind.many ? openKind(kind) : openNote(notes[0].path))));
   }
+  // Only while there is one to bring back: the backend keeps the last one deleted.
+  if (on && memory.undo) {
+    const row = el("div", "row");
+    row.append(el("small", "memory-dropped", `删掉了「${noteName(memory.undo)}」`));
+    const undo = el("button", "ghost", "撤销删除");
+    undo.onclick = () => {
+      row.remove();
+      editMemory({ op: "undo" });
+    };
+    row.append(undo);
+    box.append(row);
+  }
+}
+
+function openKind(kind) {
+  kindShown = kind;
+  showKind(kind);
+  showTab("memory-kind", "ai");
+}
+
+/** The notes of a kind that has many. */
+function showKind(kind) {
+  $("memory-kind-name").textContent = kind.name;
+  $("memory-kind-about").textContent = kind.about;
+  const box = $("memory-notes");
+  box.replaceChildren();
+  for (const n of notesOf(kind)) {
+    const about = [n.about, `${n.lines.length} 件事`, n.updated && `${n.updated.slice(5)} 更新`].filter(Boolean).join(" · ");
+    box.append(moreRow(noteName(n.path), about, () => openNote(n.path)));
+  }
+  if (!box.childElementCount) box.append(el("p", "memory-empty", "这一类还没有笔记。"));
+}
+
+function openNote(path) {
+  notePath = path;
+  const kind = kindOf(path);
+  if (kind?.many) openKind(kind);
+  closeWrite();
+  disarmDrop();
+  disarmClear();
+  showNote(memoryOn());
+  showTab("memory-note", "ai");
+}
+
+/** The note `notePath` names, a line a thing, with its day; what it said before folded. */
+function showNote(on) {
+  const note = memory.notes.find((n) => n.path === notePath);
+  if (!note) {
+    // Gone meanwhile (deleted, or all forgotten): back to the kinds, where it can be undone.
+    notePath = null;
+    if ($("tab-memory-note").classList.contains("active")) showTab("memory", "ai");
+    return;
+  }
+  // Not while the user is writing in it.
+  if (!$("memory-write").hidden) return;
+  const kind = kindOf(note.path);
+  const back = $("memory-note-back");
+  back.dataset.back = kind?.many ? "memory-kind" : "memory";
+  back.textContent = `‹ ${kind?.many ? kind.name : "记忆"}`;
+  $("memory-note-name").textContent = noteName(note.path);
+  $("memory-note-about").textContent = note.about;
+  $("memory-lines").replaceChildren(...note.lines.map(lineRow));
+  $("memory-note-updated").textContent = note.updated ? `${note.updated} 更新` : "";
+  $("memory-edit").hidden = !on;
+  $("memory-drop").hidden = !on;
+  $("memory-clear").hidden = !on;
+  $("memory-before").hidden = !note.before.length;
+  // The latest first.
+  $("memory-before-lines").replaceChildren(...[...note.before].reverse().map(lineRow));
+}
+
+function lineRow(line) {
+  const row = el("div", "item");
+  row.append(el("span", "memory-text", line.text), el("small", "", line.day.slice(5)));
   return row;
+}
+
+function closeWrite() {
+  $("memory-write").hidden = true;
+  $("memory-lines").hidden = false;
+  $("memory-note-foot").hidden = false;
+}
+
+function disarmDrop() {
+  clearTimeout(dropTimer);
+  $("memory-drop").classList.remove("armed");
+  $("memory-drop").textContent = "删除这条笔记";
+}
+
+function disarmClear() {
+  clearTimeout(clearTimer);
+  $("memory-clear").classList.remove("armed");
+  $("memory-clear").textContent = "清空以前";
 }
 
 /** The page shows it again once it is done (the "memory" event). */
@@ -1648,17 +1815,58 @@ const editMemory = (edit) => invoke("memory_edit", { edit });
 
 function initMemory() {
   $("memory-open").onclick = () => showTab("memory", "ai");
-  for (const b of document.querySelectorAll(".memory-add")) {
-    b.onclick = () => {
-      document.querySelector(".memory-empty")?.remove();
-      const row = memoryCard({ kind: b.dataset.kind, text: "" }, true);
-      document.querySelector(`.memory-list[data-kind="${b.dataset.kind}"]`).prepend(row);
-      row.querySelector(".memory-text").focus();
-    };
-  }
-  $("memory-undo").onclick = () => {
-    $("memory-undo").hidden = true;
-    editMemory({ op: "undo" });
+  $("memory-edit").onclick = () => {
+    const note = memory.notes.find((n) => n.path === notePath);
+    if (!note) return;
+    // As the user saw it: what is noted while they write isn't lost when they save.
+    writingFrom = note.lines.map((l) => l.text);
+    $("memory-text").value = writingFrom.join("\n");
+    $("memory-text").dispatchEvent(new Event("input"));
+    $("memory-write").hidden = false;
+    $("memory-lines").hidden = true;
+    $("memory-note-foot").hidden = true;
+    $("memory-text").focus();
+  };
+  // What doesn't fit on a line isn't kept: said while writing, not found out after.
+  $("memory-text").oninput = () => {
+    const long = $("memory-text").value.split("\n").findIndex((l) => [...l.trim()].length > LINE_MAX);
+    $("memory-text-note").textContent = long < 0 ? `一行一件事，每行最多 ${LINE_MAX} 字` : `第 ${long + 1} 行超过 ${LINE_MAX} 字，多出来的存不下`;
+    $("memory-text-note").classList.toggle("over", long >= 0);
+  };
+  $("memory-cancel").onclick = () => {
+    closeWrite();
+    showNote(memoryOn());
+  };
+  $("memory-save").onclick = () => {
+    const lines = $("memory-text").value.split("\n").map((l) => l.trim()).filter(Boolean);
+    closeWrite();
+    // Written empty, it is deleted, and can be brought back.
+    editMemory({ op: "write", path: notePath, lines, was: writingFrom, day: memDay() });
+  };
+  // Not to be undone: asked twice.
+  $("memory-clear").onclick = () => {
+    const b = $("memory-clear");
+    if (!b.classList.contains("armed")) {
+      b.classList.add("armed");
+      b.textContent = "再点一次清空";
+      clearTimeout(clearTimer);
+      clearTimer = setTimeout(disarmClear, 2500);
+      return;
+    }
+    disarmClear();
+    editMemory({ op: "clear", path: notePath });
+  };
+  $("memory-drop").onclick = () => {
+    const b = $("memory-drop");
+    if (!b.classList.contains("armed")) {
+      b.classList.add("armed");
+      b.textContent = "再点一次删除";
+      clearTimeout(dropTimer);
+      dropTimer = setTimeout(disarmDrop, 2500);
+      return;
+    }
+    disarmDrop();
+    editMemory({ op: "drop", path: notePath });
   };
   $("memory-dream").onclick = () => {
     $("memory-dream").textContent = "整理中…";
@@ -1676,7 +1884,6 @@ function initMemory() {
       return;
     }
     disarmForget();
-    $("memory-undo").hidden = true;
     editMemory({ op: "forget" });
   };
   // Switching memory on or off changes what the page says.
@@ -1688,7 +1895,7 @@ function initMemory() {
 function dreamDone() {
   dreaming = false;
   $("memory-dream").textContent = "现在整理一次";
-  $("memory-dream").disabled = !(config.ai.enabled && config.memory.enabled);
+  $("memory-dream").disabled = !memoryOn();
 }
 
 function disarmForget() {

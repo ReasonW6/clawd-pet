@@ -1469,8 +1469,9 @@ a.link[hidden] {
   display: none;
 }
 
-#ai-identity,
+#ai-instructions,
 #ai-persona-prompt,
+#memory-text,
 .prompt-part textarea {
   box-sizing: border-box;
   width: 100%;
@@ -1487,39 +1488,37 @@ a.link[hidden] {
   resize: vertical;
 }
 
-#ai-persona-prompt {
+#ai-persona-prompt,
+#ai-instructions,
+#memory-text {
   min-height: 120px;
 }
 
-#ai-identity:focus,
+#ai-instructions:focus,
 #ai-persona-prompt:focus,
+#memory-text:focus,
 .prompt-part textarea:focus {
   border-color: var(--clawd);
 }
 
-/* One part of the chat's prompt: folded to its name and when it goes in. */
-.prompt-part summary {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  cursor: pointer;
-  list-style: none;
-}
-
-.prompt-part summary::-webkit-details-marker {
-  display: none;
-}
-
-.prompt-part summary b::before {
-  content: "▸ ";
+/* The parts of the prompt for other cases than the settings make now: folded under the rest. */
+.prompt-others > summary {
+  padding: 9px 14px;
   color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
 }
 
-.prompt-part details[open] summary b::before {
-  content: "▾ ";
+.prompt-others[open] > summary {
+  border-bottom: 1px solid var(--line);
 }
 
-.prompt-part summary small {
+/* `.row + .row` draws the line between the parts. */
+.prompt-part + .prompt-others {
+  border-top: 1px solid var(--line);
+}
+
+.prompt-part .text small {
   color: var(--muted);
   font-size: 12px;
 }
@@ -1534,8 +1533,12 @@ a.link[hidden] {
   font-weight: normal;
 }
 
-.prompt-part details > textarea {
-  margin: 8px 0 6px;
+.prompt-part > textarea {
+  margin: 6px 0 4px;
+}
+
+#prompts-retired[hidden] {
+  display: none;
 }
 
 .persona-foot {
@@ -1585,19 +1588,9 @@ a.back {
   cursor: pointer;
 }
 
-/* What it remembers: the kind, then a line each, changed in place. */
-.memory-list::before {
-  content: attr(data-name);
-  display: block;
-  padding: 9px 14px 5px;
+/* What it remembers: a row a kind, a row a note, then a note's lines with their days. */
+.memory-none b {
   color: var(--muted);
-  font-size: 12px;
-}
-
-/* Lists with nothing in them aren't shown: the line goes between those that are. */
-.memory-list:not(:empty) ~ .memory-list:not(:empty),
-#memory-cards + .row {
-  border-top: 1px solid var(--line);
 }
 
 .memory-empty {
@@ -1607,20 +1600,21 @@ a.back {
   font-size: 12px;
 }
 
-.memory-list .memory-over {
-  flex: none;
-  color: #c0392b;
+.memory-dropped {
+  color: var(--muted);
+  font-size: 12px;
 }
 
-.memory-list .item {
+#memory-lines .item,
+#memory-before-lines .item {
   align-items: baseline;
   background: none;
-  border: 0;
-  padding-top: 3px;
-  padding-bottom: 3px;
 }
 
-.memory-list small {
+#memory-lines small,
+#memory-before-lines small,
+#memory-note-updated {
+  flex: none;
   color: var(--muted);
   font-size: 12px;
 }
@@ -1628,31 +1622,45 @@ a.back {
 .memory-text {
   flex: 1;
   min-width: 0;
-  min-height: 1.5em;
-  border-radius: 4px;
-  outline: none;
   overflow-wrap: anywhere;
 }
 
-.memory-text:focus {
-  box-shadow: 0 0 0 2px var(--clawd);
+#memory-before-lines .memory-text {
+  color: var(--muted);
 }
 
-.memory-list .icon {
-  opacity: 0;
+#memory-text-note.over {
+  color: #c0392b;
 }
 
-.memory-list .item:hover .icon,
-.memory-list .icon:focus-visible {
-  opacity: 1;
+#memory-note-foot span {
+  display: flex;
+  gap: 6px;
 }
 
-.memory-add {
-  margin-right: 6px;
+.memory-before > summary {
+  padding: 9px 14px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
 }
 
-#memory-undo {
-  margin-left: auto;
+.memory-before .row small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.memory-before[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+#memory-write[hidden],
+#memory-lines[hidden],
+#memory-note-foot[hidden],
+#memory-before[hidden],
+#memory-note-foot button[hidden],
+#memory-clear[hidden] {
+  display: none;
 }
 
 /* Under the button that tidies, to the second. */
@@ -1668,10 +1676,15 @@ a.back {
   display: none;
 }
 
-#memory-undo[hidden] {
-  display: none;
+#memory-portrait {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
+#memory-portrait-card[hidden],
 #memory-milestones-row[hidden] {
   display: none;
 }
@@ -1699,6 +1712,8 @@ button.danger:hover {
 
 /* Asks for a second click before deleting. */
 #memory-forget.armed,
+#memory-drop.armed,
+#memory-clear.armed,
 #ai-persona-delete.armed,
 #ai-provider-delete.armed {
   border-style: solid;

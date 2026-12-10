@@ -44,7 +44,7 @@ jobs:
 
       # Pinned, so a new stable's lints can't turn every PR red overnight. Moving it on is a
       # PR of its own (with the new warnings fixed), together with rust-toolchain.toml.
-      - uses: dtolnay/rust-toolchain@1.100
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy, rustfmt
 
@@ -85,7 +85,7 @@ jobs:
 
       # Pinned, so a new stable's lints can't turn every PR red overnight. Moving it on is a
       # PR of its own (with the new warnings fixed), together with rust-toolchain.toml.
-      - uses: dtolnay/rust-toolchain@1.100
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy, rustfmt
 

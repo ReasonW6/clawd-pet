@@ -25,6 +25,36 @@
   xhr.open("GET", "/__preview/default-config.json", false);
   xhr.send();
   const config = JSON.parse(xhr.responseText);
+  const prompts = readPrompts();
+
+  /** The chat's prompt parts as ai/prompts.rs reads them from prompts.md, without the
+   *  pet's own (`# 内部`). */
+  function readPrompts() {
+    const get = new XMLHttpRequest();
+    get.open("GET", "/__preview/prompts.md", false);
+    get.send();
+    const parts = [];
+    let group = "";
+    let head = false;
+    for (const line of get.responseText.split(/\r?\n/)) {
+      if (line.startsWith("## ")) {
+        const [key, ...name] = line.slice(3).trim().split(" ");
+        parts.push({ key, group, name: name.join(" ").trim(), when: "", text: "" });
+        head = true;
+      } else if (line.startsWith("# ")) {
+        group = line.slice(2).trim();
+      } else if (parts.at(-1)?.group === group) {
+        const p = parts.at(-1);
+        if (head && line.startsWith(">")) p.when += line.slice(1).trim();
+        else {
+          head = false;
+          p.text += line + "\n";
+        }
+      }
+    }
+    for (const p of parts) p.text = p.text.replace(/^\n+|\n+$/g, "");
+    return parts.filter((p) => p.group !== "内部");
+  }
 
   const answers = {
     get_config: () => structuredClone(config),
@@ -37,8 +67,8 @@
     collection_seen: () => null,
     collection_get: () => ({ since: Date.now() - 864e5 * 30, visited: 0, seen: {} }),
     recap_get: () => ({ days: {}, cardWeek: "", open: null }),
-    memory_get: () => ({ met: false, known: 0, days: 0, chats: 0, tasks: 0, milestones: [], cards: [], again: 0, lastDream: "", lastTidied: 0, undo: false }),
-    ai_usage: () => ({ month: "", sent: 0, cached: 0, back: 0 }),
+    memory_get: () => ({ met: false, known: 0, days: 0, chats: 0, tasks: 0, milestones: [], notes: [], lastDream: "", lastTidied: 0, portrait: "", portraitDay: "", undo: null }),
+    ai_usage: () => ({ month: "", sent: 0, cached: 0, back: 0, kinds: {} }),
     // The real lists are static data in ai.rs, which needs Tauri to build: one made-up
     // provider and persona stand in, enough for the AI pages to draw.
     ai_providers: () => [
@@ -61,8 +91,7 @@
       },
     ],
     ai_personas: () => [{ id: "preview", name: "预览人设", prompt: "说话短，爱用颜文字。" }],
-    ai_prompts: () => [],
-    ai_identity: () => "你是住在用户桌面上的像素小螃蟹 Clawd。",
+    ai_prompts: () => prompts,
     ai_keys: () => ({ keys: {} }),
     autostart_get: () => [false, false],
     update_get: () => ({ current: "0.1.0", available: false, checked: null, phase: "idle" }),

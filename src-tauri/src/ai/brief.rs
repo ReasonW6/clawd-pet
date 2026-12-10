@@ -36,17 +36,13 @@ fn want(text: &str) -> Want {
 }
 
 /// What goes after the last message of `chat`. `clock`: the time, when it is worth saying
-/// again; `missed`: what the message before gave to remember wasn't noted down.
-/// `links`: the model may open the link the user just sent.
-pub fn reminder(ai: &AiConfig, chat: &[Turn], clock: &str, missed: bool, links: bool) -> String {
+/// again; `links`: the model may open the link the user just sent.
+pub fn reminder(ai: &AiConfig, chat: &[Turn], clock: &str, links: bool) -> String {
     let Some(asked) = chat.last() else { return String::new() };
     let p = |key| part(&ai.prompts, key).trim();
     let mut parts = Vec::new();
     if !clock.is_empty() {
         parts.push(format!("现在 {clock}"));
-    }
-    if missed {
-        parts.push("用户上一句里该记的，补进 <m>".into());
     }
     if links {
         parts.push(links_note(ai));
@@ -105,20 +101,20 @@ mod tests {
     #[test]
     fn says_what_is_needed_and_no_more() {
         let ai = AiConfig { persona: "sunny".into(), ..Default::default() };
-        let of = |chat: &[Turn], clock: &str, missed| reminder(&ai, chat, clock, missed, false);
-        assert_eq!(of(&[turn("user", "下班啦")], "18:05", false), "（现在 18:05；元气的口吻，像发消息一样短）");
-        assert_eq!(of(&[turn("user", "翻译一下：你好")], "", false), "");
-        assert_eq!(of(&[turn("user", "晚饭吃什么？")], "", true), "（用户上一句里该记的，补进 <m>；先给答案，说清楚就停）");
-        assert_eq!(of(&[], "", false), "");
+        let of = |chat: &[Turn], clock: &str| reminder(&ai, chat, clock, false);
+        assert_eq!(of(&[turn("user", "下班啦")], "18:05"), "（现在 18:05；元气的口吻，用户没要长的就像发消息一样短）");
+        assert_eq!(of(&[turn("user", "翻译一下：你好")], ""), "");
+        assert_eq!(of(&[turn("user", "晚饭吃什么？")], ""), "（先给答案，说清楚就停）");
+        assert_eq!(of(&[], ""), "");
         // The link it may open this turn, with this turn.
         let link = [turn("user", "看看这个 https://example.com/a 讲啥？")];
-        assert_eq!(reminder(&ai, &link, "", false, true), "（对方发来链接，你可以直接打开看；先给答案，说清楚就停）");
+        assert_eq!(reminder(&ai, &link, "", true), "（对方发来链接，你可以直接打开看；先给答案，说清楚就停）");
         // Taken out again when the provider turns the search down, wherever it stands.
-        assert_eq!(without_links(&ai, &reminder(&ai, &link, "", false, true)), reminder(&ai, &link, "", false, false));
-        assert_eq!(without_links(&ai, &reminder(&ai, &link, "9:00", false, true)), reminder(&ai, &link, "9:00", false, false));
+        assert_eq!(without_links(&ai, &reminder(&ai, &link, "", true)), reminder(&ai, &link, "", false));
+        assert_eq!(without_links(&ai, &reminder(&ai, &link, "9:00", true)), reminder(&ai, &link, "9:00", false));
         let long = [turn("user", "详细讲讲 https://example.com/a")];
-        assert_eq!(reminder(&ai, &long, "", false, true), "（对方发来链接，你可以直接打开看）");
-        assert_eq!(without_links(&ai, &reminder(&ai, &long, "", false, true)), "");
+        assert_eq!(reminder(&ai, &long, "", true), "（对方发来链接，你可以直接打开看）");
+        assert_eq!(without_links(&ai, &reminder(&ai, &long, "", true)), "");
         assert_eq!(without_links(&ai, "（现在 9:00）"), "（现在 9:00）");
     }
 }

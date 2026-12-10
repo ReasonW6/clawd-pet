@@ -213,7 +213,7 @@
             <i class="chevron right"></i>
           </a>
           <a class="row more" id="persona-open">
-            <span class="text"><b>身份、人设与提示词</b><small id="persona-summary"></small></span>
+            <span class="text"><b>自定义指令与提示词</b><small id="persona-summary"></small></span>
             <i class="chevron right"></i>
           </a>
         </div>
@@ -255,7 +255,7 @@
         <h3>记忆</h3>
         <div class="card">
           <label class="row">
-            <span class="text"><b>记住我们的事</b><small>记下你的近况、喜好，和你教它的规矩</small></span>
+            <span class="text"><b>记住我们的事</b><small>聊完回头看看，记下你说起的事和你希望它怎么做</small></span>
             <input type="checkbox" class="switch" data-key="memory.enabled" />
           </label>
           <label class="row">
@@ -337,16 +337,15 @@
         <p class="hint" id="ai-usage"></p>
       </section>
 
-      <!-- ------------------------------------------------ 身份、人设与提示词（AI 聊天的子页面） -->
+      <!-- ------------------------------------------------ 自定义指令与提示词（AI 聊天的子页面） -->
       <section id="tab-persona">
-        <h2><a class="back" data-back="ai">‹ AI 聊天</a> 身份、人设与提示词</h2>
+        <h2><a class="back" data-back="ai">‹ AI 聊天</a> 自定义指令与提示词</h2>
         <div class="card">
           <div class="row stack">
-            <span class="text"><b>身份</b><small>叫什么、是什么、住在哪儿</small></span>
-            <textarea id="ai-identity" rows="2" spellcheck="false"></textarea>
+            <span class="text"><b>自定义指令</b><small>放在发给模型的所有内容最前面，和别的提示词冲突时以这里为准</small></span>
+            <textarea id="ai-instructions" rows="6" spellcheck="false" placeholder="想让它怎么说话、怎么做事，或者希望它一直记着的关于你的事，写在这里。空着就什么都不加。"></textarea>
             <div class="persona-foot">
-              <small id="ai-identity-note"></small>
-              <button id="ai-identity-reset" class="ghost">恢复默认</button>
+              <small id="ai-instructions-note"></small>
             </div>
           </div>
         </div>
@@ -365,12 +364,13 @@
         </div>
         <div class="card">
           <a class="row more" id="prompts-toggle">
-            <span class="text"><b>完整提示词</b><small id="prompts-summary"></small></span>
+            <span class="text"><b>其余的系统提示词</b><small id="prompts-summary"></small></span>
             <i class="chevron"></i>
           </a>
         </div>
         <div id="prompts-box" hidden>
-          <p class="hint">每次聊天只带上当时用得着的几段。花括号里的词会换成当时的内容，清空就不发这一段。</p>
+          <div id="prompts-retired" class="card" hidden></div>
+          <p class="hint">按发给模型的顺序排着，每次聊天只带上当时用得着的几段。花括号里的词会换成当时的内容，清空就不发这一段。</p>
           <div id="ai-prompts"></div>
         </div>
       </section>
@@ -388,20 +388,31 @@
           </div>
         </div>
 
+        <div class="card" id="memory-portrait-card" hidden>
+          <div class="row stack">
+            <span class="text"><b>它眼里的你</b><small id="memory-portrait-day"></small></span>
+            <p id="memory-portrait"></p>
+          </div>
+        </div>
+
         <h3>它记得的事</h3>
-        <p class="hint">聊天时会带上，太多了就先带要紧的。点文字就能改，也可以在聊天里对它说“记住……”“忘掉……”。</p>
+        <p class="hint">想让它一直照做、一直知道的，写在「自定义指令」里；聊天里说“记住……”“忘掉……”也行，聊完会记下。改动从下次聊天起生效。</p>
+        <div class="card" id="memory-kinds"></div>
         <div class="card">
-          <div id="memory-cards"></div>
           <div class="row">
-            <span>
-              <button class="ghost memory-add" data-kind="rule">＋ 规矩</button>
-              <button class="ghost memory-add" data-kind="about">＋ 关于你</button>
-            </span>
-            <button id="memory-undo" class="ghost" hidden>撤销删除</button>
+            <span class="text"><b>整理</b><small>合并重复的，把过时的收进「以前」，再写下它眼里的你。睡着时隔几天自己整理一次</small></span>
             <button id="memory-dream" class="ghost">现在整理一次</button>
           </div>
           <div id="memory-last"></div>
           <div id="memory-error" class="error" hidden></div>
+          <label class="row">
+            <span class="text"><b>聊完记下新的事</b><small>关掉就只带着记得的事聊天，聊完不再回顾</small></span>
+            <input type="checkbox" class="switch" data-key="memory.learn" />
+          </label>
+          <label class="row">
+            <span class="text"><b>也记私事</b><small>健康、信仰这类你说起的事也记下；关着就不记</small></span>
+            <input type="checkbox" class="switch" data-key="memory.sensitive" />
+          </label>
         </div>
         <div class="card">
           <div class="row">
@@ -410,6 +421,45 @@
           </div>
         </div>
         <p class="hint">不记聊天原文、截图和证件、密码这类信息。聊天和整理时，记得的事会发给你选的服务商。</p>
+      </section>
+
+      <!-- ------------------------------------------------ 记忆的一类（记忆的子页面） -->
+      <section id="tab-memory-kind">
+        <h2><a class="back" data-back="memory" data-under="ai">‹ 记忆</a> <span id="memory-kind-name"></span></h2>
+        <p class="hint" id="memory-kind-about"></p>
+        <div class="card" id="memory-notes"></div>
+      </section>
+
+      <!-- ------------------------------------------------ 一条笔记（记忆的子页面） -->
+      <section id="tab-memory-note">
+        <h2><a class="back" id="memory-note-back" data-back="memory" data-under="ai">‹ 记忆</a> <span id="memory-note-name"></span></h2>
+        <p class="hint" id="memory-note-about"></p>
+        <div class="card">
+          <div id="memory-lines" class="list"></div>
+          <div class="row stack" id="memory-write" hidden>
+            <textarea id="memory-text" rows="6" spellcheck="false"></textarea>
+            <div class="persona-foot">
+              <small id="memory-text-note"></small>
+              <button id="memory-cancel" class="ghost">取消</button>
+              <button id="memory-save">保存</button>
+            </div>
+          </div>
+          <div class="row" id="memory-note-foot">
+            <small id="memory-note-updated"></small>
+            <span>
+              <button id="memory-edit" class="ghost">编辑</button>
+              <button id="memory-drop" class="ghost">删除这条笔记</button>
+            </span>
+          </div>
+        </div>
+        <details class="card memory-before" id="memory-before" hidden>
+          <summary>以前</summary>
+          <div id="memory-before-lines" class="list"></div>
+          <div class="row">
+            <small>改掉的旧说法和过去的事，它要细节时也会翻到</small>
+            <button id="memory-clear" class="ghost">清空以前</button>
+          </div>
+        </details>
       </section>
 
       <!-- ------------------------------------------------ 系统 -->

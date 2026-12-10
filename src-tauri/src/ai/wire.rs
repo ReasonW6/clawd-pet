@@ -1,12 +1,12 @@
 //! The two wire formats: OpenAI's chat completions and Anthropic's messages, streamed.
 
 use super::fail::{clip, net, status, Fail};
-use super::prompts::tool_part;
+use super::prompts::{tool_part, System};
 use super::providers::Reasoning::{Anthropic as Claude, Budget, Effort, OpenRouter as Router, Thinking};
 use super::providers::{Search, Wire};
 use super::speaker::Speaker;
 use super::target::{client, Target};
-use super::tools::{exa_tools, reads_links, setting_input, Kit, SETTING_TOOL, TOOL};
+use super::tools::{exa_tools, memory_input, reads_links, setting_input, Kit, MEMORY_TOOL, SETTING_TOOL, TOOL};
 use super::{usage, COUNTS};
 use crate::lock::Locked;
 use serde_json::{json, Value};
@@ -138,9 +138,9 @@ async fn post_counted(t: &Target, body: &mut Value) -> Result<reqwest::Response,
     sent
 }
 
-async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
+async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
     let search = kit.search;
-    let mut all = vec![json!({ "role": "system", "content": system })];
+    let mut all = vec![json!({ "role": "system", "content": system.whole() })];
     all.extend_from_slice(msgs);
     let mut body = json!({ "model": t.model, "stream": true, "messages": all });
     let mut list: Vec<Value> = Vec::new();
@@ -155,6 +155,9 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
     }
     if kit.setting {
         list.push(json!({ "type": "function", "function": { "name": SETTING_TOOL, "description": tool_part(&t.edits, "toolSetting"), "parameters": setting_input() } }));
+    }
+    if kit.memory {
+        list.push(json!({ "type": "function", "function": { "name": MEMORY_TOOL, "description": tool_part(&t.edits, "toolMemory"), "parameters": memory_input() } }));
     }
     if search {
         match t.search {
@@ -171,7 +174,7 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
         }
     }
     reasoning(t, &mut body);
-    mark_cache_openrouter(&t.base, &t.model, &mut body);
+    mark_cache_openrouter(&t.base, &t.model, system, &mut body);
     let resp = post_counted(t, &mut body).await?;
 
     let mut text = String::new();
@@ -232,7 +235,7 @@ async fn openai_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: 
     })
     .await;
     // Billed however the stream ended: what was counted by then counts.
-    usage::add(&used);
+    usage::add(out.kind, &used);
     read?;
     // DashScope tells of a search only in the usage, and may tell of none as a count of 0.
     // Without any usage, there may have been one.
@@ -315,37 +318,55 @@ fn append(block: &mut Value, field: &str, s: &str) {
     block[field] = all.into();
 }
 
+/// The system prompt as Anthropic's format takes it: one text, or, with a part that is the
+/// chat's own, two blocks (see `System`).
+fn system_blocks(system: &System) -> Value {
+    // An empty block is turned down.
+    if system.chat.is_empty() || system.lasting.is_empty() {
+        return system.whole().into();
+    }
+    json!([{ "type": "text", "text": system.lasting }, { "type": "text", "text": system.chat }])
+}
+
 /// Anthropic caches a prefix only up to a mark the request puts there. The official endpoint
 /// places one itself, after the last block, and moves it along as the chat grows; endpoints
 /// that only speak the format may not know that field, so they get the marks on the blocks:
 /// after the system prompt, and after the user's latest message (two of the four allowed).
+/// A system prompt in two blocks gets those marks at the official endpoint too: the mark
+/// after the first block is what the next chat finds cached, which a mark that only follows
+/// the chat along never leaves.
 fn mark_cache(body: &mut Value, official: bool) {
-    if official {
+    if official && !body["system"].is_array() {
         body["cache_control"] = json!({ "type": "ephemeral" });
         return;
     }
-    mark_text(&mut body["system"]);
+    mark_first(&mut body["system"]);
     mark_last_user(&mut body["messages"], false);
 }
 
 /// OpenRouter passes the same marks on to Claude in the OpenAI format, and Claude caches
-/// nothing without them: after the system message, and after the user's latest text.
-fn mark_cache_openrouter(base: &str, model: &str, body: &mut Value) {
+/// nothing without them: after the system message (its first block, with the chat's own
+/// part in a second), and after the user's latest text.
+fn mark_cache_openrouter(base: &str, model: &str, system: &System, body: &mut Value) {
     let host = reqwest::Url::parse(base).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase));
     let claude = model.trim_start_matches('~').starts_with("anthropic/");
     if host.as_deref() != Some("openrouter.ai") || !claude {
         return;
     }
     if let Some(first) = body["messages"].as_array_mut().and_then(|m| m.first_mut()).filter(|m| m["role"] == "system") {
-        mark_text(&mut first["content"]);
+        first["content"] = system_blocks(system);
+        mark_first(&mut first["content"]);
     }
     mark_last_user(&mut body["messages"], true);
 }
 
-/// A text given as a string becomes one marked block; an empty one is left alone.
-fn mark_text(content: &mut Value) {
+/// A text given as a string becomes one marked block; of blocks, the first is marked. An
+/// empty one is left alone.
+fn mark_first(content: &mut Value) {
     if let Some(text) = content.as_str().filter(|s| !s.trim().is_empty()) {
         *content = json!([{ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } }]);
+    } else if let Some(first) = content.as_array_mut().and_then(|b| b.first_mut()).filter(|b| b.is_object()) {
+        first["cache_control"] = json!({ "type": "ephemeral" });
     }
 }
 
@@ -354,7 +375,7 @@ fn mark_text(content: &mut Value) {
 fn mark_last_user(messages: &mut Value, text_only: bool) {
     let Some(last) = messages.as_array_mut().and_then(|m| m.last_mut()).filter(|m| m["role"] == "user") else { return };
     if last["content"].is_string() {
-        mark_text(&mut last["content"]);
+        mark_first(&mut last["content"]);
     } else if let Some(blocks) = last["content"].as_array_mut() {
         let block = blocks.iter_mut().rev().find(|b| b.is_object() && (!text_only || b["type"] == "text"));
         if let Some(block) = block {
@@ -363,7 +384,7 @@ fn mark_last_user(messages: &mut Value, text_only: bool) {
     }
 }
 
-async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
+async fn anthropic_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
     let mut body = json!({
         "model": t.model,
         // Thinking counts toward it, and a high reasoning level can think long before a
@@ -371,7 +392,7 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
         // take less, so they keep a common limit.
         "max_tokens": if t.official { 32000 } else { 8192 },
         "stream": true,
-        "system": system,
+        "system": system_blocks(system),
         "messages": msgs,
     });
     let mut list: Vec<Value> = Vec::new();
@@ -385,6 +406,9 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
     }
     if kit.setting {
         list.push(json!({ "name": SETTING_TOOL, "description": tool_part(&t.edits, "toolSetting"), "input_schema": setting_input() }));
+    }
+    if kit.memory {
+        list.push(json!({ "name": MEMORY_TOOL, "description": tool_part(&t.edits, "toolMemory"), "input_schema": memory_input() }));
     }
     if kit.search && t.search == Search::Anthropic {
         // The plain version: the newer one filters results with code first, which takes
@@ -490,7 +514,7 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
     })
     .await;
     // Billed however the stream ended: the input is counted from the start.
-    usage::add(&used);
+    usage::add(out.kind, &used);
     read?;
     if stop == "max_tokens" || stop == "model_context_window_exceeded" {
         return Err(Fail::Cut(stop != "max_tokens"));
@@ -524,7 +548,7 @@ async fn anthropic_round(t: &Target, system: &str, msgs: &[Value], kit: Kit, las
 
 /// On the `last` round the model may not call a tool any more, so that the turn ends
 /// with an answer instead of a call nobody will run.
-pub async fn send(t: &Target, system: &str, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
+pub async fn send(t: &Target, system: &System, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>) -> Result<Round, Fail> {
     out.begin();
     let mut round = match t.wire {
         Wire::OpenAi => openai_round(t, system, msgs, kit, last, out).await,
@@ -573,6 +597,22 @@ mod tests {
         assert_eq!(tools["system"], "");
         assert!(tools["messages"][0]["content"][0].get("cache_control").is_none());
         assert_eq!(tools["messages"][0]["content"][1]["cache_control"], mark);
+        // A chat's own part after what the next chat starts with too: the mark goes between
+        // them, at the official endpoint as well.
+        let two = System { lasting: "你是桌宠".into(), chat: "今天是周五".into() };
+        for official in [true, false] {
+            let mut split = body();
+            split["system"] = system_blocks(&two);
+            mark_cache(&mut split, official);
+            assert!(split.get("cache_control").is_none());
+            assert_eq!(
+                split["system"],
+                json!([{ "type": "text", "text": "你是桌宠", "cache_control": mark }, { "type": "text", "text": "今天是周五" }])
+            );
+            assert_eq!(split["messages"][2]["content"][0]["cache_control"], mark);
+        }
+        assert_eq!(system_blocks(&System::plain("你是桌宠")), "你是桌宠");
+        assert_eq!(system_blocks(&System { lasting: String::new(), chat: "今天是周五".into() }), "今天是周五");
     }
 
     #[test]
@@ -587,15 +627,22 @@ mod tests {
             ] })
         };
         let mark = json!({ "type": "ephemeral" });
+        let plain = System::plain("你是桌宠");
         let mut claude = body();
-        mark_cache_openrouter("https://openrouter.ai/api/v1", "anthropic/claude-opus-5.5", &mut claude);
+        mark_cache_openrouter("https://openrouter.ai/api/v1", "anthropic/claude-opus-5.5", &plain, &mut claude);
         assert_eq!(claude["messages"][0]["content"], json!([{ "type": "text", "text": "你是桌宠", "cache_control": mark }]));
         assert_eq!(claude["messages"][1]["content"][0]["cache_control"], mark);
         assert!(claude["messages"][1]["content"][1].get("cache_control").is_none());
+        // The chat's own part in a block after the marked one.
+        let two = System { lasting: "你是桌宠".into(), chat: "今天是周五".into() };
+        let mut claude = body();
+        mark_cache_openrouter("https://openrouter.ai/api/v1", "anthropic/claude-opus-5.5", &two, &mut claude);
+        let blocks = json!([{ "type": "text", "text": "你是桌宠", "cache_control": mark }, { "type": "text", "text": "今天是周五" }]);
+        assert_eq!(claude["messages"][0]["content"], blocks);
         // Other models there, and Claude elsewhere, are left as they were.
         for (base, model) in [("https://openrouter.ai/api/v1", "openai/gpt-5"), ("https://example.com/v1", "anthropic/claude-opus-5.5")] {
             let mut other = body();
-            mark_cache_openrouter(base, model, &mut other);
+            mark_cache_openrouter(base, model, &plain, &mut other);
             assert_eq!(other, body());
         }
     }

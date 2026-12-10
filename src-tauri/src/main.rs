@@ -531,16 +531,12 @@ fn ai_personas() -> &'static [ai::Persona] {
     ai::PERSONAS
 }
 
-#[tauri::command]
-fn ai_identity() -> &'static str {
-    ai::IDENTITY
-}
-
-/// The rest of the chat's prompt, part by part with the defaults; the user's rewrites
-/// are in the config (`ai.prompts`).
+/// The chat's prompt besides the user's instructions and the persona's own words, part by
+/// part with the defaults, in the order they go out; the user's rewrites are in the config
+/// (`ai.prompts`).
 #[tauri::command]
 fn ai_prompts() -> &'static [ai::PromptPart] {
-    ai::PROMPTS
+    ai::prompts()
 }
 
 /// Answers the chat `history` (ending with the user's message) as answer `id`, in `ai`
@@ -575,12 +571,22 @@ fn ai_chat(
         Some(ai::Eye { hwnd, x, y })
     });
     let memory = memory::for_chat(chat, &day);
-    let tail = ai::reminder(&cfg.ai, chat, &history, &clock.unwrap_or_default(), looked);
+    let tail = ai::reminder(&cfg.ai, &history, &clock.unwrap_or_default(), looked);
     if let Some(last) = history.last_mut() {
         last.tail = tail.clone();
     }
-    let talk = ai::Talk { chat, nickname: cfg.nickname, birthday: cfg.birthday, now, day, opener: opener.unwrap_or_default() };
-    ai::start(app, cfg.ai, id, talk, history, eye, looked, memory);
+    let talk = ai::Talk {
+        chat,
+        nickname: cfg.nickname,
+        birthday: cfg.birthday,
+        now,
+        opener: opener.unwrap_or_default(),
+        memory: memory.notes,
+        memory_whole: memory.whole,
+        known: memory.known,
+        today: memory.today,
+    };
+    ai::start(app, cfg.ai, id, talk, history, eye, looked);
     tail
 }
 
@@ -595,10 +601,13 @@ fn memory_event(kind: String, detail: serde_json::Value, day: String, app: AppHa
     reply
 }
 
-/// A chat closed: gone over if something in it wasn't noted down (`memory::merge`).
+/// A chat closed: gone over once for what to remember (`memory::reflect`). `history` is the
+/// chat as it was sent along, ending with a reply; `log`, all of it.
 #[tauri::command]
-fn memory_merge(chat: u64, log: memory::ChatLog, day: String, app: AppHandle) {
-    tauri::async_runtime::spawn(memory::merge(app, chat, log, day));
+fn memory_reflect(chat: u64, history: Vec<ai::Turn>, log: memory::ChatLog, day: String, app: AppHandle) {
+    // Now, before another chat's turns come in.
+    let last = ai::last_of(chat);
+    tauri::async_runtime::spawn(memory::reflect(app, chat, history, log, day, last));
 }
 
 /// The pet fell asleep for the first time in a sleep window (`why` "night" or "nap"), or
@@ -1271,7 +1280,6 @@ fn main() {
             git_watch_set,
             ai_providers,
             ai_personas,
-            ai_identity,
             ai_prompts,
             ai_chat,
             ai_cancel,
@@ -1282,7 +1290,7 @@ fn main() {
             open_link,
             chat_focus,
             memory_event,
-            memory_merge,
+            memory_reflect,
             memory_dream,
             memory_topic,
             memory_get,

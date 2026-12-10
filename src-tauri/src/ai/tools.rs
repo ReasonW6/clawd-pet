@@ -19,8 +19,15 @@ pub const FETCH_TOOL: &str = "web_fetch";
 /// (`crate::change_setting`), for any model that does tools.
 pub const SETTING_TOOL: &str = "change_setting";
 
+/// Reading whole notes of what the pet remembers, of which the chat is told only what each
+/// is about (memory.rs).
+pub const MEMORY_TOOL: &str = "memory_read";
+
+/// Notes read in one call, at most.
+pub const MAX_NOTES: usize = 5;
+
 /// The tools offered to the model this round.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Kit {
     /// The screenshot tool.
     pub shot: bool,
@@ -42,6 +49,8 @@ pub struct Kit {
     pub links: bool,
     /// The settings tool (`SETTING_TOOL`).
     pub setting: bool,
+    /// The tool for reading what it remembers (`MEMORY_TOOL`).
+    pub memory: bool,
 }
 
 /// Whether the provider's search may open pages by itself, beyond searching: DeepSeek's
@@ -116,10 +125,21 @@ pub fn setting_input() -> Value {
     })
 }
 
+/// The memory tool's arguments.
+pub fn memory_input() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "names": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_NOTES, "description": "笔记的名字，照目录里写的，比如「习惯/作息」。" },
+        },
+        "required": ["names"],
+    })
+}
+
 impl Kit {
     /// Tools of the pet's own, which the model must be able to call.
     pub fn own(self) -> bool {
-        self.shot || self.exa || self.setting
+        self.shot || self.exa || self.setting || self.memory
     }
 }
 
