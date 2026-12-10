@@ -36,7 +36,7 @@ python tools/preview/serve.py           # 在浏览器里打开 ui/ 的页面（
 | 改什么 | 看 |
 |---|---|
 | hook、权限请求和问题卡、会话状态、快捷键审批、桌面版的分支会话、Claude 额度：`server.rs` `hooks.rs` `transcript.rs` `hotkeys.rs` `desktop_sessions.rs` `claude_app.rs` `quota.rs`，`ui/sessions.js` `ui/quota.js` | [claude-code.md](docs/dev/claude-code.md) |
-| AI 聊天、提示词、推理档位、记忆、API 密钥：`ai.rs` `ai/` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/markdown.js` | [ai.md](docs/dev/ai.md) |
+| AI 聊天、提示词、推理档位、记忆、API 密钥：`ai.rs` `ai/` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/thread.js` `ui/markdown.js` | [ai.md](docs/dev/ai.md) |
 | 动画和状态机、前后端的事件、回顾、图鉴：`ui/pet.js` `ui/anims.js` `ui/slug.js`，`recap.rs` `collection.rs` | [pet.md](docs/dev/pet.md) |
 | 窗口、鼠标穿透、靠边和躲边、全屏让开：`main.rs` `edges.rs` `gaze.rs` | [window.md](docs/dev/window.md) |
 | 系统联动、日志、文件读写、卸载、更新、配置：`sysmon.rs` `git.rs` `log.rs` `store.rs` `update.rs` `config.rs` | [system.md](docs/dev/system.md) |

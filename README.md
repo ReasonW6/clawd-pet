@@ -160,6 +160,7 @@ Claude 没活给它的时候，它一段一段地演小场景（戴厨师帽 →
 - **联网搜索**：不上网、用服务商自带的搜索，或者用 [Exa](https://exa.ai)（任何支持工具调用的模型都能用，不填密钥也有免费额度），三选一。拿不准的事它会自己去搜，搜不到就照实说；每搜一次回复上都标出来（「搜第 2 次…」「搜了 3 次」），小螃蟹也换成查资料的样子。
 - **改设置**：说「以后叫我老板」「安静点」「变大一点」，它会自己去改。
 - **长文随便贴**：输入不限字数。超过模型的上下文时，它会先把前面的压缩一下，再接着聊。
+- **往回翻、复制、改问题**：在气泡上滚动鼠标滚轮，能一问一答地往回翻整段聊天。鼠标放到气泡上，右下角有复制按钮，自己发的话还有编辑：点了它马上停下正在写的回复，改完重新发送，后面的对话换成新的。
 - **回复排版**：Markdown、代码块、表格、链接、[KaTeX](https://katex.org) 公式都能显示。
 - **服务商**：Anthropic、OpenAI、Gemini、xAI、Mistral、Groq、OpenRouter、DeepSeek、Kimi、智谱、通义千问、豆包、硅基流动、MiniMax、腾讯混元、百度千帆、阶跃星辰、Ollama、LM Studio，以及任意 OpenAI / Anthropic 兼容接口。推理档位按各家文档、按模型列出，文档没写的模型给低、中、高三档。「试一下」能直接测密钥和模型通不通。
 - **思维链**：有的模型把思考过程写在回复正文里（`<think>…</think>` 这类），会被去掉，只显示回答。
@@ -307,7 +308,7 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 | [`ui/anims.js`](ui/anims.js) | 「剧本」：每种状态、场景、作息、情绪、节日、系统事件播哪些动画 |
 | [`ui/pet.js`](ui/pet.js) | 桌宠自己：场景调度、情绪、睡眠、互动、气泡、额度 |
 | [`ui/sessions.js`](ui/sessions.js) | Claude Code 的会话，和每个 hook 事件让桌宠做什么 |
-| [`ui/chat.js`](ui/chat.js) · [`markdown.js`](ui/markdown.js) | AI 聊天的气泡，把回复的 Markdown 和公式画成 HTML |
+| [`ui/chat.js`](ui/chat.js) · [`thread.js`](ui/thread.js) · [`markdown.js`](ui/markdown.js) | AI 聊天的气泡、往回翻和编辑，把回复的 Markdown 和公式画成 HTML |
 | [`ui/settings.html`](ui/settings.html) | 设置窗口 |
 | [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) | 时间等小工具、挑动画、额度计算 |
 | [`src-tauri/src/main.rs`](src-tauri/src/main.rs) | 窗口、托盘、鼠标穿透、配置 |

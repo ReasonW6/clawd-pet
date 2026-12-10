@@ -1669,7 +1669,11 @@ function queueHitRects() {
     const tellPeek = syncPeek();
     const chatParts = chatEl.classList.contains("away")
       ? []
-      : [...chatEl.querySelectorAll(".msg:not(.gone):not(.standby) > .card, .msg:not(.gone):not(.nox):not(.standby) > .x")];
+      : [
+          ...chatEl.querySelectorAll(
+            ".msg:not(.gone, .standby, .peek) > .card, .msg.peek:not(.gone), .msg:not(.gone):not(.nox):not(.standby) > .x, .msg:hover:not(.gone, .peek, .noacts, .standby) > .acts",
+          ),
+        ];
     const rects = [petHit, bubble, label, dot, quotaEl, menuEl]
       .filter((e) => !e.hidden)
       .concat(chatParts)

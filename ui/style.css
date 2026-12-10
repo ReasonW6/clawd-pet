@@ -1151,7 +1151,9 @@ body.tight #quota-card {
     2px 3px 0 rgba(0, 0, 0, 0.13),
     inset 0 1px 0 #fff;
   color: var(--ink);
-  transition: color 0.25s;
+  transition:
+    color 0.25s,
+    filter 0.25s;
 }
 
 /* The user's own message: orange fades in over the paper as the box turns into it. */
@@ -1614,6 +1616,143 @@ body.tight #quota-card {
   transform: scale(0.9) rotate(90deg);
 }
 
+/* ---- copy and edit: a little pill on the lower edge, with the cursor on the bubble */
+
+/* Over its neighbours, whose edge the pill reaches across the gap to. */
+.msg:hover {
+  z-index: 1;
+}
+
+.msg .acts {
+  position: absolute;
+  /* Clear of the close badge on the lower corner below the pet. */
+  right: 14px;
+  bottom: -11px;
+  display: flex;
+  gap: 1px;
+  padding: 1px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: #fffaf3;
+  box-shadow: 1px 2px 0 rgba(0, 0, 0, 0.13);
+  opacity: 0;
+  transform: translateY(-3px) scale(0.8);
+  pointer-events: none;
+  transition:
+    opacity 0.15s,
+    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.msg:is(:hover, :focus-within):not(.gone, .peek, .noacts, .standby) .acts {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+/* Edit is on the user's own messages only, and a box has neither. */
+.msg:not(.me) .acts .edit,
+.msg.compose .acts {
+  display: none;
+}
+
+.msg .acts button {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #8a7a68;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.msg .acts button:hover {
+  background: var(--clawd);
+  color: #fff;
+}
+
+.msg .acts button:active {
+  transform: scale(0.85);
+}
+
+.msg .acts svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Copied: a tick for a moment. */
+.msg .acts .i-ok,
+.msg .acts .done .i-copy {
+  display: none;
+}
+
+.msg .acts .done .i-ok {
+  display: block;
+}
+
+.msg .acts .done,
+.msg .acts .done:hover {
+  background: #5a9e62;
+  color: #fff;
+}
+
+/* ---- looking back: half of the bubble either side of the turn on show (chat.js), the
+   end towards the rest showing and the other fading out. A click steps on to it. */
+
+.msg.peek {
+  cursor: pointer;
+}
+
+.msg.peek .card {
+  box-shadow: none;
+  filter: blur(0.6px);
+}
+
+.msg.peek .body {
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+}
+
+/* The card runs on past the cut, where the fade has hidden it, so that its rounded
+   corners don't make it look like a whole little bubble. pet.js takes the click area
+   from .msg rather than the card for these. */
+.msg.cut-top {
+  -webkit-mask-image: linear-gradient(to top, #000 30%, transparent);
+  mask-image: linear-gradient(to top, #000 30%, transparent);
+}
+
+.msg.cut-top .card {
+  top: -24px;
+}
+
+.msg.cut-bottom {
+  -webkit-mask-image: linear-gradient(#000 30%, transparent);
+  mask-image: linear-gradient(#000 30%, transparent);
+}
+
+.msg.cut-bottom .card {
+  bottom: -24px;
+}
+
+/* Its top cut off, a bubble shows its bottom. */
+.msg.cut-top .body {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+}
+
 /* ---- what goes in a reply */
 
 .msg .dots {
@@ -1665,6 +1804,11 @@ body.tight #quota-card {
 
 .msg .err {
   color: #b4472c;
+}
+
+/* Stopped for an edit before it said anything. */
+.msg .err.stopped {
+  color: #8a7a68;
 }
 
 .msg .err a {
