@@ -1517,8 +1517,8 @@ pub async fn change(app: AppHandle, text: String, open: Option<String>, today: S
     Ok(made)
 }
 
-/// Undoes the last change asked for in words, as `Edit::Unchange` does; whether it did: not
-/// once something else changed the notes since, or with memory off.
+/// Undoes the last change asked for in words (`change`); whether it did: not once something
+/// else changed the notes since, or with memory off.
 pub fn unchange(app: &AppHandle) -> bool {
     if !on(&cfg()) {
         return false;
@@ -1771,8 +1771,6 @@ pub enum Edit {
     Clear { path: String },
     /// Brings back the last one deleted.
     Undo,
-    /// Undoes the last change asked for in words (`change`), if nothing changed the notes since.
-    Unchange,
     /// Forgets everything: the notes, the bond, the days.
     Forget,
 }
@@ -1898,9 +1896,6 @@ impl Store {
                     }
                     None => self.state.notes.push(note),
                 }
-            }
-            Edit::Unchange => {
-                self.unchange();
             }
             Edit::Forget => return self.forget(),
         }
@@ -2208,7 +2203,7 @@ mod tests {
         s.state.asks.clear();
         s.state.asked = vec![ask("妈妈好吗？", "住在老家")];
         let forgot = s.forgot;
-        s.edit(Edit::Unchange);
+        assert!(s.unchange());
         assert!(s.state.notes == before && s.state.portrait == "爱喝茶的人。" && s.forgot > forgot);
         let asks: Vec<&str> = s.state.asks.iter().map(|a| a.text.as_str()).collect();
         assert_eq!((asks, s.state.asked.len()), (vec!["还吃辣吗？"], 1));
@@ -2217,7 +2212,7 @@ mod tests {
         let (_, seen) = s.numbered(false);
         assert_eq!(s.make_change("删 4", &seen, TODAY).dropped, 1);
         look_back(&mut s, "加 我们：一起熬过夜", TODAY);
-        s.edit(Edit::Unchange);
+        assert!(!s.unchange());
         assert_eq!(notes(&s), ["习惯/吃: 爱喝绿茶 | 不吃辣", "我们: 一起熬过夜"]);
         std::fs::remove_dir_all(&s.dir).unwrap();
     }

@@ -1993,10 +1993,16 @@ function setNotice(next) {
   showDock();
 }
 
+/** The note deleted while a change was under way, if one was: its bar says so after what
+ *  came of the change, with the way to bring it back. */
+let droppedMeanwhile = null;
+
 /** What came of something else done on the page (saved, deleted): not while a change is under
- *  way, whose bar says so until it says what came of it. */
+ *  way, whose bar says so until it says what came of it; a note deleted meanwhile is said
+ *  after that. */
 function sayDone(next) {
-  if (!asking.busy) setNotice(next);
+  if (!asking.busy) return setNotice(next);
+  if (next.kind === "dropped") droppedMeanwhile = next.path;
 }
 
 /** Lines that don't fit are cut when kept: said while writing, not found out after. */
@@ -2052,8 +2058,8 @@ function whereLink(path) {
   return link;
 }
 
-function undoButton(onClick) {
-  const b = el("button", "ghost", "撤销");
+function undoButton(onClick, label = "撤销") {
+  const b = el("button", "ghost", label);
   b.type = "button";
   // Once: the bar says what came of it when it is done.
   b.onclick = () => {
@@ -2063,11 +2069,20 @@ function undoButton(onClick) {
   return b;
 }
 
+/** Brings back the note deleted last (`path`), saying so. */
+async function restoreDropped(path) {
+  await editMemory({ op: "undo" });
+  sayDone({ kind: "restored", path });
+  await showMemory();
+  flash([path]);
+}
+
 /** What the bar says for `n`: a mark, the words, and the way to undo it while there is one. */
 function noticeParts(n) {
   const text = el("span", "memory-words");
   let mark = icon("info");
   let act = null;
+  let more = null;
   if (n.kind === "busy") {
     mark = '<span class="memory-dots"><i></i><i></i><i></i></span>';
     text.textContent = "正在照你的话改记忆…";
@@ -2083,12 +2098,14 @@ function noticeParts(n) {
       act = undoButton(async () => {
         // Not once something else changed the notes since: the backend says whether it did.
         let undone = false;
-        let error = "笔记在这期间又变过了";
+        let error = "";
         try {
           undone = await invoke("memory_unchange");
         } catch (err) {
           error = String(err);
         }
+        // memory.rs says no for these two.
+        error ||= memoryOn() ? "笔记在这期间又变过了" : "记忆关掉了";
         if (undone) touched = { notes: [], lines: [] };
         setNotice(undone ? { kind: "undone" } : { kind: "unundone", error });
         await showMemory();
@@ -2107,14 +2124,7 @@ function noticeParts(n) {
     mark = icon("trash");
     text.append("删掉了 ", el("b", "", whereName(n.path)));
     // Only the last one deleted comes back.
-    if (memory?.undo === n.path) {
-      act = undoButton(async () => {
-        await editMemory({ op: "undo" });
-        sayDone({ kind: "restored", path: n.path });
-        await showMemory();
-        flash([n.path]);
-      });
-    }
+    if (memory?.undo === n.path) act = undoButton(() => restoreDropped(n.path));
   } else if (n.kind === "restored") {
     mark = icon("undo");
     text.append("找回了 ", whereLink(n.path));
@@ -2122,9 +2132,14 @@ function noticeParts(n) {
     mark = icon("done");
     text.append("存好了 ", whereLink(n.path));
   }
+  // Deleted while the change was under way, and still the one that comes back.
+  if (n.dropped && memory?.undo === n.dropped) {
+    text.append("；期间删掉了 ", el("b", "", whereName(n.dropped)));
+    more = undoButton(() => restoreDropped(n.dropped), "找回");
+  }
   const holder = el("span", "memory-mark");
   holder.innerHTML = mark;
-  return [...holder.childNodes, text, ...(act ? [act] : [])];
+  return [...holder.childNodes, text, ...[act, more].filter(Boolean)];
 }
 
 /** The bottom of the list and of a note's page, as `asking` and `notice` have it: the bar
@@ -2167,6 +2182,7 @@ function initAsk(form) {
     if (!text || asking.busy) return;
     const open = form.dataset.open || null;
     asking.busy = true;
+    droppedMeanwhile = null;
     touched = { notes: [], lines: [] };
     setNotice({ kind: "busy" });
     showNotes(memoryOn());
@@ -2183,7 +2199,10 @@ function initAsk(form) {
     asking.busy = false;
     const what = madeText(made);
     if (what) touched = { notes: made.notes ?? [], lines: made.lines ?? [] };
-    setNotice(failed ? { kind: "failed", error: failed } : what ? { kind: "done", what, notes: touched.notes } : { kind: "none" });
+    const dropped = droppedMeanwhile;
+    droppedMeanwhile = null;
+    const said = failed ? { kind: "failed", error: failed } : what ? { kind: "done", what, notes: touched.notes } : { kind: "none" };
+    setNotice({ ...said, dropped });
     // Done, or written about another note than the one open now: sent again, it would be
     // taken as about this one.
     if (what || (form.dataset.open || null) !== open) input.value = "";
