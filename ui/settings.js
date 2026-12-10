@@ -2186,8 +2186,6 @@ const linesOf = (text) =>
     .map((l) => l.trim())
     .filter(Boolean);
 
-/** Deletes a note, saying so with a way to bring it back. Only the note deleted last can
- *  be (memory.rs keeps one): with another still waiting to be, asked first. */
 /** Whether `path` may go: only the last note deleted can be brought back, so deleting
  *  another while one waits there is asked first (also when a note is saved empty). */
 async function mayDrop(path) {
@@ -2200,6 +2198,8 @@ async function mayDrop(path) {
   });
 }
 
+/** Deletes a note, saying so with a way to bring it back. Only the note deleted last can
+ *  be (memory.rs keeps one): with another still waiting to be, asked first. */
 async function dropNote(path) {
   if (!(await mayDrop(path))) return;
   await editMemory({ op: "drop", path });

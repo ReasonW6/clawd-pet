@@ -41,13 +41,17 @@ pub fn describe(f: Fail) -> String {
         Fail::Other(m) => m,
         // Where it points (`status` says it so), or what the provider said if it didn't say.
         Fail::Status(code @ 300..=399, to) => {
-            let hint = format!("这个地址跳转到了别处，为了不把密钥带过去没有跟着走。请在设置里直接填跳转后的地址（{code}）");
+            let hint = "这个地址跳转到了别处，为了不把密钥带过去没有跟着走";
             if to.starts_with(MOVED_TO) {
-                format!("{hint}：{to}")
-            } else if to.is_empty() {
-                hint
+                format!("{hint}。请在设置里直接填跳转后的地址（{code}）：{to}")
             } else {
-                format!("{hint}{THEY_SAID}{to}")
+                // With nowhere it points, the provider's own docs say where it is now.
+                let hint = format!("{hint}，也没说跳到哪。请查服务商文档里的新地址，填到设置里（{code}）");
+                if to.is_empty() {
+                    hint
+                } else {
+                    format!("{hint}{THEY_SAID}{to}")
+                }
             }
         }
         Fail::Status(code, msg) => {
@@ -296,7 +300,7 @@ mod tests {
         }
         assert!(describe(Fail::Status(302, "跳转到 https://b/".into())).ends_with("（302）：跳转到 https://b/"));
         // With nowhere it points: no colon with nothing after it, and the provider's words last.
-        assert!(describe(Fail::Status(301, String::new())).ends_with("跳转后的地址（301）"));
+        assert!(describe(Fail::Status(301, String::new())).ends_with("也没说跳到哪。请查服务商文档里的新地址，填到设置里（301）"));
         assert!(describe(Fail::Status(307, "Moved".into())).ends_with(&format!("（307）{THEY_SAID}Moved")));
     }
 

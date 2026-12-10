@@ -141,6 +141,9 @@ test("a reply coming in doesn't show its Markdown half-written", () => {
   assert.equal(settledText("- 例子：\n\n  ```\n  x[i"), "- 例子：\n\n  ```\n  x[i");
   assert.equal(settledText("- ```sh\n  ls [a"), "- ```sh\n  ls [a");
   assert.equal(settledText("- 例子\n\n```\nx\n```\n见 [链"), "- 例子\n\n```\nx\n```\n见 ");
+  // Two blank lines end a list, and "* * *" is a rule, not an item.
+  assert.equal(settledText("- a\n\n\n    ```\n见 [链"), "- a\n\n\n    ```\n见 ");
+  assert.equal(settledText("* * *\n     ```\n见 [链"), "* * *\n     ```\n见 ");
   // Its closing fence, as it is.
   assert.equal(settledText("```\nx\n```"), "```\nx\n```");
   // A face's "`" is no code (markdown.js has it so): what comes after it settles as ever.

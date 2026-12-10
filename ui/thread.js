@@ -88,6 +88,7 @@ export function wheelHolds(dy, last) {
 // in it ("```npm i```" is code within a line).
 const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])(\s+)(.*)$/;
+const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const width = (s) => s.replace(/\t/g, "    ").length;
 
 /** `line` without up to `n` columns of its indent (markdown.js `dedent`). */
@@ -102,15 +103,18 @@ function inCode(lines) {
   let close = null; // the closing fence of the block open
   let col = -1; // where the text of the list item it is in starts, -1 outside a list
   let fence = false;
+  let gap = false; // the line before was blank
   for (const line of lines) {
     fence = !!close;
     if (close) {
       if (close.test(dedent(line, Math.max(col, 0)))) close = null;
       continue;
     }
-    const item = ITEM.exec(line);
+    // Outside a list, "* * *" is a rule, not an item; two blank lines in a row end a list.
+    const item = col < 0 && RULE.test(line) ? null : ITEM.exec(line);
     if (item) col = width(item[1]) + item[2].length + width(item[3]);
-    else if (line.trim() && !/^\s/.test(line)) col = -1;
+    else if (!line.trim() ? gap : !/^\s/.test(line)) col = -1;
+    gap = !line.trim();
     const m = FENCE.exec(item ? item[4] : col < 0 ? line : dedent(line, col));
     if (m) {
       fence = true;
