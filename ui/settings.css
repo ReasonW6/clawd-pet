@@ -282,6 +282,10 @@ h3 {
   padding: 11px 14px;
 }
 
+.row[hidden] {
+  display: none;
+}
+
 .row + .row,
 .list + .row,
 .row + .list {
@@ -401,6 +405,13 @@ input[type="number"]::-webkit-inner-spin-button {
   white-space: nowrap;
 }
 
+/* Buttons: one look for each weight, the same on every page.
+   - button: an ordinary action; solid, with the pixel shadow.
+   - .primary: what a place is there for (保存, 安装); filled in the pet's orange.
+   - .danger: deletes; red, and filled red once armed (asked to click again).
+   - .ghost: a quiet one beside those (取消, 恢复默认, 撤销); only text until hovered.
+   - .new: adds something new (＋ 添加…); the only dashed border, as an empty slot has.
+   Two more only lay one out: .wide, as wide as the cards, under them; .icon, an icon alone. */
 button {
   font: inherit;
   color: var(--ink);
@@ -418,15 +429,63 @@ button:active {
   box-shadow: 1px 1px 0 rgba(0, 0, 0, 0.14);
 }
 
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button:disabled:active {
+  transform: none;
+}
+
 button.primary {
   background: var(--clawd);
   color: #fff;
 }
 
-button.ghost {
-  border-style: dashed;
+button.primary:hover:not(:disabled) {
+  background: #d4703f;
+}
+
+button.ghost,
+button.new {
   box-shadow: none;
+  background: none;
   color: var(--muted);
+}
+
+button.ghost {
+  border-color: transparent;
+}
+
+button.ghost:hover:not(:disabled) {
+  background: var(--clawd-soft);
+  color: var(--ink);
+}
+
+button.ghost:active,
+button.new:active {
+  transform: none;
+  box-shadow: none;
+}
+
+button.new {
+  border: 2px dashed #b9ad9b;
+}
+
+button.new:hover:not(:disabled) {
+  border-color: var(--clawd);
+  background: #fff;
+  color: var(--clawd);
+}
+
+/* A button as wide as the cards, under them. */
+button.wide {
+  display: block;
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
 }
 
 button.icon {
@@ -1456,11 +1515,6 @@ a.link[hidden] {
   color: #fff;
 }
 
-.personas button.new {
-  border-style: dashed;
-  color: var(--muted);
-}
-
 #ai-persona-name {
   align-self: flex-start;
 }
@@ -1472,6 +1526,7 @@ a.link[hidden] {
 #ai-instructions,
 #ai-persona-prompt,
 #memory-text,
+#memory-new-text,
 .prompt-part textarea {
   box-sizing: border-box;
   width: 100%;
@@ -1490,13 +1545,15 @@ a.link[hidden] {
 
 #ai-persona-prompt,
 #ai-instructions,
-#memory-text {
+#memory-text,
+#memory-new-text {
   min-height: 120px;
 }
 
 #ai-instructions:focus,
 #ai-persona-prompt:focus,
 #memory-text:focus,
+#memory-new-text:focus,
 .prompt-part textarea:focus {
   border-color: var(--clawd);
 }
@@ -1588,12 +1645,49 @@ a.back {
   cursor: pointer;
 }
 
+/* ---- memory */
+
+/* How long they have known each other, and the days that were milestones. */
+#memory-known {
+  font-size: 15px;
+}
+
+#memory-known em {
+  margin: 0 2px;
+  font-style: normal;
+  color: var(--clawd);
+}
+
+.memory-milestones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.memory-milestones:empty {
+  display: none;
+}
+
+.memory-milestones span {
+  padding: 1px 10px;
+  border-radius: 999px;
+  background: var(--clawd-soft);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.memory-milestones small {
+  margin-left: 5px;
+  color: var(--muted);
+}
+
 /* What it remembers, listed as Claude's memory is: a row a note, with its name, what it is
-   about and when it changed; hovered, buttons to edit and delete it. */
-/* Columns of the same width in every row, so the rows line up. */
+   about and when it changed; hovered, buttons to edit and delete it. Columns of the same
+   width in every row, so the rows line up. */
 .memory-row {
   display: grid;
   grid-template-columns: minmax(0, 8em) minmax(0, 1fr) 9.5em 54px;
+  align-items: center;
   gap: 12px;
   cursor: pointer;
 }
@@ -1601,6 +1695,10 @@ a.back {
 .memory-row:hover,
 .memory-row:focus-visible {
   background: var(--paper);
+}
+
+.memory-row:focus-visible {
+  outline: none;
 }
 
 .memory-row b,
@@ -1630,12 +1728,14 @@ a.back {
 }
 
 .memory-row:hover .memory-acts,
-.memory-row:focus-within .memory-acts {
+.memory-row:focus-within .memory-acts,
+.memory-none .memory-acts {
   visibility: visible;
 }
 
 .memory-acts .pix,
-.memory-ask .pix {
+.memory-ask .pix,
+.memory-notice .pix {
   fill: currentColor;
 }
 
@@ -1644,30 +1744,60 @@ a.back {
   color: #fff;
 }
 
-/* Editing isn't deleting: not red. */
+/* Editing and adding aren't deleting: not red. */
 .memory-acts button.edit:hover {
   background: var(--clawd);
 }
 
-.memory-none {
+/* One of a kind with nothing in it yet: there to be written, the plus saying so. */
+.memory-none b {
+  color: var(--muted);
+  font-weight: normal;
+}
+
+.memory-none.locked {
   cursor: default;
 }
 
-.memory-none:hover {
+.memory-none.locked:hover {
   background: none;
 }
 
-.memory-none b {
-  color: var(--muted);
+.memory-none:not(.locked):hover b {
+  color: var(--ink);
 }
 
-.memory-dropped {
-  color: var(--muted);
-  font-size: 12px;
+.memory-none:hover .memory-acts button {
+  background: var(--clawd);
+  color: #fff;
 }
 
-#memory-undo-card[hidden] {
-  display: none;
+/* Changed by the latest change asked for in words: marked until the next one, and lit up
+   once when it comes back. */
+.memory-tag {
+  display: inline-block;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--clawd-soft);
+  color: var(--clawd);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: bold;
+  line-height: 18px;
+}
+
+.flash {
+  animation: flash 1.8s ease-out;
+}
+
+@keyframes flash {
+  0%,
+  35% {
+    background-color: var(--clawd-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
 }
 
 /* A note's page, as Claude's memory shows one: its name with the buttons beside, then when
@@ -1684,7 +1814,8 @@ a.back {
   gap: 6px;
 }
 
-.memory-head button[hidden] {
+.memory-head button[hidden],
+.memory-off[hidden] {
   display: none;
 }
 
@@ -1710,6 +1841,29 @@ a.back {
   overflow-wrap: anywhere;
 }
 
+#memory-lines li {
+  margin-left: -6px;
+  padding: 0 6px;
+  border-radius: 4px;
+}
+
+/* A line the latest change wrote. */
+#memory-lines li.updated {
+  background: #fdf1ea;
+  box-shadow: inset 2px 0 0 var(--clawd);
+}
+
+#memory-lines li.flash {
+  animation-name: flash-line;
+}
+
+@keyframes flash-line {
+  0%,
+  35% {
+    background-color: var(--clawd-soft);
+  }
+}
+
 #memory-before-lines {
   padding: 8px 14px 8px 2.8em;
   color: var(--muted);
@@ -1724,12 +1878,53 @@ a.back {
   margin-top: 6px;
 }
 
-#memory-text-note.over {
+#memory-text-note.over,
+#memory-new-note.over {
   color: #c0392b;
 }
 
-/* "告诉它要改什么", kept at the bottom of the page as in Claude's memory: at the bottom of the
-   window when there is little above it, and stuck to it while the page scrolls. */
+.memory-before > summary {
+  padding: 9px 14px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.memory-before > summary small {
+  margin-left: 2px;
+}
+
+.memory-before .row small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.memory-before .row button {
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.memory-before[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+#memory-write[hidden],
+#memory-lines[hidden],
+#memory-before[hidden],
+#memory-clear[hidden],
+#memory-updated-row[hidden],
+#memory-new[hidden] {
+  display: none;
+}
+
+#memory-portrait {
+  line-height: 1.8;
+  white-space: pre-wrap;
+}
+
+/* At the bottom of the list and of a note's page, as in Claude's memory: what came of the
+   latest change, over the box to ask for one; at the bottom of the window when there is
+   little above, and stuck to it while the page scrolls. */
 #tab-memory-list.active,
 #tab-memory-note.active {
   display: flex;
@@ -1737,16 +1932,132 @@ a.back {
   min-height: 100%;
 }
 
-.memory-ask {
+.memory-dock {
   position: sticky;
   bottom: -28px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: auto -4px -28px;
+  padding: 10px 4px 14px;
+  background: var(--paper);
+}
+
+/* What scrolls under it fades out instead of being cut off. */
+.memory-dock::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -14px;
+  height: 14px;
+  background: linear-gradient(transparent, var(--paper));
+  pointer-events: none;
+}
+
+.memory-notice {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 26px;
+  padding: 0 2px 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  animation: notice-in 0.24s ease-out;
+}
+
+.memory-notice[hidden] {
+  display: none;
+}
+
+.memory-notice .memory-words {
+  flex: 1;
+  min-width: 0;
+}
+
+.memory-notice .pix {
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+
+.memory-notice.done .pix {
+  color: #1e7b3a;
+}
+
+.memory-notice.failed {
+  color: #c0392b;
+}
+
+.memory-notice b {
+  font-weight: normal;
+  color: var(--ink);
+}
+
+/* Where the change was made: opens that note. */
+.memory-notice a {
+  color: var(--ink);
+  text-decoration: underline dotted var(--muted);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.memory-notice a:hover {
+  color: var(--clawd);
+}
+
+.memory-notice button {
+  flex: none;
+  padding: 1px 9px;
+  font-size: 12px;
+}
+
+@keyframes notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* Three pixels lighting up in turn while the model makes the change. */
+.memory-dots {
+  flex: none;
+  display: inline-flex;
+  gap: 2px;
+}
+
+.memory-dots i {
+  width: 3px;
+  height: 3px;
+  background: var(--clawd);
+  animation: dot 1s infinite;
+}
+
+.memory-dots i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.memory-dots i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+@keyframes dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+
+.memory-ask {
   display: grid;
   grid-template-columns: 1fr auto;
   align-items: center;
-  gap: 4px 6px;
-  margin: auto -4px -28px;
-  padding: 16px 4px 14px;
-  background: var(--paper);
+  gap: 6px;
 }
 
 .memory-ask[hidden] {
@@ -1769,6 +2080,23 @@ a.back {
   border-color: var(--clawd);
 }
 
+/* While the model is at it: what was said stays, a light sweeping over it. */
+.memory-ask.busy input {
+  border-color: var(--clawd);
+  background: linear-gradient(100deg, var(--card) 35%, var(--clawd-soft) 50%, var(--card) 65%) 0 0 / 300% 100%;
+  color: var(--muted);
+  animation: sweep 1.4s linear infinite;
+}
+
+@keyframes sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
 .memory-ask button.icon {
   justify-self: end;
   width: 34px;
@@ -1779,96 +2107,57 @@ a.back {
   color: var(--ink);
 }
 
-.memory-ask button.icon:hover {
+/* Something to send: the button says it can. */
+.memory-ask.ready button.icon,
+.memory-ask button.icon:hover:not(:disabled) {
   background: var(--clawd);
   color: #fff;
 }
 
-.memory-ask button:disabled {
-  opacity: 0.5;
-  cursor: default;
+.memory-ask.busy button.icon {
+  opacity: 1;
+  border-color: var(--clawd);
+  color: var(--clawd);
 }
 
-.memory-ask small {
-  grid-column: 1;
-  padding: 0 14px;
-  color: var(--muted);
-  font-size: 12px;
+.memory-ask.busy button.icon .pix {
+  animation: rise 0.8s ease-in-out infinite alternate;
 }
 
-.memory-unchange {
-  grid-column: 2;
-  justify-self: end;
-  padding: 2px 10px;
-  font-size: 12px;
+@keyframes rise {
+  to {
+    transform: translateY(-2px);
+  }
 }
 
-.memory-unchange[hidden] {
-  display: none;
+@media (prefers-reduced-motion: reduce) {
+  .flash,
+  .memory-notice,
+  .memory-dots i,
+  .memory-ask.busy input,
+  .memory-ask.busy button.icon .pix {
+    animation: none;
+  }
 }
 
-.memory-ask small:empty {
-  display: none;
+/* A note of the user's own, under a name they give it. */
+#memory-new-name {
+  width: 180px;
 }
 
-.memory-ask small.over {
-  color: #c0392b;
-}
-
-.memory-before > summary {
-  padding: 9px 14px;
-  color: var(--muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.memory-before .row small {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.memory-before[open] > summary {
-  border-bottom: 1px solid var(--line);
-}
-
-#memory-write[hidden],
-#memory-lines[hidden],
-#memory-before[hidden],
-#memory-clear[hidden] {
-  display: none;
-}
-
-/* Under the button that tidies, to the second. */
-#memory-last {
-  margin-top: -4px;
-  padding: 0 14px 9px;
-  color: var(--muted);
-  font-size: 12px;
-  text-align: right;
-}
-
-#memory-last:empty {
-  display: none;
-}
-
-#memory-portrait {
-  line-height: 1.8;
-  white-space: pre-wrap;
-}
-
-#memory-milestones-row[hidden] {
-  display: none;
-}
-
-/* Can't be undone: red from the start. */
 button.danger {
   border-color: #c0392b;
   color: #c0392b;
-  box-shadow: none;
 }
 
-button.danger:hover {
+button.danger:not(.armed, :disabled):hover {
   background: #fbe9e7;
+}
+
+/* Asks for a second click before deleting. */
+button.danger.armed {
+  background: #c0392b;
+  color: #fff;
 }
 
 #prompts-toggle.open .chevron {
@@ -1879,18 +2168,6 @@ button.danger:hover {
 #prompts-toggle .chevron {
   margin-right: 6px;
   color: var(--muted);
-}
-
-/* Asks for a second click before deleting. */
-#memory-forget.armed,
-#memory-drop.armed,
-#memory-clear.armed,
-#ai-persona-delete.armed,
-#ai-provider-delete.armed {
-  border-style: solid;
-  border-color: #c0392b;
-  background: #c0392b;
-  color: #fff;
 }
 
 /* ---------------------------------------------------------------- recap */

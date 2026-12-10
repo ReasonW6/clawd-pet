@@ -635,6 +635,13 @@ fn memory_edit(edit: memory::Edit, app: AppHandle) {
     memory::edit(&app, edit);
 }
 
+/// Undoes the last change asked for on the memory page; whether it did (not once something
+/// else changed the notes since).
+#[tauri::command(async)]
+fn memory_unchange(app: AppHandle) -> bool {
+    memory::unchange(&app)
+}
+
 /// What to change, in the user's words on the memory page (`memory::change`); `open`, the note
 /// they had open; `today`, the date as the chat is told it. Comes back with what was made, by
 /// kind.
@@ -1308,6 +1315,7 @@ fn main() {
             memory_topic,
             memory_get,
             memory_edit,
+            memory_unchange,
             memory_change,
             recap_event,
             recap_get,

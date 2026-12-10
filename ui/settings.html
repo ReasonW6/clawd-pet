@@ -61,7 +61,7 @@
             <span class="add">
               <input type="text" id="fs-exclude-name" placeholder="进程名，如 chrome.exe" />
               <button id="fs-exclude-add">添加</button>
-              <button id="fs-exclude-pick" class="ghost">选择程序…</button>
+              <button id="fs-exclude-pick">选择程序…</button>
             </span>
             <div id="fs-fold" class="fold">
               <div id="fs-exclude" class="capsules"></div>
@@ -102,7 +102,7 @@
             <input type="checkbox" class="switch" data-key="sleepEnabled" />
           </label>
           <div id="sleep-windows" class="list"></div>
-          <div class="row"><button id="add-sleep" class="ghost">＋ 添加睡眠时段</button></div>
+          <div class="row"><button id="add-sleep" class="new">＋ 添加睡眠时段</button></div>
         </div>
         <p class="hint">Claude 开工时它会醒来干活，忙完接着睡。</p>
         <div class="card">
@@ -253,22 +253,53 @@
         </div>
 
         <h3>记忆</h3>
+        <!-- How long they have known each other: once they have met. -->
+        <div class="card" id="memory-bond" hidden>
+          <div class="row stack">
+            <span class="text"><b id="memory-known"></b><small id="memory-counts"></small></span>
+            <span class="memory-milestones" id="memory-milestones"></span>
+          </div>
+        </div>
         <div class="card">
           <label class="row">
             <span class="text"><b>记住我们的事</b><small>聊完回头看看，记下你说起的事和你希望它怎么做</small></span>
             <input type="checkbox" class="switch" data-key="memory.enabled" />
           </label>
-          <label class="row">
+          <!-- Only while memory is on (data-with). -->
+          <label class="row" data-with="memory.enabled">
+            <span class="text"><b>聊完记下新的事</b><small>关掉就只带着记得的事聊天，聊完不再回顾</small></span>
+            <input type="checkbox" class="switch" data-key="memory.learn" />
+          </label>
+          <label class="row" data-with="memory.enabled">
+            <span class="text"><b>也记私事</b><small>健康、信仰这类你说起的事也记下；关着就不记</small></span>
+            <input type="checkbox" class="switch" data-key="memory.sensitive" />
+          </label>
+          <label class="row" data-with="memory.enabled">
             <span class="text"><b>主动提起</b><small>到了日子问问你的事顺不顺利，偶尔也好奇一下</small></span>
             <input type="checkbox" class="switch" data-key="memory.proactive" />
           </label>
-          <a class="row more" id="memory-open">
-            <span class="text"><b>查看记忆</b><small id="memory-summary"></small></span>
+          <a class="row more" id="memory-list-open">
+            <span class="text"><b>它的记忆</b><small id="memory-list-summary"></small></span>
             <i class="chevron right"></i>
           </a>
         </div>
+        <div class="card">
+          <div class="row">
+            <span class="text">
+              <b>整理</b>
+              <small>合并重复的，把过时的收进「以前」，再写下它眼里的你。睡着时隔几天自己整理一次</small>
+              <small id="memory-last"></small>
+              <small id="memory-error" class="bad"></small>
+            </span>
+            <button id="memory-dream">现在整理一次</button>
+          </div>
+          <div class="row">
+            <span class="text"><b>全部忘掉</b><small>记得的事、认识的天数和里程碑一起删掉，不能恢复</small></span>
+            <button id="memory-forget" class="danger">全部忘掉</button>
+          </div>
+        </div>
 
-        <p class="hint">聊天内容和截图只发给你选的服务商，搜索词交给负责搜索的一方。API 密钥存在 Windows 凭据管理器里，不写进配置文件。</p>
+        <p class="hint">聊天内容和截图只发给你选的服务商，搜索词交给负责搜索的一方。记忆不记聊天原文、截图和证件、密码这类信息；聊天、整理和照你的话改时，记得的事也会发给你选的服务商。API 密钥存在 Windows 凭据管理器里，不写进配置文件。</p>
       </section>
 
       <!-- ------------------------------------------------ 服务商与模型（AI 聊天的子页面） -->
@@ -283,7 +314,7 @@
             <span class="text"><b>名字</b></span>
             <span class="unit">
               <input type="text" id="ai-name" maxlength="20" spellcheck="false" />
-              <button id="ai-provider-delete" class="ghost">删除</button>
+              <button id="ai-provider-delete" class="danger">删除</button>
             </span>
           </div>
           <div class="row" id="ai-kind-row">
@@ -358,7 +389,7 @@
             <div class="persona-foot">
               <small id="ai-persona-note"></small>
               <button id="ai-persona-reset" class="ghost">恢复默认</button>
-              <button id="ai-persona-delete" class="ghost">删除</button>
+              <button id="ai-persona-delete" class="danger">删除</button>
             </div>
           </div>
         </div>
@@ -375,70 +406,22 @@
         </div>
       </section>
 
-      <!-- ------------------------------------------------ 记忆（AI 聊天的子页面） -->
-      <section id="tab-memory">
-        <h2><a class="back" data-back="ai">‹ AI 聊天</a> 记忆</h2>
-        <p class="hint" id="memory-off" hidden>要先在「AI 聊天」里打开「和它聊天」和「记住我们的事」，它才会记事。</p>
-        <div class="card">
-          <div class="row">
-            <span class="text"><b id="memory-known"></b><small id="memory-counts"></small></span>
-          </div>
-          <div class="row" id="memory-milestones-row">
-            <span class="text"><b>里程碑</b><small id="memory-milestones"></small></span>
-          </div>
-        </div>
-
-        <div class="card">
-          <label class="row">
-            <span class="text"><b>聊完记下新的事</b><small>关掉就只带着记得的事聊天，聊完不再回顾</small></span>
-            <input type="checkbox" class="switch" data-key="memory.learn" />
-          </label>
-          <label class="row">
-            <span class="text"><b>也记私事</b><small>健康、信仰这类你说起的事也记下；关着就不记</small></span>
-            <input type="checkbox" class="switch" data-key="memory.sensitive" />
-          </label>
-          <div class="row">
-            <span class="text"><b>它的记忆</b><small id="memory-list-summary">查看、添加、编辑或删除它记得的事</small></span>
-            <button id="memory-list-open">打开</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="row">
-            <span class="text"><b>整理</b><small>合并重复的，把过时的收进「以前」，再写下它眼里的你。睡着时隔几天自己整理一次</small></span>
-            <button id="memory-dream" class="ghost">现在整理一次</button>
-          </div>
-          <div id="memory-last"></div>
-          <div id="memory-error" class="error" hidden></div>
-        </div>
-        <div class="card">
-          <div class="row">
-            <span class="text"><b>全部忘掉</b><small>记得的事、认识的天数和里程碑一起删掉，不能恢复</small></span>
-            <button id="memory-forget" class="danger">全部忘掉</button>
-          </div>
-        </div>
-        <p class="hint">不记聊天原文、截图和证件、密码这类信息。聊天、整理和照你的话改时，记得的事会发给你选的服务商。</p>
-      </section>
-
-      <!-- ------------------------------------------------ 它的记忆（记忆的子页面） -->
+      <!-- ------------------------------------------------ 它的记忆（AI 聊天的子页面） -->
       <section id="tab-memory-list">
-        <h2><a class="back" data-back="memory" data-under="ai">‹ 记忆</a> 它的记忆</h2>
-        <p class="hint">想让它一直照做、一直知道的，写在「自定义指令」里；聊天里说“记住……”“忘掉……”，或者在最下面告诉它要改什么也行。改动从下次聊天起生效。</p>
+        <h2><a class="back" data-back="ai">‹ AI 聊天</a> 它的记忆</h2>
+        <p class="hint">它按主题记着你说起的事，聊天时会带着。点开一条能看能改，也可以在最下面直接告诉它；想让它一直照做的，写进「自定义指令」更合适。改动从下次聊天起生效。</p>
+        <p class="hint memory-off" hidden>记忆还没打开，现在只能看。要改的话，先在「AI 聊天」里打开「和它聊天」和「记住我们的事」。</p>
         <!-- 你 / 主题 / 在忙的事, a heading and a card each (showNotes). -->
         <div id="memory-groups"></div>
-        <p class="hint" id="memory-list-empty" hidden>还什么都没记。聊过天它会自己记下，也可以在下面告诉它。</p>
-        <div class="card" id="memory-undo-card" hidden>
-          <div class="row">
-            <small class="memory-dropped" id="memory-dropped"></small>
-            <button id="memory-undo" class="ghost">撤销删除</button>
-          </div>
+        <button id="memory-new" class="new wide">＋ 新建一条笔记</button>
+        <!-- What came of the latest change, over the box to ask for one (showDock). -->
+        <div class="memory-dock">
+          <div class="memory-notice" hidden></div>
+          <form class="memory-ask">
+            <input type="text" maxlength="500" placeholder="告诉它要记住、改掉或忘掉什么" />
+            <button type="submit" class="icon" title="发送"></button>
+          </form>
         </div>
-        <form class="memory-ask" id="memory-list-ask">
-          <input type="text" maxlength="500" placeholder="告诉它要改什么" />
-          <button type="submit" class="icon" title="改"></button>
-          <small></small>
-          <button type="button" class="ghost memory-unchange" hidden>撤销刚才的改动</button>
-        </form>
       </section>
 
       <!-- ------------------------------------------------ 一条笔记（它的记忆的子页面） -->
@@ -446,12 +429,13 @@
         <div class="memory-head">
           <h2><a class="back" data-back="memory-list" data-under="ai">‹ 它的记忆</a> <span id="memory-note-name"></span></h2>
           <span>
-            <button id="memory-edit" class="ghost">编辑</button>
+            <button id="memory-edit">编辑</button>
             <button id="memory-drop" class="danger">删除</button>
           </span>
         </div>
+        <p class="hint memory-off" hidden>记忆还没打开，现在只能看。</p>
         <div class="card memory-detail">
-          <div class="row stack">
+          <div class="row stack" id="memory-updated-row">
             <small>上次更新</small>
             <p id="memory-note-updated"></p>
           </div>
@@ -468,25 +452,54 @@
               <div class="persona-foot">
                 <small id="memory-text-note"></small>
                 <button id="memory-cancel" class="ghost">取消</button>
-                <button id="memory-save">保存</button>
+                <button id="memory-save" class="primary">保存</button>
               </div>
             </div>
           </div>
         </div>
         <details class="card memory-before" id="memory-before" hidden>
-          <summary>以前</summary>
+          <summary>以前 <small id="memory-before-count"></small></summary>
           <ul id="memory-before-lines"></ul>
           <div class="row">
             <small>改掉的旧说法和过去的事，它要细节时也会翻到</small>
-            <button id="memory-clear" class="ghost">清空以前</button>
+            <button id="memory-clear" class="danger">清空以前</button>
           </div>
         </details>
-        <form class="memory-ask" id="memory-note-ask">
-          <input type="text" maxlength="500" placeholder="告诉它要怎么改这条" />
-          <button type="submit" class="icon" title="改"></button>
-          <small></small>
-          <button type="button" class="ghost memory-unchange" hidden>撤销刚才的改动</button>
-        </form>
+        <div class="memory-dock">
+          <div class="memory-notice" hidden></div>
+          <form class="memory-ask">
+            <input type="text" maxlength="500" placeholder="告诉它要怎么改这条" />
+            <button type="submit" class="icon" title="发送"></button>
+          </form>
+        </div>
+      </section>
+
+      <!-- ------------------------------------------------ 新建笔记（它的记忆的子页面） -->
+      <section id="tab-memory-new">
+        <h2><a class="back" data-back="memory-list" data-under="ai">‹ 它的记忆</a> 新建笔记</h2>
+        <div class="card">
+          <div class="row">
+            <span class="text"><b>放在</b></span>
+            <span class="segmented" id="memory-new-kind">
+              <label><input type="radio" name="memory-new-kind" value="习惯" checked /><span>习惯和喜好</span></label>
+              <label><input type="radio" name="memory-new-kind" value="人" /><span>身边的人</span></label>
+              <label><input type="radio" name="memory-new-kind" value="在忙" /><span>在忙的事</span></label>
+            </span>
+          </div>
+          <div class="row">
+            <span class="text"><b>名字</b><small>列表里显示的名字，最多 12 个字</small></span>
+            <input type="text" id="memory-new-name" maxlength="12" spellcheck="false" />
+          </div>
+          <div class="row stack">
+            <span class="text"><b>记什么</b></span>
+            <textarea id="memory-new-text" rows="6" spellcheck="false"></textarea>
+            <div class="persona-foot">
+              <small id="memory-new-note"></small>
+              <button id="memory-new-cancel" class="ghost">取消</button>
+              <button id="memory-new-save" class="primary">保存</button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- ------------------------------------------------ 系统 -->
@@ -499,7 +512,7 @@
             <input type="checkbox" class="switch" data-key="sys.files" />
           </label>
           <div id="folders" class="list"></div>
-          <div class="row"><button id="add-folder" class="ghost">＋ 添加文件夹</button></div>
+          <div class="row"><button id="add-folder" class="new">＋ 添加文件夹</button></div>
         </div>
         <div class="card">
           <label class="row">
@@ -574,7 +587,7 @@
         <div class="card">
           <div class="row">
             <span class="text"><b>Clawd Pet</b><small id="about-version"></small></span>
-            <button id="about-repo" class="ghost">GitHub 主页</button>
+            <button id="about-repo">GitHub 主页</button>
           </div>
         </div>
         <div class="card">
