@@ -16,6 +16,7 @@
 
 - `~/.clawd-pet/clawd-pet.log` 只记错误和 panic，一条一行，时间是 UTC（没有 chrono，`stamp` 自己算日期）。满 512 KB 改名成 `clawd-pet.log.old`（换掉前一个），两个加起来不超过 1 MiB。同一句话 60 秒内再来只计数（最近 32 句各记各的，几样东西轮流出错也一样），它下次再写进去、被挤出这张表或退出时（`log::flush`）补一行「又来了几次」，时间是最后那次，免得每 2 秒重试一次的东西把别的挤掉。panic 也进这张表计数（异步命令里的 panic 会被运行时接住，前端每调一次就再来一次），但只 `try_lock`、不等：表正被占着（panic 出在 `log::error` 里，或出在拿着表的线程上）就直接追加进文件；只留代码名（反引号里只有字母、数字、`:`、`()`、`_` 的，比如 `Option::unwrap()`、`None`），别的反引号段换成 `` `…` ``，带引号的单个字符换成 `'…'`，`value:` 之后的都不要，最多 120 个字（Rust 的 panic 信息会引用出事的值，可能是用户的话）；服务商的报错原文用 `log::outside` 截到 60 个字再记。
 - `log::init` 在单实例检查之后、建好数据目录就调，同时装 panic hook（接在默认 hook 前面）。在那之前的错误只进 stderr。
+- 设置的「关于」里「日志 → 打开文件夹」用 `open_data_folder` 在资源管理器里打开 `~/.clawd-pet`，反馈问题时好找到日志。
 - 失败了就算了的调用（发给窗口的事件、监听文件夹、开关 hook / 状态栏 / git / 自启动、凭据管理器、聊天和记忆整理出错）不再 `let _ =`，改用 `.or_log("做什么")`（`log::OrLog`）或 `log::error`。`store` 自己记失败，走它的调用方只管要不要重试。只记哪一步、什么错误，不记 prompt、回复、记下的卡片和密钥。
 - std 的 `Mutex` 一律用 `.locked()`（`lock::Locked`），不用 `lock().unwrap()`：一个线程拿着锁 panic 了，锁就中毒，`unwrap` 会让之后每个碰它的线程跟着 panic，一个后台线程的 bug 就能拖垮整只桌宠。`#[cfg(windows)] mod imp` 这类子模块要自己 `use crate::lock::Locked;`。
 
@@ -45,4 +46,4 @@
 - 结构体带 `#[serde(default, rename_all = "camelCase")]`：新增字段会自动取默认值，改名时用 `#[serde(alias = ...)]` 兼容旧配置。
 - 改默认值不会影响已经存在的配置文件。
 - `tools/preview/config-dump` 用 `#[path]` 单独编译 `config.rs`，它往外引用的 `crate::` 模块（现在是 `edges::Side`，`store` 的 `load` 和 `write`）要在那边垫上，否则预览和 Self-check 的页面截图都跑不起来。
-- `set_config` 是设置页的唯一写入口；它会按需重设窗口大小、重建文件监听（`rewatch`），并重新判断全屏让开。它和 `memory_edit`、`ai_key_set` 一样是 `#[tauri::command(async)]`：`store::write` 要等落盘，不在主线程上等。这样几次保存可能落在不同线程上，所以设置页把 `set_config` 一个接一个地发（`after`），后一次不会先到。
+- `set_config` 是设置页的唯一写入口；它会按需重设窗口大小、重建文件监听（`rewatch`），并重新判断全屏让开。它和 `memory_edit`、`ai_key_set` 一样是 `#[tauri::command(async)]`：`store::write` 要等落盘，不在主线程上等。这样几次保存可能落在不同线程上，所以设置页把 `set_config` 一个接一个地发（`after`），后一次不会先到。存好了右下角闪一下「已保存」；没存上就一直显示「没保存上：原因」和「重试」（`showSaved`）。

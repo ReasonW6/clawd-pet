@@ -34,18 +34,37 @@ function save() {
 /** A write once the one before it is through: the backend takes them on threads of its
  *  own, where a later one could otherwise land first and be overwritten. */
 function after(previous) {
-  return Promise.resolve(previous)
+  const next = Promise.resolve(previous)
     .catch(() => {})
     .then(write);
+  // Said on the page (showSaved); one that waits for it (saveNow) still hears of it.
+  next.catch(() => {});
+  return next;
 }
 
 async function write() {
   known = structuredClone(config);
-  await invoke("set_config", { config });
-  $("saved").classList.add("show");
-  clearTimeout(savedTimer);
-  savedTimer = setTimeout(() => $("saved").classList.remove("show"), 1500);
+  try {
+    await invoke("set_config", { config });
+  } catch (e) {
+    showSaved(String(e));
+    throw e;
+  }
+  showSaved();
 }
+
+/** "已保存" for a moment; a save that failed stays, with why and a way to try again. */
+function showSaved(error = "") {
+  const box = $("saved");
+  clearTimeout(savedTimer);
+  box.classList.toggle("bad", !!error);
+  box.firstElementChild.textContent = error ? `没保存上：${error}` : "已保存";
+  $("saved-retry").hidden = !error;
+  box.classList.add("show");
+  if (!error) savedTimer = setTimeout(() => box.classList.remove("show"), 1500);
+}
+
+$("saved-retry").onclick = save;
 
 /** Saves what is waiting to be saved now, for a command that goes by the saved config. */
 async function saveNow() {
@@ -64,6 +83,18 @@ function el(tag, cls, text) {
   if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text;
   return e;
+}
+
+/** Asks before something that can't be brought back: true once the user says go ahead. */
+function askFirst({ title, text, ok }) {
+  const dialog = $("confirm");
+  $("confirm-title").textContent = title;
+  $("confirm-text").textContent = text;
+  $("confirm-ok").textContent = ok;
+  // Esc leaves it as it was.
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true }));
 }
 
 function removeButton(onClick) {
@@ -252,9 +283,24 @@ $("win-close").onclick = () => getCurrentWindow().close();
 
 // ---------------------------------------------------------------- tabs
 
-for (const tab of document.querySelectorAll("nav button")) {
+const navTabs = [...document.querySelectorAll("nav button")];
+for (const tab of navTabs) {
+  tab.role = "tab";
+  tab.setAttribute("aria-controls", `tab-${tab.dataset.tab}`);
+  tab.ariaSelected = String(tab.classList.contains("active"));
+  tab.tabIndex = tab.classList.contains("active") ? 0 : -1;
   tab.onclick = () => showTab(tab.dataset.tab);
+  // Tab comes to the one shown; up and down go through them, as in a list of tabs.
+  tab.onkeydown = (e) => {
+    const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!by) return;
+    e.preventDefault();
+    const next = navTabs[(navTabs.indexOf(tab) + by + navTabs.length) % navTabs.length];
+    next.focus();
+    next.click();
+  };
 }
+for (const section of document.querySelectorAll("main section")) section.role = "tabpanel";
 
 for (const back of document.querySelectorAll("a.back")) {
   back.onclick = () => showTab(back.dataset.back, back.dataset.under);
@@ -273,6 +319,10 @@ for (const link of document.querySelectorAll("a.back, a.row.more")) {
 /** Shows a tab; a page within one (`memory` in `ai`) keeps its tab lit in the sidebar. */
 function showTab(id, under = id) {
   document.querySelectorAll("nav button, main section").forEach((e) => e.classList.remove("active"));
+  for (const tab of navTabs) {
+    tab.ariaSelected = String(tab.dataset.tab === under);
+    tab.tabIndex = tab.dataset.tab === under ? 0 : -1;
+  }
   document.querySelector(`nav button[data-tab="${under}"]`).classList.add("active");
   $(`tab-${id}`).classList.add("active");
   document.querySelector("main").scrollTop = 0;
@@ -297,6 +347,7 @@ function bindFields() {
       }
       set(key, value);
       refreshOutputs();
+      if (isCheck) showNeeds();
       save();
     });
   }
@@ -305,14 +356,56 @@ function bindFields() {
     radio.checked = Number(radio.value) === config.liveliness;
     radio.onchange = () => {
       config.liveliness = Number(radio.value);
+      refreshOutputs();
       save();
     };
   }
 }
 
+/** What each liveliness does, as pet.js has it (REST_SECONDS: the rest between scenes). */
+const LIVELINESS_NOTES = [
+  "很少自己动，两到四分钟才换个花样",
+  "隔半分钟到一分钟换个花样",
+  "十几二十秒就换个花样",
+  "几秒就换个花样，停不下来",
+];
+
 function refreshOutputs() {
   $("size-out").textContent = config.size;
+  $("liveliness-note").textContent = LIVELINESS_NOTES[config.liveliness] ?? "";
 }
+
+/** The switch each data-needs names, by its name on the page. */
+const NEEDS_NAMES = {
+  "ai.enabled": "和它聊天",
+  "memory.enabled": "记住我们的事",
+  quota: "显示 Claude 额度",
+  sleepEnabled: "按时睡觉",
+  "sys.files": "文件动静",
+  hideInFullscreen: "全屏时让开",
+};
+
+/** Greys out what is of no use until another switch is on (data-needs: its keys), out of
+ *  reach and saying which switch. The status line relay, once in, can still be taken out. */
+function showNeeds() {
+  for (const e of document.querySelectorAll("[data-needs]")) {
+    const off = e.dataset.needs.split(" ").filter((key) => !get(key));
+    e.classList.toggle("off", off.length > 0);
+    e.inert = off.length > 0 && !(e.contains($("statusline")) && $("statusline").checked);
+    const at = e.querySelector(".text") || (e.matches(".row") ? e : null);
+    if (!at) continue;
+    let note = at.querySelector(":scope > .needs");
+    if (!off.length) {
+      note?.remove();
+      continue;
+    }
+    note ??= at.appendChild(el("small", "needs"));
+    note.textContent = `要先打开「${NEEDS_NAMES[off[0]]}」`;
+  }
+}
+
+/** The days a month can have; February's 29th for those born on it. */
+const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 function bindBirthday() {
   const [month, day] = [$("birth-month"), $("birth-day")];
@@ -321,7 +414,7 @@ function bindBirthday() {
   for (let d = 1; d <= 31; d++) day.append(new Option(`${d} 日`, String(d).padStart(2, "0")));
   showBirthday();
   month.onchange = day.onchange = () => {
-    day.hidden = !month.value;
+    fitDays();
     config.birthday = month.value ? `${month.value}-${day.value}` : "";
     save();
   };
@@ -332,7 +425,16 @@ function showBirthday() {
   const [m, d] = config.birthday ? config.birthday.split("-") : ["", "01"];
   month.value = m;
   day.value = d;
-  day.hidden = !m;
+  fitDays();
+}
+
+/** Only the days the month has: one past them (31 for April) goes back to its last. */
+function fitDays() {
+  const [month, day] = [$("birth-month"), $("birth-day")];
+  day.hidden = !month.value;
+  const last = MONTH_DAYS[Number(month.value) - 1] ?? 31;
+  for (const option of day.options) option.hidden = Number(option.value) > last;
+  if (Number(day.value) > last) day.value = String(last);
 }
 
 /** What the chat may change (`change_setting` in main.rs). */
@@ -351,16 +453,54 @@ function onConfig(c) {
   for (const radio of document.querySelectorAll("input[name=liveliness]")) radio.checked = Number(radio.value) === config.liveliness;
   showBirthday();
   refreshOutputs();
+  showNeeds();
   known = structuredClone(c);
 }
 
 // ---------------------------------------------------------------- sleep windows
+
+/** "23:30" as minutes into the day. */
+const minutesOf = (hm) => {
+  const [h, m] = hm.split(":").map(Number);
+  return h * 60 + m;
+};
+
+/** As pet.js takes a window: up to three hours is a nap (NAP_MAX_MINUTES), longer the night. */
+const windowName = (w) => ((minutesOf(w.end) - minutesOf(w.start) + 1440) % 1440 <= 180 ? "午睡" : "夜里");
+
+/** Whether two windows share a minute; each runs from its start up to its end, past midnight
+ *  if the end comes first (inRange in util.js). */
+function overlap(a, b) {
+  const minutes = (w) => {
+    const [from, to] = [minutesOf(w.start), minutesOf(w.end)];
+    const set = new Set();
+    for (let t = from; t !== to; t = (t + 1) % 1440) set.add(t);
+    return set;
+  };
+  const inA = minutes(a);
+  return [...minutes(b)].some((t) => inA.has(t));
+}
+
+/** Two windows that overlap: the pet goes by the first one listed meanwhile (sleepWindowAt). */
+function showOverlap() {
+  const list = config.sleepWindows;
+  let said = "";
+  for (let i = 0; i < list.length && !said; i++) {
+    for (let j = i + 1; j < list.length && !said; j++) {
+      if (overlap(list[i], list[j])) said = `第 ${i + 1} 段和第 ${j + 1} 段时间重叠了，重叠的那会儿按第 ${i + 1} 段算`;
+    }
+  }
+  $("sleep-overlap").textContent = said;
+  $("sleep-overlap").hidden = !said;
+}
 
 function renderSleepWindows() {
   const box = $("sleep-windows");
   box.innerHTML = "";
   config.sleepWindows.forEach((w, i) => {
     const row = el("div", "item");
+    const name = el("span", "name", windowName(w));
+    name.title = "三小时以内的算午睡，只眯一会儿；更长的算夜里";
     const time = (field) => {
       const input = el("input");
       input.type = "time";
@@ -368,11 +508,14 @@ function renderSleepWindows() {
       input.onchange = () => {
         if (!input.value) return;
         w[field] = input.value;
+        name.textContent = windowName(w);
+        showOverlap();
         save();
       };
       return input;
     };
     row.append(
+      name,
       time("start"),
       el("span", "", "到"),
       time("end"),
@@ -385,6 +528,7 @@ function renderSleepWindows() {
     );
     box.append(row);
   });
+  showOverlap();
 }
 
 $("add-sleep").onclick = () => {
@@ -435,6 +579,8 @@ function initFullscreenExclude() {
     toggle.hidden = false; // it takes room from the capsules, so measure with it shown
     const first = box.firstElementChild?.offsetTop;
     const below = [...box.children].filter((c) => c.offsetTop > first).length;
+    // Out of reach of Tab while folded away.
+    for (const c of box.children) c.inert = !open && c.offsetTop > first;
     toggle.hidden = below === 0;
     toggle.firstElementChild.textContent = open ? "收起" : `还有 ${below} 个`;
   };
@@ -477,18 +623,24 @@ function initFullscreenExclude() {
 
 // ---------------------------------------------------------------- git
 
+/** Says what went wrong under a row, in words first and then as it was told (`e`). */
+function showError(id, words, e) {
+  $(id).textContent = e === undefined ? "" : `${words}：${e}`;
+  $(id).hidden = e === undefined;
+}
+
 async function initGitWatch() {
   const box = $("git-watch");
-  const note = $("git-note").textContent;
   box.checked = await invoke("git_watch_get");
   box.onchange = async () => {
+    const on = box.checked;
     box.disabled = true;
     try {
-      box.checked = await invoke("git_watch_set", { on: box.checked });
-      $("git-note").textContent = note;
+      box.checked = await invoke("git_watch_set", { on });
+      showError("git-error");
     } catch (e) {
-      box.checked = !box.checked;
-      $("git-note").textContent = String(e);
+      box.checked = !on;
+      showError("git-error", on ? "没能改全局 git 配置" : "没能从全局 git 配置里拿掉", e);
     }
     box.disabled = false;
   };
@@ -498,18 +650,20 @@ async function initGitWatch() {
 
 async function initStatusline() {
   const box = $("statusline");
-  const note = $("statusline-note").innerHTML;
   box.checked = await invoke("statusline_get");
+  showNeeds();
   box.onchange = async () => {
+    const install = box.checked;
     box.disabled = true;
     try {
-      box.checked = await invoke("statusline_set", { install: box.checked });
-      $("statusline-note").innerHTML = note;
+      box.checked = await invoke("statusline_set", { install });
+      showError("statusline-error");
     } catch (e) {
-      box.checked = !box.checked;
-      $("statusline-note").textContent = String(e);
+      box.checked = !install;
+      showError("statusline-error", install ? "没能换上状态栏中继" : "没能把原来的状态栏换回来", e);
     }
     box.disabled = false;
+    showNeeds();
   };
 }
 
@@ -521,12 +675,19 @@ function showHooks(installed) {
   $("hook-toggle").textContent = installed ? "卸载" : "安装联动";
   $("hook-toggle").classList.toggle("primary", !installed);
   $("hook-toggle").onclick = async () => {
-    $("hook-error").hidden = true;
+    const sure =
+      !installed ||
+      (await askFirst({
+        title: "卸载 Claude Code 联动？",
+        text: "会从 ~/.claude/settings.json 里拿掉桌宠的 hook（先备份）。之后它看不到 Claude 在忙什么，也不再弹权限气泡；回顾里不再有新的记录。",
+        ok: "卸载",
+      }));
+    if (!sure) return;
+    showError("hook-error");
     try {
       showHooks(await invoke("hooks_set", { install: !installed }));
     } catch (e) {
-      $("hook-error").textContent = String(e);
-      $("hook-error").hidden = false;
+      showError("hook-error", installed ? "没能卸载联动" : "没能装上联动", e);
     }
   };
 }
@@ -702,7 +863,6 @@ const TEMPLATES = ["custom", "custom-anthropic"];
 /** Not values of their own: the provider list's "add one", the model list's "type it". */
 const ADD = "\u0001add";
 const MANUAL = "\u0001manual";
-let deleteProviderTimer = 0;
 
 const customProvider = (id) => config.ai.customProviders.find((c) => c.id === id);
 
@@ -726,7 +886,7 @@ async function initAi() {
     if (id === ADD) addProvider();
     else switchProvider(id);
   };
-  $("provider-open").onclick = () => {
+  $("provider-open").onclick = $("ai-setup-open").onclick = () => {
     showTab("provider", "ai");
     showUsage();
   };
@@ -865,16 +1025,13 @@ function addProvider() {
   $("ai-name").select();
 }
 
-/** Deleting takes a second click within a moment. */
-function deleteProvider() {
-  const button = $("ai-provider-delete");
-  if (!button.classList.contains("armed")) {
-    button.classList.add("armed");
-    button.textContent = "再点一次删除";
-    clearTimeout(deleteProviderTimer);
-    deleteProviderTimer = setTimeout(disarmProviderDelete, 2500);
-    return;
-  }
+async function deleteProvider() {
+  const sure = await askFirst({
+    title: `删除服务商「${provider().name}」？`,
+    text: "它的 API 地址、模型和存在凭据管理器里的密钥一起删掉，不能恢复。",
+    ok: "删除",
+  });
+  if (!sure) return;
   const id = provider().id;
   invoke("ai_key_set", { which: id, key: "" }).then(showKeys, (e) =>
     providerVault.notice(`删掉的服务商的密钥没能从 Windows 凭据管理器里移除：${e}。可以在系统的凭据管理器里找 clawd-pet/${id} 手动删掉。`),
@@ -882,12 +1039,6 @@ function deleteProvider() {
   config.ai.customProviders = config.ai.customProviders.filter((c) => c.id !== id);
   delete config.ai.profiles[id];
   switchProvider("deepseek"); // the default (config.rs)
-}
-
-function disarmProviderDelete() {
-  clearTimeout(deleteProviderTimer);
-  $("ai-provider-delete").classList.remove("armed");
-  $("ai-provider-delete").textContent = "删除";
 }
 
 function showAi() {
@@ -898,7 +1049,6 @@ function showAi() {
     $("ai-name").value = p.mine.name;
     for (const radio of document.querySelectorAll("input[name=ai-kind]")) radio.checked = radio.value === (p.mine.kind === "custom-anthropic" ? "custom-anthropic" : "custom");
   }
-  disarmProviderDelete();
   providerVault.reset();
   $("ai-key-link").hidden = !p.keyUrl;
   $("ai-base").value = mine.baseUrl;
@@ -915,8 +1065,23 @@ function showAi() {
 
 function showSummary() {
   const p = provider();
-  $("provider-summary").textContent = `${p.name} · ${profile().model || p.model || "还没选模型"}`;
+  const missing = setupMissing();
+  $("provider-summary").replaceChildren(`${p.name} · ${profile().model || p.model || "还没选模型"}`);
+  if (missing && missing !== "还没选模型") $("provider-summary").append(" · ", el("span", "bad", missing));
+  // Before the chat is turned on, too: what it still needs to work.
+  $("ai-setup").hidden = !missing;
+  $("ai-setup-open").textContent = `${missing}，聊不起来，去填上 ›`;
   showWeb();
+}
+
+/** What the provider still needs before a chat can work, in words; "" when nothing. Not a
+ *  key while the Credential Manager can't be read: it may well be there. */
+function setupMissing() {
+  const p = provider();
+  if (!p.baseUrl && !profile().baseUrl) return "还没填 API 地址";
+  if (p.needsKey && !keys[p.id] && !keyTrouble) return "还没填 API 密钥";
+  if (!profile().model && !p.model) return "还没选模型";
+  return "";
 }
 
 // ---- API keys: in the Windows Credential Manager, never in the config; the page only
@@ -933,6 +1098,8 @@ function showKeys(status) {
   keys = status.keys;
   keyTrouble = status.trouble || null;
   for (const v of vaults) v.show();
+  // Not before the providers are in.
+  if (providers.length) showSummary();
 }
 
 /** A key box: a saved key by its last characters, to replace or remove; or a box to type one
@@ -947,13 +1114,7 @@ function vault(box, which, placeholder) {
   let sent = "";
   let failed = "";
   let timer = 0;
-  let disarmTimer = 0;
 
-  const disarm = () => {
-    clearTimeout(disarmTimer);
-    remove.classList.remove("armed");
-    remove.textContent = "移除";
-  };
   const show = () => {
     const key = keys[which()];
     box.classList.toggle("saved", !!key && !editing);
@@ -963,7 +1124,6 @@ function vault(box, which, placeholder) {
     const trouble = keyTrouble ? `读不了 Windows 凭据管理器：${keyTrouble}。密钥可能其实存着，只是这会儿看不到，先别急着重填。` : "";
     warn.textContent = failed || trouble;
     warn.hidden = !warn.textContent;
-    disarm();
   };
   const commit = async () => {
     clearTimeout(timer);
@@ -982,7 +1142,7 @@ function vault(box, which, placeholder) {
     } catch (e) {
       sent = ""; // the same key may be tried again
       // Switched away meanwhile: said under the box now there, as it can't be under its own.
-      failed = which() === w ? String(e) : `刚才填的密钥没存上：${e}。切回去再填一次吧。`;
+      failed = which() === w ? `密钥没存上：${e}` : `刚才填的密钥没存上：${e}。切回去再填一次吧。`;
       show();
       return false;
     }
@@ -1015,16 +1175,17 @@ function vault(box, which, placeholder) {
     input.focus();
   };
   remove.onclick = async () => {
-    if (!remove.classList.contains("armed")) {
-      remove.classList.add("armed");
-      remove.textContent = "确定";
-      disarmTimer = setTimeout(disarm, 2500);
-      return;
-    }
+    const w = which();
+    const sure = await askFirst({
+      title: "移除这个密钥？",
+      text: "从 Windows 凭据管理器里删掉，不能恢复；要用时得重新填。",
+      ok: "移除",
+    });
+    if (!sure || which() !== w) return;
     try {
-      showKeys(await invoke("ai_key_set", { which: which(), key: "" }));
+      showKeys(await invoke("ai_key_set", { which: w, key: "" }));
     } catch (e) {
-      failed = String(e);
+      failed = `密钥没移除成：${e}`;
       show();
     }
   };
@@ -1184,7 +1345,7 @@ async function fetchModels() {
     fetchedModels = list;
     note.textContent = list.length ? `找到 ${list.length} 个模型` : "服务商没给出列表，选「自己填」吧";
   } else {
-    note.textContent = String(list);
+    note.textContent = `没拿到模型列表：${list}`;
     note.classList.add("bad");
   }
   renderModels();
@@ -1216,7 +1377,7 @@ async function testModel() {
   }
   const said = text.trim().replace(/\s+/g, " ");
   const secs = ((performance.now() - t0) / 1000).toFixed(1);
-  note.textContent = ok ? `✓ 通了，${secs} 秒回了「${said.length > 16 ? said.slice(0, 16) + "…" : said || "（空的）"}」` : text;
+  note.textContent = ok ? `通了，${secs} 秒回了「${said.length > 16 ? said.slice(0, 16) + "…" : said || "（空的）"}」` : `没通：${text}`;
   note.classList.toggle("bad", !ok);
 }
 
@@ -1248,8 +1409,8 @@ function showInstructionsNote() {
 /** The row that opens the page: whether there are instructions, and the persona. */
 function personaSummary() {
   const { custom, preset } = currentPersona();
-  const mine = config.ai.instructions?.trim() ? "写了自定义指令 · " : "";
-  $("persona-summary").textContent = `${mine}人设：${(custom || preset).name || "未命名"}`;
+  const mine = config.ai.instructions?.trim() ? " · 写了自定义指令" : "";
+  $("persona-summary").textContent = `人设：${(custom || preset).name || "未命名"}${mine}`;
 }
 
 // The rest of the chat's prompt: the parts and their defaults come from ai/prompts.md, in the
@@ -1331,10 +1492,12 @@ async function initPrompts() {
   // Folded away: most never need them. Open by itself when a default changed under a
   // rewrite, or a rewritten part is no longer sent, which asks the user to choose.
   $("prompts-toggle").onclick = () => foldPrompts($("prompts-box").hidden);
+  $("prompts-reset").onclick = resetPrompts;
   foldPrompts(promptParts.some(stalePrompt) || retiredPrompts().length > 0);
 }
 
-/** The parts by group in the order they go out, those of other cases than now folded. */
+/** The parts by group in the order they go out, each group folded until opened (open by
+ *  itself with a part the user changed), those of other cases than now folded again in it. */
 function renderPrompts() {
   showRetired();
   const box = $("ai-prompts");
@@ -1343,9 +1506,12 @@ function renderPrompts() {
     const group = promptParts[i].group;
     const parts = [];
     while (promptParts[i]?.group === group) parts.push(promptParts[i++]);
-    box.append(el("h3", "", group));
-    if (PROMPT_GROUP_NOTES[group]) box.append(el("p", "hint", PROMPT_GROUP_NOTES[group]));
-    const card = el("div", "card");
+    const card = el("details", "card prompt-group");
+    const head = el("summary");
+    head.append(el("b", "", group), el("small", "", `${parts.length} 段`));
+    card.append(head);
+    card.open = parts.some((p) => p.key in config.ai.prompts);
+    if (PROMPT_GROUP_NOTES[group]) card.append(el("p", "hint", PROMPT_GROUP_NOTES[group]));
     const others = parts.filter((p) => PROMPT_NOW[p.key] && !PROMPT_NOW[p.key]());
     for (const p of parts) if (!others.includes(p)) card.append(promptPart(p));
     if (others.length) {
@@ -1357,6 +1523,24 @@ function renderPrompts() {
     }
     box.append(card);
   }
+}
+
+/** Every part back to its default, once the user says so. */
+async function resetPrompts() {
+  const edited = promptParts.filter((p) => p.key in config.ai.prompts);
+  const sure = await askFirst({
+    title: "全部恢复默认？",
+    text: `改过的 ${edited.length} 段系统提示词都换回默认的写法，你改的不能恢复。`,
+    ok: "恢复默认",
+  });
+  if (!sure) return;
+  for (const p of edited) {
+    delete config.ai.prompts[p.key];
+    delete config.ai.promptBases[p.key];
+  }
+  save();
+  renderPrompts();
+  promptsSummary();
 }
 
 /** Keys the user rewrote that no part has any more. */
@@ -1417,6 +1601,7 @@ function promptsSummary() {
   const stale = promptParts.filter(stalePrompt).length;
   $("prompts-summary").textContent =
     `其余发给模型的 ${promptParts.length} 段文字，一般不用动` + (edited ? `；改过 ${edited} 段` : "") + (stale ? `，其中 ${stale} 段的默认已更新` : "");
+  $("prompts-reset").hidden = !edited;
 }
 
 /** One part, written out in a box to change it in: its name, when it goes in, the text. */
@@ -1431,9 +1616,9 @@ function promptPart(p) {
   const newer = el("span", "edited", "默认已更新");
   name.append(mark, newer);
   head.append(name, el("small", "", p.when));
+  // As tall as what is in it (field-sizing in settings.css): the page scrolls, not each box.
   const text = el("textarea");
   text.spellcheck = false;
-  text.rows = Math.min(10, Math.max(2, p.text.split("\n").length + Math.floor(p.text.length / 60)));
   text.placeholder = kept ? "空着就用默认的写法" : "空着就不发这一段";
   text.value = prompts[p.key] ?? p.text;
   const note = el("small");
@@ -1487,7 +1672,6 @@ function promptPart(p) {
 // in personaPrompts, so "恢复默认" can drop the rewrite) or add their own.
 
 let personas = [];
-let deleteTimer = 0;
 /** Shown in an empty persona of the user's own: the parts a character prompt needs.
  *  Only as a placeholder, so none of it reaches the model unless they write it. */
 const NEW_PERSONA =
@@ -1561,7 +1745,6 @@ function showPersona() {
   $("ai-persona-prompt").value = custom ? custom.prompt : (config.ai.personaPrompts[preset.id] ?? preset.prompt);
   $("ai-persona-prompt").placeholder = custom ? NEW_PERSONA : preset.prompt;
   $("ai-persona-delete").hidden = !custom;
-  disarmDelete();
   showPersonaNote();
 }
 
@@ -1583,26 +1766,18 @@ function addPersona() {
   $("ai-persona-name").select();
 }
 
-/** Deleting takes a second click within a moment. */
-function deletePersona() {
-  const button = $("ai-persona-delete");
-  if (!button.classList.contains("armed")) {
-    button.classList.add("armed");
-    button.textContent = "再点一次删除";
-    clearTimeout(deleteTimer);
-    deleteTimer = setTimeout(disarmDelete, 2500);
-    return;
-  }
-  config.ai.customPersonas = config.ai.customPersonas.filter((p) => p.id !== config.ai.persona);
-  config.ai.persona = personas[0].id;
+async function deletePersona() {
+  const id = config.ai.persona;
+  const sure = await askFirst({
+    title: `删除人设「${customPersona(id)?.name || "未命名"}」？`,
+    text: "写下的性格和说话风格一起删掉，不能恢复。",
+    ok: "删除",
+  });
+  if (!sure) return;
+  config.ai.customPersonas = config.ai.customPersonas.filter((p) => p.id !== id);
+  if (config.ai.persona === id) config.ai.persona = personas[0].id;
   showPersona();
   save();
-}
-
-function disarmDelete() {
-  clearTimeout(deleteTimer);
-  $("ai-persona-delete").classList.remove("armed");
-  $("ai-persona-delete").textContent = "删除";
 }
 
 // ---------------------------------------------------------------- memory
@@ -1614,7 +1789,6 @@ function memDay() {
 }
 
 let memory = null;
-let forgetTimer;
 /** The button's dream is under way (its call comes back when it is over). */
 let dreaming = false;
 /** The note (its path) the note page shows; `PORTRAIT` for what the pet makes of the user. */
@@ -1623,8 +1797,6 @@ const PORTRAIT = "#portrait";
 /** The note page was opened on one of a kind with nothing in it yet, to write it: shown
  *  empty until it is there. */
 let noteBlank = false;
-let dropTimer;
-let clearTimer;
 /** A change asked for in words ("告诉它要改什么") is under way; both boxes show it. */
 const asking = { busy: false };
 /** What the latest change asked for in words touched: the notes, and the lines it wrote.
@@ -1634,9 +1806,6 @@ let touched = { notes: [], lines: [] };
  *  (`kind`: busy, done, none, failed, undone, dropped, restored, saved), and what it can undo. */
 let notice = null;
 let noticeId = 0;
-/** A row's delete button waiting for the second click. */
-let armedRow = null;
-let armedTimer;
 /** The note's lines as they were when the user began to rewrite it. */
 let writingFrom = [];
 
@@ -1683,10 +1852,10 @@ function aboutOf(note) {
   return note.about && note.about === kind?.model ? kind.about : note.about;
 }
 
-/** "2026-12-05" as "12月5日", or with the year. */
-function longDay(day, year = true) {
+/** "2026-12-05" as "2026年12月5日", as every date on these pages is written. */
+function longDay(day) {
   const [y, m, d] = day.split("-").map(Number);
-  return `${year ? `${y}年` : ""}${m}月${d}日`;
+  return `${y}年${m}月${d}日`;
 }
 
 /** When a note changed, as the list says it: lately, how long ago; else the day. */
@@ -1696,12 +1865,10 @@ function updatedAgo(day) {
   if (days <= 0) return "更新于 今天";
   if (days === 1) return "更新于 昨天";
   if (days < 7) return `更新于 ${days} 天前`;
-  return `更新于 ${longDay(day, day.slice(0, 4) !== memDay().slice(0, 4))}`;
+  return `更新于 ${longDay(day)}`;
 }
 
 async function showMemory() {
-  // The switches that only matter while memory is on: at once, not after the notes are read.
-  for (const row of document.querySelectorAll("[data-with]")) row.hidden = !memoryOn();
   memory = await invoke("memory_get", { day: memDay() });
   if (!memory) return;
   const on = memoryOn();
@@ -1728,12 +1895,12 @@ function showBond() {
   if (!memory.met) return;
   const known = $("memory-known");
   known.replaceChildren("认识第", el("em", "", memory.known), "天");
-  $("memory-counts").textContent = `一起过了 ${memory.days} 天 · 聊过 ${memory.chats} 次 · 一起完成了 ${memory.tasks} 个任务`;
-  const thisYear = memDay().slice(0, 4);
+  // `days`: the days it saw them on, of those it has known them.
+  $("memory-counts").textContent = `其中 ${memory.days} 天见到了你 · 聊过 ${memory.chats} 次 · 一起完成了 ${memory.tasks} 个任务`;
   $("memory-milestones").replaceChildren(
     ...memory.milestones.map((m) => {
       const chip = el("span", "", m.name);
-      chip.append(el("small", "", longDay(m.day, m.day.slice(0, 4) !== thisYear)));
+      chip.append(el("small", "", longDay(m.day)));
       return chip;
     }),
   );
@@ -1747,8 +1914,7 @@ function lastTidied(memory) {
   const p = (n) => String(n).padStart(2, "0");
   const today = new Date();
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
-  const day =
-    ymd(d) === ymd(today) ? "今天" : ymd(d) === ymd(yesterday) ? "昨天" : longDay(ymd(d), d.getFullYear() !== today.getFullYear());
+  const day = ymd(d) === ymd(today) ? "今天" : ymd(d) === ymd(yesterday) ? "昨天" : longDay(ymd(d));
   return `上次整理：${day} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
@@ -1756,7 +1922,6 @@ function lastTidied(memory) {
  *  在忙的事), a row a note. The kinds that are one note each are always there, to be
  *  written in when empty. */
 function showNotes(on) {
-  disarmRow();
   const box = $("memory-groups");
   box.replaceChildren();
   const byName = (a, b) => noteName(a.path).localeCompare(noteName(b.path), "zh-CN");
@@ -1793,7 +1958,7 @@ function listRow(name, about, when, open) {
 /** "刚更新": on what the latest change asked for in words touched. */
 const updatedTag = () => el("i", "memory-tag", "刚更新");
 
-/** A note's row; hovered, it can be edited or (clicked twice) deleted. */
+/** A note's row; hovered, it can be edited or deleted (and brought back from the bar below). */
 function noteRow(note, on) {
   const row = listRow(noteName(note.path), aboutOf(note) || note.lines[0]?.text || "", updatedAgo(note.updated), () => openNote(note.path));
   row.dataset.path = note.path;
@@ -1812,15 +1977,6 @@ function noteRow(note, on) {
   drop.innerHTML = icon("trash");
   drop.onclick = (e) => {
     e.stopPropagation();
-    if (armedRow !== drop) {
-      disarmRow();
-      armedRow = drop;
-      drop.classList.add("armed");
-      drop.title = "再点一次删除";
-      armedTimer = setTimeout(disarmRow, 2500);
-      return;
-    }
-    disarmRow();
     dropNote(note.path);
   };
   acts.append(edit, drop);
@@ -1852,15 +2008,6 @@ function emptyRow(kind, on) {
   return row;
 }
 
-function disarmRow() {
-  clearTimeout(armedTimer);
-  if (armedRow) {
-    armedRow.classList.remove("armed");
-    armedRow.title = "删除";
-  }
-  armedRow = null;
-}
-
 function openNote(path, write = false) {
   // What was written in the box was about the note open before.
   if (!asking.busy) {
@@ -1870,8 +2017,6 @@ function openNote(path, write = false) {
   notePath = path;
   noteBlank = path !== PORTRAIT && !findNote(path);
   closeWrite();
-  disarmDrop();
-  disarmClear();
   showNote(memoryOn());
   showTab("memory-note", "ai");
   if (write) startWrite();
@@ -1932,7 +2077,7 @@ function leaveNote() {
  *  change asked for in words wrote it. */
 function lineItem(line, updated = false) {
   const item = el("li", updated ? "updated" : "", line.text);
-  if (line.day) item.title = `${line.day} 记下${line.mine ? " · 你写的" : ""}`;
+  if (line.day) item.title = `${longDay(line.day)}记下${line.mine ? " · 你写的" : ""}`;
   return item;
 }
 
@@ -1950,6 +2095,7 @@ function startWrite() {
   $("memory-portrait").hidden = true;
   $("memory-edit").hidden = true;
   $("memory-drop").hidden = true;
+  showDock();
   text.focus();
 }
 
@@ -1957,18 +2103,7 @@ function closeWrite() {
   $("memory-write").hidden = true;
   $("memory-lines").hidden = false;
   $("memory-portrait").hidden = false;
-}
-
-function disarmDrop() {
-  clearTimeout(dropTimer);
-  $("memory-drop").classList.remove("armed");
-  $("memory-drop").textContent = "删除";
-}
-
-function disarmClear() {
-  clearTimeout(clearTimer);
-  $("memory-clear").classList.remove("armed");
-  $("memory-clear").textContent = "清空以前";
+  showDock();
 }
 
 /** Done once the backend has it; the page shows it again then (the "memory" event). */
@@ -2051,10 +2186,9 @@ function lightUp(e, on) {
 function whereLink(path) {
   const open = notePath === path && $("tab-memory-note").classList.contains("active");
   if (!findNote(path) || open) return el("b", "", whereName(path));
-  const link = el("a", "", whereName(path));
-  link.tabIndex = 0;
+  const link = el("button", "link", whereName(path));
+  link.type = "button";
   link.onclick = () => openNote(path);
-  link.onkeydown = (e) => e.key === "Enter" && openNote(path);
   return link;
 }
 
@@ -2150,7 +2284,9 @@ function showDock() {
   for (const dock of document.querySelectorAll(".memory-dock")) {
     const form = dock.querySelector(".memory-ask");
     const input = form.querySelector("input");
-    form.hidden = !on || (!!dock.closest("#tab-memory-note") && notePath === PORTRAIT);
+    // Not on the note's page while it is written in by hand: one change at a time.
+    const notePage = !!dock.closest("#tab-memory-note");
+    form.hidden = !on || (notePage && (notePath === PORTRAIT || !$("memory-write").hidden));
     input.disabled = form.querySelector("button[type=submit]").disabled = asking.busy;
     form.classList.toggle("busy", asking.busy);
     form.classList.toggle("ready", !asking.busy && !!input.value.trim());
@@ -2305,31 +2441,18 @@ function initMemory() {
     sayDone(lines.length ? { kind: "saved", path } : { kind: "dropped", path });
     await showMemory();
   };
-  // Not to be undone: asked twice.
-  $("memory-clear").onclick = () => {
-    const b = $("memory-clear");
-    if (!b.classList.contains("armed")) {
-      b.classList.add("armed");
-      b.textContent = "再点一次清空";
-      clearTimeout(clearTimer);
-      clearTimer = setTimeout(disarmClear, 2500);
-      return;
-    }
-    disarmClear();
-    editMemory({ op: "clear", path: notePath });
+  // Not to be undone: asked first.
+  $("memory-clear").onclick = async () => {
+    const path = notePath;
+    const sure = await askFirst({
+      title: `清空「${noteName(path)}」以前的说法？`,
+      text: `${findNote(path)?.before.length ?? 0} 条改掉的旧说法和过去的事一起删掉，不能恢复。`,
+      ok: "清空",
+    });
+    if (sure && notePath === path) editMemory({ op: "clear", path });
   };
-  $("memory-drop").onclick = () => {
-    const b = $("memory-drop");
-    if (!b.classList.contains("armed")) {
-      b.classList.add("armed");
-      b.textContent = "再点一次删除";
-      clearTimeout(dropTimer);
-      dropTimer = setTimeout(disarmDrop, 2500);
-      return;
-    }
-    disarmDrop();
-    dropNote(notePath);
-  };
+  // Brought back from the bar below.
+  $("memory-drop").onclick = () => dropNote(notePath);
   $("memory-dream").onclick = () => {
     $("memory-dream").textContent = "整理中…";
     $("memory-dream").disabled = true;
@@ -2337,15 +2460,12 @@ function initMemory() {
     invoke("memory_dream", { day: memDay(), why: "manual" }).finally(dreamDone);
   };
   $("memory-forget").onclick = async () => {
-    const b = $("memory-forget");
-    if (!b.classList.contains("armed")) {
-      b.classList.add("armed");
-      b.textContent = "再点一次，全部删掉";
-      clearTimeout(forgetTimer);
-      forgetTimer = setTimeout(disarmForget, 2500);
-      return;
-    }
-    disarmForget();
+    const sure = await askFirst({
+      title: "全部忘掉？",
+      text: "它记得的事、写下的你、认识的天数和里程碑都会删掉，不能恢复。\n只想停一停的话，关掉「记住我们的事」就好。",
+      ok: "全部忘掉",
+    });
+    if (!sure) return;
     touched = { notes: [], lines: [] };
     notice = null;
     await editMemory({ op: "forget" });
@@ -2362,11 +2482,6 @@ function dreamDone() {
   $("memory-dream").disabled = !memoryOn();
 }
 
-function disarmForget() {
-  clearTimeout(forgetTimer);
-  $("memory-forget").classList.remove("armed");
-  $("memory-forget").textContent = "全部忘掉";
-}
 
 // ---------------------------------------------------------------- recap
 
@@ -2494,17 +2609,19 @@ function drawRecap() {
 
 function rangeText(days, today) {
   const [a, b] = [parseDay(days[0]), parseDay(days.at(-1))];
-  const md = (d) => `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
   if (recapView === "day") {
     const name = days[0] === today ? "今天" : days[0] === addDays(today, -1) ? "昨天" : `周${WEEKDAYS[weekday(days[0])]}`;
-    return `${md(a)} · ${name}`;
+    return `${longDay(days[0])} · ${name}`;
   }
   if (recapView === "week") {
     const name = days[0] === periodStart("week", today) ? "本周" : days[0] === periodStart("week", addDays(today, -7)) ? "上周" : "";
-    const span = a.getMonth() === b.getMonth() ? `${md(a)} – ${b.getDate()} 日` : `${md(a)} – ${md(b)}`;
+    // What the end has that the start doesn't say: "2026年12月7日–13日", "–1月4日" in another month.
+    const end =
+      a.getFullYear() !== b.getFullYear() ? longDay(days.at(-1)) : a.getMonth() !== b.getMonth() ? `${b.getMonth() + 1}月${b.getDate()}日` : `${b.getDate()}日`;
+    const span = `${longDay(days[0])}–${end}`;
     return name ? `${span} · ${name}` : span;
   }
-  return `${a.getFullYear()} 年 ${a.getMonth() + 1} 月`;
+  return `${a.getFullYear()}年${a.getMonth() + 1}月`;
 }
 
 const sum = (list) => list.reduce((a, b) => a + b, 0);
@@ -2559,7 +2676,7 @@ function shade(secs) {
 
 function cellTitle(day, h, d) {
   const span = `${String(h).padStart(2, "0")}:00–${String((h + 1) % 24).padStart(2, "0")}:00`;
-  const when = `${parseDay(day).getMonth() + 1}/${parseDay(day).getDate()} 周${WEEKDAYS[weekday(day)]} ${span}`;
+  const when = `${longDay(day)} 周${WEEKDAYS[weekday(day)]} ${span}`;
   if (!d || !(d.seen & (1 << h))) return `${when}\n没开着`;
   const m = Math.round(d.busy[h] / 60);
   return `${when}\n${m ? `忙了 ${m} 分钟` : "没在忙"}${d.done[h] ? ` · 搞定 ${d.done[h]} 个` : ""}`;
@@ -2700,11 +2817,13 @@ async function initAutostart() {
   box.disabled = !available;
   if (!available) $("autostart-note").textContent = "只有打包后的正式版能开机自启";
   box.onchange = async () => {
+    const enable = box.checked;
     try {
-      box.checked = await invoke("autostart_set", { enable: box.checked });
+      box.checked = await invoke("autostart_set", { enable });
+      showError("autostart-error");
     } catch (e) {
-      box.checked = !box.checked;
-      $("autostart-note").textContent = String(e);
+      box.checked = !enable;
+      showError("autostart-error", enable ? "没能设成开机自启" : "没能取消开机自启", e);
     }
   };
 }
@@ -2717,6 +2836,15 @@ let update;
 
 async function initAbout() {
   $("about-repo").onclick = () => invoke("open_link", { url: REPO });
+  $("about-issues").onclick = () => invoke("open_link", { url: `${REPO}/issues` });
+  $("about-logs").onclick = () => invoke("open_data_folder");
+  // Links in the release notes go to the browser.
+  $("update-notes").onclick = (e) => {
+    const a = e.target.closest("a[href]");
+    if (!a) return;
+    e.preventDefault();
+    invoke("open_link", { url: a.getAttribute("href") });
+  };
   $("update-button").onclick = async () => {
     // `update` is still unset if clicked before update_get comes back.
     if (update?.phase !== "ready") return invoke("update_check");
@@ -2736,7 +2864,7 @@ async function initAbout() {
 function when(ms) {
   const d = new Date(ms);
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  return d.toDateString() === new Date().toDateString() ? `今天 ${hm}` : `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${hm}`;
+  return d.toDateString() === new Date().toDateString() ? `今天 ${hm}` : `${longDay(ymd(d))} ${hm}`;
 }
 
 function showUpdate(s) {
@@ -2760,7 +2888,8 @@ function showUpdate(s) {
   button.className = s.phase === "ready" ? "primary" : "";
   button.disabled = !s.available || s.phase === "checking" || s.phase === "downloading";
   $("update-notes").hidden = !(s.phase === "ready" && s.notes);
-  $("update-notes").textContent = s.notes || "";
+  // Release notes are Markdown; markdown.js leaves out any HTML in them.
+  $("update-notes").innerHTML = s.notes ? window.renderMarkdown(s.notes) : "";
 }
 
 // ---------------------------------------------------------------- gallery
@@ -2798,17 +2927,19 @@ function keyFrame(slug) {
   return keyFrames.get(slug);
 }
 
-/** Draws `slug`'s key frame on a canvas, or just its outline in the shadow color. */
+/** Draws `slug`'s key frame on a canvas, or just its outline in the shadow color; false if
+ *  there was none to draw. */
 async function drawFrame(canvas, slug, shadow) {
   const frame = await keyFrame(slug);
-  if (!frame) return;
+  if (!frame) return false;
   const g = canvas.getContext("2d");
   g.globalCompositeOperation = "copy";
   g.drawImage(frame, 0, 0, canvas.width, canvas.height);
-  if (!shadow) return;
+  if (!shadow) return true;
   g.globalCompositeOperation = "source-in";
   g.fillStyle = getComputedStyle(canvas).getPropertyValue("--shadow").trim() || "#d6ccbd";
   g.fillRect(0, 0, canvas.width, canvas.height);
+  return true;
 }
 
 const longDate = (ms) => new Date(ms).toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric" });
@@ -2834,7 +2965,8 @@ async function initGallery() {
       for (const e of entries) {
         if (!e.isIntersecting) continue;
         lazy.unobserve(e.target);
-        drawFrame(e.target.querySelector("canvas"), e.target.dataset.slug, e.target.classList.contains("unseen"));
+        const t = e.target;
+        drawFrame(t.querySelector("canvas"), t.dataset.slug, t.classList.contains("unseen")).then((drawn) => drawn && t.classList.add("drawn"));
       }
     },
     { root: document.querySelector("main"), rootMargin: "300px 0px" },
@@ -2894,7 +3026,7 @@ async function initGallery() {
     const owned = list.filter((m) => seen[m.slug]);
     const fresh = owned.filter(isNew).length;
     $("have").textContent = owned.length;
-    $("gallery-pct").textContent = owned.length === list.length ? "全部收集齐啦 🎉" : `${Math.floor((owned.length / list.length) * 100)}%`;
+    $("gallery-pct").textContent = owned.length === list.length ? "全部收集齐啦" : `${Math.floor((owned.length / list.length) * 100)}%`;
     $("progress-fill").style.width = `${(owned.length / list.length) * 100}%`;
     $("new-filter").hidden = !fresh;
     $("new-count").textContent = fresh;
@@ -2905,7 +3037,8 @@ async function initGallery() {
 
     // Theme chips, each with how much of it is collected.
     $("themes").innerHTML = "";
-    for (const [id, name] of [["", "全部"], ...new Map(list.map((m) => [m.theme, m.themeZh]))]) {
+    // "所有主题", not "全部": that is the filter's, beside it.
+    for (const [id, name] of [["", "所有主题"], ...new Map(list.map((m) => [m.theme, m.themeZh]))]) {
       const of = list.filter((m) => !id || m.theme === id);
       const got = of.filter((m) => seen[m.slug]).length;
       const chip = el("button", `${id === theme ? "active" : ""}${id && got === of.length ? " done" : ""}`, name);
@@ -2931,7 +3064,7 @@ async function initGallery() {
     const empty = !$("grid").childElementCount;
     $("grid-empty").hidden = !empty;
     if (empty) {
-      $("grid-empty").textContent = q ? "没找到。没见过的动画，名字还是秘密哦" : filter === "missing" ? "这些都收集齐啦 🎉" : "还没有收集到，多陪它待一会儿吧～";
+      $("grid-empty").textContent = q ? "没找到。没见过的动画，名字还是秘密哦" : filter === "missing" ? "这些都收集齐啦" : "还没有收集到，多陪它待一会儿吧～";
     }
   };
 
@@ -2970,6 +3103,7 @@ async function boot() {
   known = structuredClone(config);
   bindFields();
   refreshOutputs();
+  showNeeds();
   bindBirthday();
   listen("config", (e) => onConfig(e.payload));
   renderSleepWindows();

@@ -1,8 +1,12 @@
 :root {
   --ink: #2b2b2b;
-  --muted: #7d766c;
+  --muted: #6b645b;
   --clawd: #e17f50;
+  /* For text in the orange, and for orange behind white text: the pet's own orange is too
+     light for either (about 2.9:1), this one is past 4.5:1. */
+  --clawd-deep: #b05025;
   --clawd-soft: #fbe6da;
+  --bad: #c0392b;
   --paper: #fbf6ee;
   --card: #ffffff;
   --line: #e6ddd0;
@@ -44,7 +48,7 @@ body {
   gap: 8px;
   height: 38px;
   padding: 0 8px 0 12px;
-  background: var(--clawd);
+  background: var(--clawd-deep);
   border-bottom: 2px solid var(--ink);
   color: #fff;
 }
@@ -149,7 +153,7 @@ body {
 }
 
 ::selection {
-  background: var(--clawd);
+  background: var(--clawd-deep);
   color: #fff;
 }
 
@@ -206,16 +210,46 @@ nav button.active {
   font-weight: bold;
 }
 
+/* Says a change is saved, over the corner of the page; one that wasn't stays, in red. */
 #saved {
-  margin-top: auto;
-  font-size: 11px;
-  color: var(--muted);
+  position: fixed;
+  right: 24px;
+  bottom: 16px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 220px);
+  padding: 4px 12px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--card);
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.14);
+  font-size: 12px;
   opacity: 0;
-  transition: opacity 0.3s;
+  transform: translateY(6px);
+  transition: opacity 0.2s, transform 0.2s;
+  pointer-events: none;
 }
 
 #saved.show {
   opacity: 1;
+  transform: none;
+}
+
+#saved.bad {
+  border-color: var(--bad);
+  color: var(--bad);
+  pointer-events: auto;
+}
+
+#saved button {
+  padding: 1px 9px;
+  font-size: 12px;
+}
+
+#saved button[hidden] {
+  display: none;
 }
 
 /* ---------------------------------------------------------------- content */
@@ -226,7 +260,8 @@ main {
   overflow-y: auto;
   /* Same content width whether or not the tab scrolls. */
   scrollbar-gutter: stable;
-  padding: 18px 22px 28px;
+  /* Room at the end for the save status (#saved) not to cover what is last. */
+  padding: 18px 22px 52px;
 }
 
 section {
@@ -286,6 +321,18 @@ h3 {
   display: none;
 }
 
+/* Of no use until another switch is on (data-needs in settings.js): greyed, out of reach,
+   and saying which switch. */
+.off > :not(.text, .needs),
+.off .text > :not(.needs) {
+  opacity: 0.45;
+}
+
+.needs {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .row + .row,
 .list + .row,
 .row + .list {
@@ -300,7 +347,7 @@ h3 {
 }
 
 .text small:empty,
-.text small:has(> a[hidden]:only-child) {
+.text small:has(> .link[hidden]:only-child) {
   display: none;
 }
 
@@ -408,9 +455,11 @@ input[type="number"]::-webkit-inner-spin-button {
 /* Buttons: one look for each weight, the same on every page.
    - button: an ordinary action; solid, with the pixel shadow.
    - .primary: what a place is there for (保存, 安装); filled in the pet's orange.
-   - .danger: deletes; red, and filled red once armed (asked to click again).
+   - .danger: deletes; red. What can't be brought back is asked about first (askFirst).
    - .ghost: a quiet one beside those (取消, 恢复默认, 撤销); only text until hovered.
    - .new: adds something new (＋ 添加…); the only dashed border, as an empty slot has.
+   - .link: goes somewhere instead of doing something (去申请 ↗, 改 API 地址); underlined
+     text, the one look a link has on these pages.
    Two more only lay one out: .wide, as wide as the cards, under them; .icon, an icon alone. */
 button {
   font: inherit;
@@ -439,12 +488,12 @@ button:disabled:active {
 }
 
 button.primary {
-  background: var(--clawd);
+  background: var(--clawd-deep);
   color: #fff;
 }
 
 button.primary:hover:not(:disabled) {
-  background: #d4703f;
+  background: #9a4420;
 }
 
 button.ghost,
@@ -476,7 +525,7 @@ button.new {
 button.new:hover:not(:disabled) {
   border-color: var(--clawd);
   background: #fff;
-  color: var(--clawd);
+  color: var(--clawd-deep);
 }
 
 /* A button as wide as the cards, under them. */
@@ -504,6 +553,34 @@ button.icon {
 button.icon:hover {
   background: #e5533d;
   color: #fff;
+}
+
+/* The back links in the headings look the same. */
+button.link,
+a.back {
+  padding: 0;
+  border: none;
+  border-radius: 2px;
+  background: none;
+  box-shadow: none;
+  color: var(--clawd-deep);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+button.link:hover,
+a.back:hover {
+  color: #8a3c1b;
+}
+
+button.link:active {
+  transform: none;
+  box-shadow: none;
+}
+
+button.link[hidden] {
+  display: none;
 }
 
 /* An X out of two bars, in the text color. */
@@ -578,8 +655,23 @@ button.icon:hover {
   overflow: hidden;
 }
 
+/* Out of sight, not out of reach: Tab comes to the group and the arrows pick in it. */
+.segmented label {
+  position: relative;
+}
+
 .segmented input {
-  display: none;
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.segmented input:focus-visible + span {
+  outline: 2px solid var(--ink);
+  outline-offset: -5px;
+  border-radius: 4px;
 }
 
 .segmented span {
@@ -593,7 +685,7 @@ button.icon:hover {
 }
 
 .segmented input:checked + span {
-  background: var(--clawd);
+  background: var(--clawd-deep);
   color: #fff;
 }
 
@@ -625,7 +717,7 @@ select.native {
 }
 
 .dropdown:hover {
-  background: #fffaf5;
+  background: var(--paper);
 }
 
 .dropdown:active {
@@ -705,12 +797,12 @@ select.native {
 }
 
 .dropdown-item.selected {
-  background: var(--clawd);
+  background: var(--clawd-deep);
   color: #fff;
 }
 
 .dropdown-item.selected.marked {
-  background: #d06a3a;
+  background: #9a4420;
 }
 
 .dropdown-list::-webkit-scrollbar {
@@ -749,10 +841,70 @@ select.native {
 
 .error {
   padding: 8px 14px;
-  color: #c0392b;
+  color: var(--bad);
   border-top: 1px solid var(--line);
   user-select: text;
   -webkit-user-select: text;
+}
+
+/* Asks before something that can't be brought back (askFirst in settings.js). */
+#confirm {
+  width: 340px;
+  padding: 16px 18px 14px;
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 3px 3px 0 rgba(0, 0, 0, 0.14);
+  color: var(--ink);
+}
+
+#confirm::backdrop {
+  background: rgba(43, 43, 43, 0.28);
+}
+
+#confirm b {
+  font-size: 14px;
+}
+
+#confirm p {
+  margin: 8px 0 16px;
+  color: var(--muted);
+  line-height: 1.6;
+  white-space: pre-line;
+}
+
+#confirm .persona-foot {
+  justify-content: flex-end;
+}
+
+/* What is new in an update, from its release notes (markdown.js). */
+#update-notes {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+#update-notes :is(p, ul, ol, blockquote) {
+  margin: 0 0 6px;
+}
+
+#update-notes :is(ul, ol) {
+  padding-left: 20px;
+}
+
+#update-notes .h {
+  margin: 10px 0 4px;
+  color: var(--ink);
+  font-weight: bold;
+}
+
+#update-notes a {
+  color: var(--clawd-deep);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+#update-notes .code-copy {
+  display: none;
 }
 
 /* ---- permission hotkeys: each combo in a key capture of its own (settings.js) */
@@ -794,7 +946,7 @@ select.native {
 }
 
 .keys:hover {
-  background: #fffaf5;
+  background: var(--paper);
 }
 
 .keys:active {
@@ -834,7 +986,7 @@ select.native {
 }
 
 .keys .waiting {
-  color: var(--clawd);
+  color: var(--clawd-deep);
   font-size: 12px;
 }
 
@@ -853,12 +1005,12 @@ select.native {
 }
 
 .keys.taken:not(.capturing) {
-  border-color: #c0392b;
+  border-color: var(--bad);
 }
 
 .keys.taken:not(.capturing) kbd {
-  border-color: #c0392b;
-  color: #c0392b;
+  border-color: var(--bad);
+  color: var(--bad);
 }
 
 /* ---------------------------------------------------------------- lists */
@@ -893,6 +1045,13 @@ select.native {
 
 .item .grow {
   flex: 1;
+}
+
+/* A sleep window's name: 午睡 or 夜里. */
+.item .name {
+  width: 30px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .capsules {
@@ -944,6 +1103,34 @@ select.native {
 }
 
 .fold.open .chevron {
+  margin-top: 3px;
+  transform: rotate(-135deg);
+}
+
+/* What folds open (<details>) does so under the same chevron, at the right end. */
+:is(.prompt-others, .prompt-group, .memory-before) > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+}
+
+:is(.prompt-others, .prompt-group, .memory-before) > summary::-webkit-details-marker {
+  display: none;
+}
+
+:is(.prompt-others, .prompt-group, .memory-before) > summary::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: -4px 6px 0 auto;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+
+:is(.prompt-others, .prompt-group, .memory-before)[open] > summary::after {
   margin-top: 3px;
   transform: rotate(-135deg);
 }
@@ -1040,7 +1227,7 @@ select.native {
 
 #have {
   font-size: 20px;
-  color: var(--clawd);
+  color: var(--clawd-deep);
 }
 
 .tally small {
@@ -1102,7 +1289,7 @@ select.native {
   font-style: normal;
   font-size: 11px;
   font-weight: bold;
-  color: var(--clawd);
+  color: var(--clawd-deep);
 }
 
 #collect-filter input:checked + span em {
@@ -1145,7 +1332,7 @@ select.native {
 }
 
 #themes button.done small {
-  color: var(--clawd);
+  color: var(--clawd-deep);
   font-weight: bold;
 }
 
@@ -1174,6 +1361,12 @@ select.native {
   width: 80px;
   height: 80px;
   image-rendering: pixelated;
+}
+
+/* A blank square until its frame is drawn (scrolled near, and decoded). */
+.tile:not(.drawn) canvas {
+  border-radius: 6px;
+  background: #f3ede4;
 }
 
 /* The moving one over the still frame, while the mouse is on it. */
@@ -1220,7 +1413,7 @@ select.native {
   right: 4px;
   padding: 0 4px;
   border-radius: 4px;
-  background: var(--clawd);
+  background: var(--clawd-deep);
   color: #fff;
   font-size: 9px;
   font-style: normal;
@@ -1366,11 +1559,6 @@ input.wide,
   box-shadow: none;
 }
 
-.vault-saved .vault-remove.armed {
-  background: #c0392b;
-  color: #fff;
-}
-
 /* A padlock: a shackle over a body with a keyhole, in the pet's orange. */
 .glyph-lock {
   position: relative;
@@ -1405,17 +1593,6 @@ input.wide,
 }
 
 #ai-exa-key-row[hidden] + .vault-warn {
-  display: none;
-}
-
-a.link {
-  color: var(--clawd);
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-a.link[hidden] {
   display: none;
 }
 
@@ -1492,7 +1669,7 @@ a.link[hidden] {
 }
 
 #ai-reasoning input:checked + span {
-  background: var(--clawd);
+  background: var(--clawd-deep);
 }
 
 #ai-reasoning label + label span {
@@ -1504,13 +1681,13 @@ a.link[hidden] {
 }
 
 .bad {
-  color: #c0392b;
+  color: var(--bad);
 }
 
 /* ---- personas */
 
 .personas button.active {
-  background: var(--clawd);
+  background: var(--clawd-deep);
   border-color: var(--ink);
   color: #fff;
 }
@@ -1558,6 +1735,25 @@ a.link[hidden] {
   border-color: var(--clawd);
 }
 
+/* A group of the parts, folded until opened. */
+.prompt-group > summary {
+  padding: 11px 14px;
+  cursor: pointer;
+}
+
+.prompt-group > summary small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.prompt-group[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+.prompt-group > .hint {
+  margin: 10px 14px 0;
+}
+
 /* The parts of the prompt for other cases than the settings make now: folded under the rest. */
 .prompt-others > summary {
   padding: 9px 14px;
@@ -1585,16 +1781,38 @@ a.link[hidden] {
   padding: 0 6px;
   border-radius: 999px;
   background: var(--clawd-soft);
-  color: var(--clawd);
+  color: var(--clawd-deep);
   font-size: 11px;
   font-weight: normal;
 }
 
+/* As tall as the text in it: the page scrolls, not each box. */
 .prompt-part > textarea {
   margin: 6px 0 4px;
+  field-sizing: content;
+  resize: none;
 }
 
 #prompts-retired[hidden] {
+  display: none;
+}
+
+.prompts-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.prompts-head .hint {
+  flex: 1;
+}
+
+.prompts-head button {
+  flex: none;
+  margin-top: -4px;
+}
+
+.prompts-head button[hidden] {
   display: none;
 }
 
@@ -1641,8 +1859,6 @@ a.back {
   margin-right: 6px;
   font-size: 13px;
   font-weight: normal;
-  color: var(--clawd);
-  cursor: pointer;
 }
 
 /* ---- memory */
@@ -1655,7 +1871,7 @@ a.back {
 #memory-known em {
   margin: 0 2px;
   font-style: normal;
-  color: var(--clawd);
+  color: var(--clawd-deep);
 }
 
 .memory-milestones {
@@ -1739,11 +1955,6 @@ a.back {
   fill: currentColor;
 }
 
-.memory-acts button.armed {
-  background: #c0392b;
-  color: #fff;
-}
-
 /* Editing and adding aren't deleting: not red. */
 .memory-acts button.edit:hover {
   background: var(--clawd);
@@ -1779,7 +1990,7 @@ a.back {
   padding: 0 8px;
   border-radius: 999px;
   background: var(--clawd-soft);
-  color: var(--clawd);
+  color: var(--clawd-deep);
   font-size: 11px;
   font-style: normal;
   font-weight: bold;
@@ -1880,7 +2091,7 @@ a.back {
 
 #memory-text-note.over,
 #memory-new-note.over {
-  color: #c0392b;
+  color: var(--bad);
 }
 
 .memory-before > summary {
@@ -1987,7 +2198,7 @@ a.back {
 }
 
 .memory-notice.failed {
-  color: #c0392b;
+  color: var(--bad);
 }
 
 .memory-notice b {
@@ -1995,19 +2206,7 @@ a.back {
   color: var(--ink);
 }
 
-/* Where the change was made: opens that note. */
-.memory-notice a {
-  color: var(--ink);
-  text-decoration: underline dotted var(--muted);
-  text-underline-offset: 3px;
-  cursor: pointer;
-}
-
-.memory-notice a:hover {
-  color: var(--clawd);
-}
-
-.memory-notice button {
+.memory-notice button:not(.link) {
   flex: none;
   padding: 1px 9px;
   font-size: 12px;
@@ -2146,18 +2345,12 @@ a.back {
 }
 
 button.danger {
-  border-color: #c0392b;
-  color: #c0392b;
+  border-color: var(--bad);
+  color: var(--bad);
 }
 
-button.danger:not(.armed, :disabled):hover {
+button.danger:not(:disabled):hover {
   background: #fbe9e7;
-}
-
-/* Asks for a second click before deleting. */
-button.danger.armed {
-  background: #c0392b;
-  color: #fff;
 }
 
 #prompts-toggle.open .chevron {
@@ -2386,7 +2579,7 @@ button.danger.armed {
 }
 
 .heat .day.today {
-  color: var(--clawd);
+  color: var(--clawd-deep);
   font-weight: bold;
 }
 
@@ -2428,7 +2621,7 @@ button.danger.armed {
 
 .hours .n {
   height: 14px;
-  color: var(--clawd);
+  color: var(--clawd-deep);
   font-size: 11px;
   font-weight: bold;
   text-align: center;
