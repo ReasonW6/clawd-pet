@@ -1,14 +1,19 @@
 // With the AI chat on, a double click opens a box above the pet for talking to a model
 // (src-tauri/src/ai.rs); while the chat is open a single click opens it again. The
-// bubbles stack up from the pet, two at most: the user's message on the right, the
-// reply on the left. A sent message floats off once its reply is in, and the last
-// reply once the next message goes out. The conversation lives here only until the
-// chat is closed.
+// bubbles stack up from the pet: the user's message on the right, the reply on the
+// left. Following the chat as it goes, two are up at most: a sent message floats off
+// once its reply is in, and the last reply once the next message goes out. The wheel
+// over the bubbles looks back through the whole chat a turn (a question and its reply)
+// at a time, with half of the bubble either side of it faded in. A bubble can be
+// copied, and a message edited and sent again, which stops the reply under way and
+// drops what came after the message. The conversation lives here only until the chat
+// is closed.
 //
 // Every bubble moves on springs rather than CSS transitions, so that a bubble pushed
 // again mid-flight carries on smoothly from wherever it is.
 
 import { MIN, now, pick, el, clamp } from "./util.js";
+import { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds } from "./thread.js";
 
 const { invoke } = window.__TAURI__.core;
 const chatEl = document.getElementById("chat");
@@ -36,8 +41,28 @@ const TAIL_REACH = 48;
 const TAIL_INSET = 30;
 /** How far a bubble may reach across the pet's middle; one wider grows out on its own side. */
 const CHAT_REACH = 70;
+/** How much of the bubble either side of the turn on show is in: half of it, within these. */
+const PEEK_MIN = 18;
+const PEEK_MAX = 36;
+/** How faint those halves are. */
+const PEEK_FADE = 0.55;
+/** Wheel travel (px) for a step through the chat; a mouse wheel's notch goes well past it. */
+const WHEEL_STEP = 50;
+/** After a step the wheel waits this long, so that a flick doesn't fly through the chat. */
+const WHEEL_REST_MS = 150;
+/** Scrolled to the end of a long reply (or of the box), the wheel goes on to step through
+ *  the chat only once it has paused this long. */
+const WHEEL_LATCH_MS = 250;
+/** However long a touchpad's flick coasts on, after this long since its step the wheel
+ *  can step again. */
+const WHEEL_FLICK_MS = 1000;
+/** Bubbles a chat keeps to look back through; the oldest turns go past this. */
+const CHAT_ITEMS_MAX = 80;
 let pet = null;
-export let chat = null; // { seq, req, history: [{ role, text, tail }], stack: [msg] top to bottom, phase, reply, quietSince }
+// items: every bubble of the chat, oldest first; stack: those up while following the chat,
+// top to bottom; browse: the turn on show while looking back, null while following;
+// editing: a message being edited; folded: the last of the items that went into a summary.
+export let chat = null; // { seq, req, history: [{ role, text, tail }], items, stack, browse, editing, folded, phase, reply, quietSince, ... }
 let chatReq = 0;
 /** Numbers the chats, for the pages the backend lets each one open. From the time, so
  * that a reloaded page doesn't count from 1 again into a chat the backend still keeps. */
@@ -76,6 +101,9 @@ const tailSvg = (side, shadowX) =>
 const TAIL_LEFT = tailSvg("left", 2);
 const TAIL_RIGHT = tailSvg("right", -2);
 const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg>';
+const COPY_ICON =
+  '<svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.2A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7"/></svg><svg class="i-ok" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>';
+const EDIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.2 2.8a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L6 13H3v-3z"/><path d="M9 4l3 3"/></svg>';
 
 /** `opener`: what the pet said to start the chat, when it brought something up. */
 export function openChat(opener = "") {
@@ -86,14 +114,25 @@ export function openChat(opener = "") {
   // to go over once it closes; searched: it went online at some point. today, day: the day
   // it started, which stays what the model is told.
   const started = { today: pet.todayText(), day: pet.memDay(), saidAt: 0 };
-  chat = { seq: ++chatSeq, req: 0, history: [], stack: [], phase: "idle", reply: null, quietSince: now(), looked: false, opener, log: [], searched: false, ...started };
-  if (opener) addMsg("ai").body.append(el("div", "text", opener));
+  const thread = { items: [], stack: [], browse: null, went: "near", editing: null, folded: -1, letGo: null, hadBox: false };
+  chat = { seq: ++chatSeq, req: 0, history: [], ...thread, phase: "idle", reply: null, quietSince: now(), looked: false, opener, log: [], searched: false, ...started };
+  if (opener) {
+    const m = addMsg("ai");
+    m.full = opener;
+    m.body.append(el("div", "text", opener));
+  }
   openCompose();
 }
 
 /** A click on the pet while the chat is open. */
 export function chatPoke() {
-  const compose = chat.stack.find((m) => m.kind === "compose");
+  // Back to the chat as it goes, unless a message further back is being edited.
+  if (chat.browse !== null && !chat.editing) {
+    chat.browse = null;
+    chat.went = "near";
+    layoutChat();
+  }
+  const compose = composing();
   if (compose) return focusCompose(compose);
   if (chat.phase === "waiting" || chat.phase === "typing") {
     // Busy answering: the reply just gives a little wobble.
@@ -136,17 +175,19 @@ function clock() {
   return today === chat.today ? time : `${today} ${time}`;
 }
 
+/** Gives back the entry, for the bubble to keep (an edit cuts the log back to it). */
 function logChat(role, text) {
-  chat.log.push({ role, text });
+  const entry = { role, text };
+  chat.log.push(entry);
   if (chat.log.length > CHAT_LOG_MAX) chat.log.splice(0, chat.log.length - CHAT_LOG_MAX);
+  return entry;
 }
 
 export function closeChat() {
   if (!chat) return;
   reflectChat();
   invoke("ai_cancel");
-  for (const m of chat.stack) leave(m, "down");
-  if (chat.standby) leave(chat.standby, "down");
+  for (const m of msgs) if (!m.gone) leave(m, "down");
   typing.clear();
   chat = null;
   pet.render();
@@ -170,6 +211,17 @@ function addMsg(kind, standby = false) {
     };
     node.append(x);
   }
+  node.append(actions(m));
+  // Half a bubble past the turn on show: a click steps the chat on to it.
+  node.addEventListener("click", (e) => {
+    if (m.peek && !e.target.closest("button, a")) browseBy(m.peek === "far" ? -1 : 1);
+  });
+  // The copy and edit buttons show with the cursor on the bubble, and take clicks only
+  // then. Not by :hover, which stays on when a quick flick away turns the window
+  // click-through before the page sees the cursor leave (cursorOut).
+  node.addEventListener("pointerenter", () => hover(m, true));
+  node.addEventListener("pointermove", () => hover(m, true));
+  node.addEventListener("pointerleave", () => hover(m, false));
   chatEl.append(node);
   msgs.add(m);
   if (standby) {
@@ -181,7 +233,88 @@ function addMsg(kind, standby = false) {
   } else {
     chat.stack.push(m);
   }
+  if (kind === "ai") chat.items.push(m);
   return m;
+}
+
+/** The cursor came onto bubble `m`, or went off it. */
+function hover(m, on) {
+  if (m.el.classList.contains("hover") === on) return;
+  m.el.classList.toggle("hover", on);
+  pet.queueHitRects();
+}
+
+/** The cursor left everywhere on the window that takes clicks (main.rs), so it is on no
+ *  bubble, whatever the page last saw. */
+export function cursorOut() {
+  let any = false;
+  for (const m of msgs) any = m.el.classList.contains("hover") || any;
+  if (!any) return;
+  for (const m of msgs) m.el.classList.remove("hover");
+  pet.queueHitRects();
+}
+
+/** The copy and edit buttons on a bubble's lower edge; edit is on the user's own only. */
+function actions(m) {
+  const box = el("div", "acts");
+  // A click leaves the focus where it was: on a button, it would keep the buttons up
+  // (:focus-within) and keys typed next out of the chat.
+  box.addEventListener("mousedown", (e) => e.preventDefault());
+  const copy = el("button", "copy");
+  copy.title = "复制";
+  copy.innerHTML = COPY_ICON;
+  copy.onclick = (e) => {
+    e.stopPropagation();
+    copyMsg(m, copy);
+  };
+  const edit = el("button", "edit");
+  edit.title = "编辑后重新发送";
+  edit.innerHTML = EDIT_ICON;
+  edit.onclick = (e) => {
+    e.stopPropagation();
+    editMsg(m);
+  };
+  box.append(copy, edit);
+  return box;
+}
+
+/** What the copy button copies: the message, or the reply's Markdown as it came. */
+function copyText(m) {
+  if (m.kind === "me") return m.words;
+  return (m.kind === "ai" && !m.error && m.full?.trim()) || "";
+}
+
+async function copyMsg(m, button) {
+  const text = copyText(m);
+  if (!text) return;
+  // The clipboard is only for the page in front.
+  await invoke("chat_focus");
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    if (!copyByHand(text)) return;
+  }
+  button.classList.add("done");
+  button.title = "已复制";
+  clearTimeout(button.doneTimer);
+  button.doneTimer = setTimeout(() => {
+    button.classList.remove("done");
+    button.title = "复制";
+  }, 1200);
+}
+
+/** The old way, for a page the clipboard API turns down: through a selected text box. */
+function copyByHand(text) {
+  const was = document.activeElement;
+  const t = el("textarea");
+  t.value = text;
+  t.style.cssText = "position: fixed; opacity: 0";
+  document.body.append(t);
+  t.select();
+  const ok = document.execCommand("copy");
+  t.remove();
+  was?.focus?.({ preventScroll: true });
+  return ok;
 }
 
 /**
@@ -191,15 +324,31 @@ function addMsg(kind, standby = false) {
  */
 function openCompose(standby = false) {
   const m = addMsg("compose", standby);
+  fillCompose(m, "");
+  if (standby) {
+    placeStandby(m);
+    m.input.focus({ preventScroll: true });
+    return m;
+  }
+  layoutChat();
+  focusCompose(m);
+  pet.render();
+  return m;
+}
+
+/** Puts a text box with `text` in it and a send button into `m`: the box for the next
+ *  message, or a message being edited. */
+function fillCompose(m, text) {
   const input = document.createElement("textarea");
   input.rows = 1;
   input.spellcheck = false;
   input.placeholder = `说点什么${pet.nick()}…（Enter 发送）`;
+  input.value = text;
   const send = el("button", "send");
   send.title = "发送（Enter）";
-  send.disabled = true;
+  send.disabled = !text.trim();
   send.innerHTML = SEND_ICON;
-  m.body.append(input, send);
+  m.body.replaceChildren(input, send);
   m.input = input;
   input.addEventListener("input", () => {
     wakeCompose(m);
@@ -230,6 +379,7 @@ function openCompose(standby = false) {
       e.preventDefault();
       e.stopPropagation(); // not on to the page, where Esc closes the whole chat
       if (m.standby) closeChat();
+      else if (m === chat.editing) endEdit(m);
       else dropCompose(m);
     } else if (e.key === "Tab" && m.standby) {
       e.preventDefault(); // nothing to move on to in a box nobody can see
@@ -237,15 +387,51 @@ function openCompose(standby = false) {
   });
   send.onclick = () => sendChat(m);
   fitInput(m);
-  if (standby) {
-    placeStandby(m);
-    input.focus({ preventScroll: true });
-    return m;
+}
+
+/** The box being typed into on show: the one for the next message, or a message being edited. */
+const composing = () => chat.editing || chat.stack.find((m) => m.kind === "compose");
+
+/** The user's message `m` turns back into the box with it in, to be changed and sent again
+ *  (sendChat drops what came after it then). The reply under way stops straight away.
+ *  Esc puts the message back as it was. */
+function editMsg(m) {
+  if (!chat || chat.editing || m.kind !== "me" || chatEl.classList.contains("away")) return;
+  chat.editing = m;
+  // Its reply just in, the message was about to float off: it stays, being edited now.
+  if (chat.letGo?.asked === m) {
+    clearTimeout(chat.letGo.timer);
+    chat.letGo = null;
   }
+  // A box for the next message on show comes back if the edit is let go.
+  chat.hadBox = chat.stack.some((x) => x.kind === "compose");
+  stopReply();
+  // One box at a time: the one for the next message goes.
+  for (const box of [chat.standby, ...chat.stack.filter((x) => x.kind === "compose")]) if (box) leave(box, "down");
+  chat.standby = null;
+  chat.stack = chat.stack.filter((x) => x.kind !== "compose");
+  m.kind = "compose";
+  m.el.classList.replace("me", "compose");
+  fillCompose(m, m.words);
   layoutChat();
-  focusCompose(m);
+  focusCompose(m).then(() => m.input?.setSelectionRange(m.words.length, m.words.length));
   pet.render();
-  return m;
+}
+
+/** Esc in a message being edited: it goes back to what it said. */
+function endEdit(m) {
+  chat.editing = null;
+  m.kind = "me";
+  m.el.classList.replace("compose", "me");
+  m.input = null;
+  m.body.replaceChildren(el("div", "text", m.words));
+  layoutChat();
+  // The box for the next message is back as it was before the edit: on show, or unseen,
+  // waiting for the first key typed.
+  chat.attended = document.hasFocus();
+  if (chat.hadBox) openCompose();
+  else if (chat.attended && !chat.standby) openCompose(true);
+  pet.render();
 }
 
 /** Puts a standby box where it will pop up, so an input method's candidates show beside it. */
@@ -323,11 +509,29 @@ function sendChat(m) {
   // Sent with the pet in front: typing on after the reply carries on the chat, as long
   // as the focus stays.
   chat.attended = true;
-  // The last reply floats off...
-  for (const x of chat.stack) if (x !== m) leave(x, "up");
+  if (m === chat.editing) {
+    // An earlier message, edited: the chat goes back to before it, and what came after it goes.
+    const i = chat.items.indexOf(m);
+    chat.history = cutAt(chat.history, chat.items, i, "said", chat.folded);
+    chat.log = cutAt(chat.log, chat.items, i, "logged");
+    if (i <= chat.folded) chat.folded = -1; // the summary went with it
+    for (const x of chat.items.splice(i + 1)) leave(x, "down");
+    chat.editing = null;
+    // The time may have been said with a message that went.
+    chat.saidAt = 0;
+  } else {
+    chat.items.push(m);
+    // A long chat lets go of its oldest turns, which can't be edited or looked back at then.
+    const n = trimCount(chat.items, asks, CHAT_ITEMS_MAX);
+    chat.items.splice(0, n);
+    chat.folded = Math.max(-1, chat.folded - n);
+  }
+  // Back to the chat as it goes: the last reply floats off (layoutChat)...
+  chat.browse = null;
   chat.stack = [m];
   // ...the box turns into the message, moving over to the right...
   m.kind = "me";
+  m.words = text;
   m.el.className = "msg me";
   m.el.querySelector(".x")?.remove();
   m.input = null;
@@ -340,8 +544,9 @@ function sendChat(m) {
   // Once a chat, even if its first question goes unanswered and out of the log.
   if (!chat.counted) pet.remember("chat");
   chat.counted = true;
-  logChat("user", text);
+  m.logged = logChat("user", text);
   const asked = { role: "user", text };
+  m.said = asked;
   chat.history.push(asked);
   if (chat.history.length > CHAT_HISTORY * 1.5) chat.history = chat.history.slice(-CHAT_HISTORY);
   while (chat.history[0]?.role !== "user") chat.history.shift();
@@ -387,7 +592,9 @@ function chipFor(r) {
   const web = ["search", "link", "read"].map((how) => webWords(r, how));
   const set = r.set && "⚙️ 改了设置";
   const short = { busy: "🗜️ 聊得太长，压缩一下…", answering: "🗜️ 压缩好了，接着回答…", done: "🗜️ 压缩了太长的内容" }[r.short];
-  return [short, sight, ...web, set].filter(Boolean).join(" · ");
+  // Stopped halfway, it isn't kept as said (finishReply): the model won't know of it.
+  const stop = r.stopped && "✋ 停下了，这轮没记下";
+  return [short, sight, ...web, set, stop].filter(Boolean).join(" · ");
 }
 
 /** One way of going online ("search", "link", "read") in a few words: which time it is
@@ -481,6 +688,11 @@ export function onAi({ id, kind, text }) {
   } else if (kind === "short") {
     // What was said was too long for the model, so the chat goes on with this instead.
     chat.history = text;
+    // What came before this question is a summary now: an edit further back starts the
+    // chat over (cutAt), one of this question goes back to just before its entry.
+    const asked = chat.items.indexOf(r) - 1;
+    chat.folded = asked - 1;
+    if (chat.items[asked]) chat.items[asked].said = text.findLast((h) => h.role === "user");
     r.short = "done";
     setChip(r, chipFor(r));
   } else if (kind === "done" || kind === "error") {
@@ -562,7 +774,7 @@ function finishReply(r) {
     chat.history.pop(); // the question goes unanswered
     chat.log.pop(); // nor is it gone over for memory
     chat.saidAt = 0; // and the time may have gone with it
-    const err = el("div", "err", r.error || "唔…一时不知道说啥了");
+    const err = el("div", r.stopped ? "err stopped" : "err", r.error || (r.stopped ? "✋ 停下了" : "唔…一时不知道说啥了"));
     if (r.error) {
       const fix = el("a", "", "去设置看看");
       fix.onclick = () => invoke("open_settings");
@@ -570,32 +782,64 @@ function finishReply(r) {
       pet.playOnce(pick(ANIMS.toolError), { force: true, minMs: 1500 });
     }
     r.body.replaceChildren(err);
-  } else if (r.refused) {
-    chat.history.pop(); // declined: neither the question nor what it said goes on as context
+  } else if (!replyKept(r)) {
+    // Declined, or stopped halfway (cut off, it may have been the model still thinking):
+    // neither the question nor what it said goes on as context, nor to memory.
+    chat.history.pop();
     chat.log.pop();
     chat.saidAt = 0;
   } else {
-    chat.history.push({ role: "assistant", text: r.full.trim() });
-    logChat("assistant", r.full.trim());
+    r.said = { role: "assistant", text: r.full.trim() };
+    chat.history.push(r.said);
+    r.logged = logChat("assistant", r.full.trim());
   }
   chat.phase = "idle";
   // Typing straight away carries on the chat, unless the focus went elsewhere at any
   // point since the message was sent, or text in the reply is being selected.
-  if (chat.attended && document.hasFocus() && getSelection().isCollapsed && !chat.standby) openCompose(true);
+  if (chat.attended && document.hasFocus() && getSelection().isCollapsed && !chat.standby && !chat.editing) openCompose(true);
+  // Stopped for an edit of its message, which stays up, as it was, if the edit is let go.
   const asked = chat.stack.find((m) => m.kind === "me");
-  setTimeout(() => {
-    if (!chat || !chat.stack.includes(asked)) return;
-    leave(asked, "up");
+  if (asked === chat.editing) return pet.render();
+  // Kept, so that an edit of it in the meantime keeps it up (editMsg).
+  const timer = setTimeout(() => {
+    if (!chat || chat.letGo?.timer !== timer) return;
+    chat.letGo = null;
+    if (!chat.stack.includes(asked) || asked === chat.editing) return;
     chat.stack = chat.stack.filter((m) => m !== asked);
     layoutChat();
   }, 450);
+  chat.letGo = { timer, asked };
   pet.render();
 }
 
-/** Off it goes: floating up, or back down into the pet. */
+/** The reply under way stops where it is, keeping what has come of it. */
+function stopReply() {
+  const r = chat.reply;
+  if (!r || r.finished) return;
+  if (!r.ended) {
+    invoke("ai_cancel");
+    chat.req = ++chatReq; // whatever is still on its way from it is let go
+    r.ended = r.stopped = true;
+    for (const w of r.web) if (w.state === "busy") w.state = "fail";
+    if (r.short === "busy" || r.short === "answering") r.short = null;
+  }
+  // What has come in shows all at once.
+  typing.delete(r);
+  if (r.text) {
+    r.shown = r.full;
+    r.buffer = "";
+    showReply(r);
+    if (r.stopped) setChip(r, chipFor(r));
+  }
+  finishReply(r);
+}
+
+/** Off it goes: floating up past the rest, sliding down towards the pet as the chat is
+ *  looked back through, or back down into the pet. One still in the chat can come back. */
 function leave(m, way) {
   m.gone = true;
   m.el.classList.add("gone");
+  m.el.classList.remove("hover"); // out of the DOM, it wouldn't hear the cursor leave
   if (!m.sp) {
     m.el.remove();
     msgs.delete(m);
@@ -603,6 +847,9 @@ function leave(m, way) {
   }
   if (way === "up") {
     m.sp.y.to += 24;
+    m.sp.s.to = 0.92;
+  } else if (way === "near") {
+    m.sp.y.to -= 24;
     m.sp.s.to = 0.92;
   } else {
     m.sp.y.to = -20;
@@ -626,38 +873,123 @@ export function fitChat() {
   layoutChat();
 }
 
-/** Where each bubble should be, from the bottom up, given what is in it now. */
+/** Whether a bubble is the user's: a message, or one being edited. */
+const asks = (m) => m.kind === "me" || m === chat.editing;
+
+/** Where a bubble comes in the chat; the box for the next message is after all of it. */
+function order(m) {
+  const i = chat.items.indexOf(m);
+  return i < 0 ? Infinity : i;
+}
+
+/** The bubbles on show, oldest first: following the chat, those up as it goes; looking
+ *  back, a turn with half of the bubble either side of it (`peek`: "far" the older one,
+ *  "near" the newer), and the box for the next message under them. */
+function onShow() {
+  const turns = chat.browse === null ? [] : turnsOf(chat.items, asks);
+  const k = chat.browse;
+  if (!turns[k]) {
+    chat.browse = null;
+    return chat.stack.map((m) => ({ m }));
+  }
+  const list = turns[k].map((m) => ({ m }));
+  if (k > 0) list.unshift({ m: turns[k - 1].at(-1), peek: "far" });
+  if (k + 1 < turns.length) list.push({ m: turns[k + 1][0], peek: "near" });
+  const box = chat.stack.find((m) => m.kind === "compose");
+  if (box) list.push({ m: box });
+  return list;
+}
+
+/** One turn back through the chat (`dir` -1) or on (1). */
+function browseBy(dir) {
+  chat.quietSince = now();
+  const turns = turnsOf(chat.items, asks);
+  const whole = turns.length > 0 && turns.at(-1).every((m) => chat.stack.includes(m));
+  // Not while a message is being edited: it would go out of sight with the box focused.
+  const to = chat.editing ? undefined : stepTurn(chat.browse, dir, turns.length, whole);
+  if (to === undefined) return nudge(dir);
+  chat.browse = to;
+  chat.went = dir < 0 ? "far" : "near";
+  layoutChat();
+}
+
+/** No further that way: the bubbles give a little tug and settle back. */
+function nudge(dir) {
+  for (const m of msgs) if (m.sp && !m.gone) m.sp.y.vel += dir * 70;
+  animate();
+}
+
+/** Where each bubble should be, from the pet out, given what is in it now. */
 export function layoutChat() {
   if (!chat) return;
-  for (const m of chat.stack) {
+  const list = onShow();
+  const on = new Set(list.map((e) => e.m));
+  const first = list.length ? order(list[0].m) : Infinity;
+  for (const m of msgs) if (!m.gone && !m.standby && !on.has(m)) leave(m, order(m) < first ? "up" : "near");
+  if (!list.length) return animate();
+  // What comes back on show comes in from beyond what stays: from further up the chat or
+  // further down it, or, with nothing staying, from the way it was stepped through.
+  const staying = list.filter((e) => e.m.el.isConnected && !e.m.gone).map((e) => order(e.m)).filter(Number.isFinite);
+  const top = Math.min(...staying);
+  for (const { m, peek } of list) {
+    if (m.gone) {
+      // Back before it was quite gone: on from wherever it got to.
+      m.gone = false;
+      m.el.classList.remove("gone");
+    }
+    if (!m.el.isConnected) {
+      chatEl.append(m.el);
+      msgs.add(m);
+      m.sp = null;
+      m.enter = staying.length ? (order(m) < top ? "far" : "near") : chat.went;
+      if (m.text) showReply(m); // a formula's script may have loaded while it was away
+    }
+    m.peek = peek || null;
     m.nw = Math.ceil(m.body.offsetWidth) + 2 * CARD_BORDER;
     m.nh = Math.ceil(m.body.offsetHeight) + 2 * CARD_BORDER;
+    m.vh = peek ? clamp(Math.round(m.nh / 2), PEEK_MIN, PEEK_MAX) : m.nh;
   }
-  const total = chat.stack.reduce((sum, m) => sum + m.nh + CHAT_GAP, -CHAT_GAP);
+  const total = list.reduce((sum, e) => sum + e.m.vh + CHAT_GAP, -CHAT_GAP);
   pet.pickSide(chatEl, total + CHAT_TOP_ROOM);
+  const below = chatEl.classList.contains("below");
   const width = chatEl.clientWidth;
   const height = chatEl.clientHeight;
   chatWidth = width;
-  // One close button, on the top bubble that has one; one tail, on the bubble next to the pet.
-  const closer = chat.stack.find((m) => m.kind !== "me");
-  for (const m of chat.stack) {
+  // One close button, on the top whole bubble that has one; one tail, on the bubble next
+  // to the pet, if it is a whole one.
+  const closer = list.find((e) => !e.peek && e.m.el.querySelector(":scope > .x"))?.m;
+  const last = list.at(-1).m;
+  for (const { m } of list) {
     m.el.classList.toggle("nox", m !== closer);
-    m.el.classList.toggle("tailless", m !== chat.stack.at(-1));
+    m.el.classList.toggle("tailless", m !== last || Boolean(m.peek));
+    // Of half a bubble, the end towards the rest shows: above the pet the older one's
+    // bottom and the newer one's top, below it the other way round.
+    const cutTop = Boolean(m.peek) && (m.peek === "far") !== below;
+    m.el.classList.toggle("peek", Boolean(m.peek));
+    m.el.classList.toggle("cut-top", cutTop);
+    m.el.classList.toggle("cut-bottom", Boolean(m.peek) && !cutTop);
+    m.el.classList.toggle("noacts", !copyText(m));
   }
   let y = 0;
-  for (const m of [...chat.stack].reverse()) {
+  for (const { m } of [...list].reverse()) {
     // A long reply scrolls rather than pushing the rest out of the window.
-    const h = m.kind === "ai" ? clamp(height - CHAT_TOP_ROOM - (total - m.nh), 56, m.nh) : m.nh;
-    const scroll = h < m.nh;
+    const h = m.peek ? m.vh : m.kind === "ai" ? clamp(height - CHAT_TOP_ROOM - (total - m.vh), 56, m.nh) : m.nh;
+    const scroll = !m.peek && h < m.nh;
     m.card.classList.toggle("scroll", scroll);
     // Scrolled while the card was catching up with what is in it. Up and down the
     // browser brings it back itself as the card grows: with its border counted it has
     // nothing left to scroll at rest, and setting it here would jump to the top.
     m.card.scrollLeft = 0;
+    if (m.peek) m.card.scrollTop = 0; // a long reply cut to its start
     const w = m.nw + (scroll ? 8 : 0);
-    const to = { y, w, h, s: 1, o: 1 };
-    // A new bubble pops up from just below where it belongs.
-    if (!m.sp) m.sp = { y: new Spring(y - 18, MOVE), w: new Spring(w, SIZE), h: new Spring(h, SIZE), s: new Spring(0.5, POP), o: new Spring(0, FADE) };
+    const to = { y, w, h, s: 1, o: m.peek ? PEEK_FADE : 1 };
+    if (!m.sp) {
+      // A new bubble pops up from just below where it belongs; one back on show slides in
+      // from the side it comes from.
+      const from = { far: 22, near: -22 }[m.enter] ?? -18;
+      m.sp = { y: new Spring(y + from, MOVE), w: new Spring(w, SIZE), h: new Spring(h, SIZE), s: new Spring(m.enter ? 0.96 : 0.5, POP), o: new Spring(0, FADE) };
+      m.enter = null;
+    }
     for (const k in to) m.sp[k].to = to[k];
     if (scroll && m === chat.reply && chat.phase === "typing") m.card.scrollTop = m.card.scrollHeight;
     y += h + CHAT_GAP;
@@ -720,6 +1052,7 @@ function frame(t) {
     if (m.gone && m.sp.o.v < 0.03) {
       m.el.remove();
       msgs.delete(m);
+      m.sp = null; // back on show later, it comes in afresh
       if (!msgs.size) pet.renderBubble(); // whatever the chat kept out of the way comes back
       continue;
     }
@@ -745,7 +1078,7 @@ function frame(t) {
 
 /** What the pet does while chatting, all at one desk. */
 export function chatSlug() {
-  if (chat.stack.some((m) => m.kind === "compose")) return ANIMS.chatListen[0];
+  if (composing()) return ANIMS.chatListen[0];
   const web = chat.reply?.web.find((w) => w.state === "busy");
   if (web) return (web.how === "read" ? ANIMS.chatRead : ANIMS.chatSearch)[0];
   if (chat.phase === "waiting") return ANIMS.chatPonder[0];
@@ -763,18 +1096,21 @@ export function tidyChat(t) {
   // Left open with nothing going on, the chat would keep bubbles and reminders away
   // for good.
   if (!chat) return;
-  // An open box counts only while something is typed in it or the pet has focus:
-  // opened and then clicked away from, it would hold the chat open forever.
-  const composing = chat.stack.some((m) => m.kind === "compose" && (m.input?.value.trim() || document.hasFocus()));
-  if (chat.phase !== "idle" || composing) chat.quietSince = t;
+  // An open box counts only while something is typed in it (a message being edited:
+  // changed) or the pet has focus: opened and then clicked away from, it would hold the
+  // chat open forever.
+  if (chat.phase !== "idle" || boxHolds(composing(), chat.editing, document.hasFocus())) chat.quietSince = t;
   else if (t - chat.quietSince >= CHAT_IDLE_MS) closeChat();
 }
+
+/** Whether `box` can scroll any further `dy`'s way. */
+const canScroll = (box, dy) => (dy < 0 ? box.scrollTop > 0 : box.scrollTop + box.clientHeight < box.scrollHeight - 1);
 
 /** `p`: what the chat does things with (pet.js, `pet`). */
 export function startChat(p) {
   pet = p;
   document.addEventListener("keydown", (e) => {
-    if (!chat || chat.stack.some((m) => m.kind === "compose")) return;
+    if (!chat || composing()) return;
     if (e.key === "Escape") return closeChat();
     // A key typed with the reply up but the box not focused: into the box it goes, input
     // methods' keys included. Only while the pet has kept the focus since the message was
@@ -788,10 +1124,56 @@ export function startChat(p) {
   // an input method composes in the box from the first key. Not while text is selected.
   chatEl.addEventListener("pointerup", (e) => {
     if (!chat || chat.phase !== "idle" || chatEl.classList.contains("away") || !document.hasFocus()) return;
-    if (chat.stack.some((m) => m.kind === "compose") || e.target.closest("button, a") || !getSelection().isCollapsed) return;
+    if (composing() || e.target.closest("button, a") || !getSelection().isCollapsed) return;
     chat.attended = true; // clicked on, so being looked at
     focusStandby();
   });
+  // The wheel over the bubbles steps through the chat a turn at a time; over a long reply
+  // or the box, it scrolls that first.
+  let wheelSum = 0;
+  let wheelRest = 0;
+  let steppedAt = 0;
+  let latched = false;
+  // While the turns since the last step die away (wheelHolds), they are its coast.
+  let coasting = false;
+  let lastDy = 0;
+  chatEl.addEventListener(
+    "wheel",
+    (e) => {
+      if (!chat || chatEl.classList.contains("away")) return;
+      const dy = e.deltaY * ([1, 40, 400][e.deltaMode] ?? 1);
+      if (Math.abs(e.deltaX) > Math.abs(dy)) return; // across a table or a formula
+      const inner = e.target.closest("textarea, .card.scroll");
+      if (inner && canScroll(inner, dy)) {
+        wheelSum = 0;
+        wheelRest = now() + WHEEL_LATCH_MS;
+        latched = true;
+        return;
+      }
+      e.preventDefault();
+      const was = lastDy;
+      lastDy = dy;
+      if (now() < wheelRest) {
+        // The same turn of the wheel that scrolled to the end, or the coast of a flick
+        // that stepped: no further till it pauses, or the coast stops dying away.
+        if (latched) wheelRest = now() + WHEEL_LATCH_MS;
+        else if (coasting && wheelHolds(dy, was)) wheelRest = Math.min(now() + WHEEL_REST_MS, steppedAt + WHEEL_FLICK_MS);
+        else coasting = false;
+        return;
+      }
+      latched = false;
+      wheelSum += dy;
+      if (Math.abs(wheelSum) < WHEEL_STEP) return;
+      // Down goes to what is lower down: newer turns above the pet, older ones below it.
+      const down = wheelSum > 0;
+      browseBy(down === !chatEl.classList.contains("below") ? 1 : -1);
+      wheelSum = 0;
+      steppedAt = now();
+      coasting = true;
+      wheelRest = now() + WHEEL_REST_MS;
+    },
+    { passive: false },
+  );
   // Links in a reply open in the browser, not in the pet's page.
   chatEl.addEventListener("click", (e) => {
     const a = e.target.closest("a[href]");

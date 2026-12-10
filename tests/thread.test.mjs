@@ -1,0 +1,111 @@
+// Turns of the AI chat, looking back through them and editing an earlier message
+// (ui/thread.js). Run with `npm test`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+const { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds } = await import("../ui/thread.js");
+
+const asks = (m) => m.kind === "me";
+const me = (n) => ({ kind: "me", n });
+const ai = (n) => ({ kind: "ai", n });
+const names = (turns) => turns.map((t) => t.map((m) => `${m.kind}${m.n}`).join(" "));
+
+test("questions pair up with their replies, and an opener stands alone", () => {
+  assert.deepEqual(names(turnsOf([ai(0), me(1), ai(1), me(2), ai(2)], asks)), ["ai0", "me1 ai1", "me2 ai2"]);
+  assert.deepEqual(names(turnsOf([me(1), ai(1), me(2)], asks)), ["me1 ai1", "me2"]);
+  assert.deepEqual(turnsOf([], asks), []);
+});
+
+test("stepping back from the chat as it goes shows the last turn, unless it's all on show already", () => {
+  assert.equal(stepTurn(null, -1, 3, false), 2);
+  assert.equal(stepTurn(null, -1, 3, true), 1);
+  assert.equal(stepTurn(null, -1, 1, true), undefined);
+  assert.equal(stepTurn(null, -1, 0, false), undefined);
+  assert.equal(stepTurn(null, 1, 3, false), undefined);
+});
+
+test("stepping on past the last turn goes back to following the chat", () => {
+  assert.equal(stepTurn(0, 1, 3, false), 1);
+  assert.equal(stepTurn(2, 1, 3, false), null);
+  // The last turn is what following shows: no stop on it in between.
+  assert.equal(stepTurn(1, 1, 3, true), null);
+  assert.equal(stepTurn(0, -1, 3, false), undefined);
+  assert.equal(stepTurn(2, -1, 3, false), 1);
+});
+
+test("an edit cuts the chat back to before the message", () => {
+  const items = [me(1), ai(1), me(2), ai(2), me(3), ai(3)];
+  const list = items.map((m) => ({ m }));
+  items.forEach((m, i) => (m.said = list[i]));
+  assert.deepEqual(cutAt(list, items, 2, "said"), list.slice(0, 2));
+  assert.deepEqual(cutAt(list, items, 0, "said"), []);
+});
+
+test("an unanswered question has no entry: the cut goes by the next one", () => {
+  const items = [me(1), ai(1), me(2), ai(2), me(3), ai(3)];
+  const list = [{}, {}, {}, {}];
+  [items[0].said, items[1].said, items[4].said, items[5].said] = list;
+  assert.deepEqual(cutAt(list, items, 2, "said"), list.slice(0, 2));
+  // The last question, unanswered: nothing after it to cut.
+  assert.deepEqual(cutAt(list.slice(0, 2), items.slice(0, 4), 2, "said"), list.slice(0, 2));
+});
+
+test("entries cut off the front, or folded into a summary, leave nothing before the message", () => {
+  const items = [me(1), ai(1), me(2), ai(2), me(3), ai(3)];
+  const list = [{}, {}];
+  [items[4].said, items[5].said] = list;
+  assert.deepEqual(cutAt(list, items, 0, "said"), []);
+  assert.deepEqual(cutAt(list, items, 4, "said"), []);
+  // Shortened while answering the third question: what came before it is a summary.
+  const short = [{ role: "user" }, { role: "assistant" }, { role: "user" }];
+  items[4].said = short[2];
+  items[5].said = undefined;
+  assert.deepEqual(cutAt(short, items, 4, "said", 3), short.slice(0, 2));
+  assert.deepEqual(cutAt(short, items, 2, "said", 3), []);
+});
+
+test("a long chat lets go of its oldest turns whole", () => {
+  const items = [ai(0), me(1), ai(1), me(2), ai(2), me(3), ai(3)];
+  assert.equal(trimCount(items, asks, 7), 0);
+  assert.equal(trimCount(items, asks, 6), 1); // the opener alone
+  assert.equal(trimCount(items, asks, 5), 3); // and a question with its reply, never half of it
+  assert.equal(trimCount(items, asks, 4), 3);
+  assert.equal(trimCount(items, asks, 3), 5);
+  assert.equal(trimCount([], asks, 0), 0);
+});
+
+test("only a reply that answered goes on as said: not one stopped halfway", () => {
+  assert.equal(replyKept({ full: "好的" }), true);
+  assert.equal(replyKept({ full: "  " }), false);
+  assert.equal(replyKept({ full: "x", error: "没有密钥" }), false);
+  assert.equal(replyKept({ full: "x", refused: true }), false);
+  // Stopped for an edit, what came may be the model thinking, unmarked till it ends.
+  assert.equal(replyKept({ full: "用户想问…", stopped: true }), false);
+});
+
+test("a message being edited holds the chat open only once changed, or with the pet focused", () => {
+  const box = (value, words) => ({ input: { value }, words });
+  const edit = box("原来的话", "原来的话");
+  assert.equal(boxHolds(edit, edit, false), false); // clicked edit and went away
+  assert.equal(boxHolds(edit, edit, true), true);
+  const changed = box("改过的话", "原来的话");
+  assert.equal(boxHolds(changed, changed, false), true);
+  const next = box("", undefined);
+  assert.equal(boxHolds(next, null, false), false);
+  assert.equal(boxHolds(box("在打字", undefined), null, false), true);
+  assert.equal(boxHolds(null, null, true), false);
+});
+
+test("a touchpad's coast keeps the wheel resting, a mouse wheel or a slow slide doesn't", () => {
+  // A hard flick: big turns at first, dying away.
+  const coast = [140, 120, 96, 70, 44, 25, 12, 5, 2, 1, 1];
+  assert.ok(coast.slice(1).every((dy, i) => wheelHolds(dy, coast[i])));
+  assert.equal(wheelHolds(-30, -40), true);
+  // A mouse wheel's notches, all the same.
+  assert.equal(wheelHolds(100, 100), false);
+  // A finger sliding on slowly: a bigger turn ends it.
+  assert.equal(wheelHolds(9, 7), false);
+  // The other way, or nothing.
+  assert.equal(wheelHolds(-5, 20), false);
+  assert.equal(wheelHolds(0, 20), false);
+});
