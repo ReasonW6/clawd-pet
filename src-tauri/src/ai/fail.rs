@@ -39,9 +39,16 @@ pub fn describe(f: Fail) -> String {
         Fail::Cut(false) => TRUNCATED.into(),
         Fail::Cut(true) => "聊天太长，没给回复留下地方".into(),
         Fail::Other(m) => m,
-        // Where it points, in the pet's words.
+        // Where it points (`status` says it so), or what the provider said if it didn't say.
         Fail::Status(code @ 300..=399, to) => {
-            format!("这个地址跳转到了别处，为了不把密钥带过去没有跟着走。请在设置里直接填跳转后的地址（{code}）：{to}")
+            let hint = format!("这个地址跳转到了别处，为了不把密钥带过去没有跟着走。请在设置里直接填跳转后的地址（{code}）");
+            if to.starts_with(MOVED_TO) {
+                format!("{hint}：{to}")
+            } else if to.is_empty() {
+                hint
+            } else {
+                format!("{hint}{THEY_SAID}{to}")
+            }
         }
         Fail::Status(code, msg) => {
             let hint = match code {
@@ -112,8 +119,11 @@ pub async fn status(url: &str, resp: reqwest::Response) -> Fail {
     let code = resp.status();
     let moved = code.is_redirection().then(|| moved_to(url, resp.headers())).flatten();
     let body = resp.text().await.unwrap_or_default();
-    Fail::Status(code.as_u16(), moved.map_or_else(|| error_message(&body), |to| format!("跳转到 {to}")))
+    Fail::Status(code.as_u16(), moved.map_or_else(|| error_message(&body), |to| format!("{MOVED_TO}{to}")))
 }
+
+/// How a redirect's `Fail::Status` starts, before where it points.
+const MOVED_TO: &str = "跳转到 ";
 
 /// Where a redirect from `url` points: its scheme, host and path, without whatever else
 /// (a query, a user name) may be in it.
@@ -285,6 +295,9 @@ mod tests {
             assert!(describe(status(msg)).starts_with("请求被拒绝了"), "{msg}");
         }
         assert!(describe(Fail::Status(302, "跳转到 https://b/".into())).ends_with("（302）：跳转到 https://b/"));
+        // With nowhere it points: no colon with nothing after it, and the provider's words last.
+        assert!(describe(Fail::Status(301, String::new())).ends_with("跳转后的地址（301）"));
+        assert!(describe(Fail::Status(307, "Moved".into())).ends_with(&format!("（307）{THEY_SAID}Moved")));
     }
 
     #[test]

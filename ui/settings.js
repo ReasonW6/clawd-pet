@@ -918,6 +918,11 @@ async function initAi() {
     showTab("provider", "ai");
     showUsage();
   };
+  // "和它聊天" is a div, not a label round the row (the button in it): a click on the row
+  // outside its button and label switches it all the same, as on the other rows.
+  $("ai-enabled").closest(".row").onclick = (e) => {
+    if (!e.target.closest("button, input, label")) $("ai-enabled").click();
+  };
   $("persona-open").onclick = () => {
     // Which of the parts go out now follows the settings, which may have changed since.
     renderPrompts();
@@ -2183,16 +2188,20 @@ const linesOf = (text) =>
 
 /** Deletes a note, saying so with a way to bring it back. Only the note deleted last can
  *  be (memory.rs keeps one): with another still waiting to be, asked first. */
-async function dropNote(path) {
+/** Whether `path` may go: only the last note deleted can be brought back, so deleting
+ *  another while one waits there is asked first (also when a note is saved empty). */
+async function mayDrop(path) {
   const waiting = memory?.undo;
-  if (waiting && waiting !== path) {
-    const sure = await askFirst({
-      title: `删掉「${noteName(path)}」？`,
-      text: `只能找回最后删掉的一条：删了它，刚才删掉的「${whereName(waiting)}」就找不回了。`,
-      ok: "删掉",
-    });
-    if (!sure) return;
-  }
+  if (!waiting || waiting === path) return true;
+  return askFirst({
+    title: `删掉「${noteName(path)}」？`,
+    text: `只能找回最后删掉的一条：删了它，刚才删掉的「${whereName(waiting)}」就找不回了。`,
+    ok: "删掉",
+  });
+}
+
+async function dropNote(path) {
+  if (!(await mayDrop(path))) return;
   await editMemory({ op: "drop", path });
   sayDone({ kind: "dropped", path });
   await showMemory();
@@ -2472,9 +2481,12 @@ function initMemory() {
     const path = notePath;
     const lines = linesOf($("memory-text"));
     const there = !!findNote(path);
+    // Written empty, it is deleted, and can be brought back (memory.rs): asked first as
+    // for the delete button, with the text left as it is if they say no.
+    if (there && !lines.length && !(await mayDrop(path))) return;
+    if (notePath !== path) return;
     closeWrite();
     if (!there && !lines.length) return leaveNote();
-    // Written empty, it is deleted, and can be brought back.
     await editMemory({ op: "write", path, lines, was: writingFrom, day: memDay() });
     sayDone(lines.length ? { kind: "saved", path } : { kind: "dropped", path });
     await showMemory();

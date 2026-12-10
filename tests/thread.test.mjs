@@ -136,6 +136,20 @@ test("a reply coming in doesn't show its Markdown half-written", () => {
   assert.equal(settledText("1. 例子：\n    ```py\n    x = a[i"), "1. 例子：\n    ```py\n    x = a[i");
   // "```npm i```" is code within a line, not a fence.
   assert.equal(settledText("```npm i```\n见 [链"), "```npm i```\n见 ");
+  // Outside a list, a fence indented 4 spaces or more isn't one, as in markdown.js.
+  assert.equal(settledText("    ```\n见 [链"), "    ```\n见 ");
+  assert.equal(settledText("- 例子：\n\n  ```\n  x[i"), "- 例子：\n\n  ```\n  x[i");
+  assert.equal(settledText("- ```sh\n  ls [a"), "- ```sh\n  ls [a");
+  assert.equal(settledText("- 例子\n\n```\nx\n```\n见 [链"), "- 例子\n\n```\nx\n```\n见 ");
+  // Its closing fence, as it is.
+  assert.equal(settledText("```\nx\n```"), "```\nx\n```");
+  // A face's "`" is no code (markdown.js has it so): what comes after it settles as ever.
+  assert.equal(settledText("好的 (´・ω・`) 见 [链"), "好的 (´・ω・`) 见 ");
+  assert.equal(settledText("(´・ω・`) **注意"), "(´・ω・`) 注意");
+  assert.equal(settledText("(´・ω・`)ノ **好"), "(´・ω・`)ノ 好");
+  // But in "（`ログ`）" it closes code.
+  assert.equal(settledText("看（`ログ`） [链"), "看（`ログ`） ");
+  assert.equal(settledText("看（`a[0"), "看（a[0");
 });
 
 test("a reply is drawn whole once it has ended and been typed out", () => {

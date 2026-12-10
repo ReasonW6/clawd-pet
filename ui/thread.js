@@ -83,9 +83,42 @@ export function wheelHolds(dy, last) {
   return Math.abs(dy) < Math.abs(last) || Math.abs(dy) <= 2;
 }
 
-// As markdown.js has it, a "`" fence's info string has no "`" in it ("```npm i```" is code
-// within a line), and inside a list item a fence may be indented further.
-const FENCE = /^\s*(`{3,}(?=[^`]*$)|~{3,})/;
+// Blocks as markdown.js reads them: a fence has up to 3 spaces before it, or inside a list
+// item that many past the indent of the item's text; a "`" fence's info string has no "`"
+// in it ("```npm i```" is code within a line).
+const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
+const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])(\s+)(.*)$/;
+const width = (s) => s.replace(/\t/g, "    ").length;
+
+/** `line` without up to `n` columns of its indent (markdown.js `dedent`). */
+function dedent(line, n) {
+  let i = 0;
+  for (let col = 0; i < line.length && col < n && /[ \t]/.test(line[i]); i++) col += line[i] === "\t" ? 4 : 1;
+  return line.slice(i);
+}
+
+/** Whether the last of `lines` is in a code block, or is a fence of one. */
+function inCode(lines) {
+  let close = null; // the closing fence of the block open
+  let col = -1; // where the text of the list item it is in starts, -1 outside a list
+  let fence = false;
+  for (const line of lines) {
+    fence = !!close;
+    if (close) {
+      if (close.test(dedent(line, Math.max(col, 0)))) close = null;
+      continue;
+    }
+    const item = ITEM.exec(line);
+    if (item) col = width(item[1]) + item[2].length + width(item[3]);
+    else if (line.trim() && !/^\s/.test(line)) col = -1;
+    const m = FENCE.exec(item ? item[4] : col < 0 ? line : dedent(line, col));
+    if (m) {
+      fence = true;
+      close = new RegExp(`^ {0,3}\\${m[1][0]}{${m[1].length},}\\s*$`);
+    }
+  }
+  return fence;
+}
 
 /**
  * What of a reply still coming in to draw, so that its Markdown doesn't show as it is
@@ -96,21 +129,38 @@ const FENCE = /^\s*(`{3,}(?=[^`]*$)|~{3,})/;
  */
 export function settledText(text) {
   const start = text.lastIndexOf("\n") + 1;
-  const fences = text.slice(0, start).split("\n").filter((l) => FENCE.test(l)).length;
+  if (inCode(text.split("\n"))) return text;
   const line = text.slice(start);
-  if (fences % 2 || FENCE.test(line)) return text;
-  return text.slice(0, start) + settledLine(line);
+  return text.slice(0, start) + settle(line, eyesOut(line));
 }
 
-function settledLine(line) {
+/** `line` with each "`" that is a face's eye, not code, as a space: the rule of markdown.js's
+ *  `inline`, after a mark that isn't Latin or Chinese, before the closing bracket, and with
+ *  no code open before it, as in "(´・ω・`)" but not "（`ログ`）". */
+function eyesOut(line) {
+  let ticks = 0;
+  let seen = 0;
+  return line.replace(/(?<=[^\x00-\x7f\u3400-\u9fff]|-)`(?=\*?[)）])/g, (eye, at, all) => {
+    ticks += all.slice(seen, at).split("`").length - 1;
+    seen = at + 1;
+    if (ticks % 2) {
+      ticks++; // it closes that code
+      return eye;
+    }
+    return " ";
+  });
+}
+
+/** `line` settled, read by `bare`, the same line with what counts for nothing as spaces. */
+function settle(line, bare) {
   // Code not closed yet: only its "`" waits, and what comes after it is code to come, which
   // no other mark counts in.
-  if ((line.split("`").length - 1) % 2) {
-    const i = line.lastIndexOf("`");
-    return settledLine(line.slice(0, i)) + line.slice(i + 1);
+  if ((bare.split("`").length - 1) % 2) {
+    const i = bare.lastIndexOf("`");
+    return settle(line.slice(0, i), bare.slice(0, i)) + line.slice(i + 1);
   }
   // Nor in code that has closed: "`**kwargs`" or "`a[0]`" is as it is.
-  let bare = line.replace(/`[^`]*`/g, (c) => " ".repeat(c.length));
+  bare = bare.replace(/`[^`]*`/g, (c) => " ".repeat(c.length));
   // A title in quotes may come after the address: "[链接](http://a.cn "标题"".
   const link = /!?\[[^[\]\n]{0,300}(?:\]\([^)\n]{0,300}|\])?$/.exec(bare);
   if (link) {
