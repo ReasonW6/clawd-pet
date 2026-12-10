@@ -27,6 +27,6 @@
 - 右键菜单不用系统的：页面在光标旁画 `#menu`（和气泡一样的纸色、粗描边），项目和托盘菜单是同一份（`menu_entries`；页面用 `menu_items` 取，点了调 `menu_pick`，走托盘菜单的 `on_menu`）。打开时记下原来有焦点的元素（比如聊天输入框），再调 `chat_focus` 拿焦点；窗口失焦、点别处、Esc 都会关上，Esc 关上或选了一项时把焦点还回去（失焦、点别处时不还）；上下方向键可以选。它在点击区（`queueHitRects`）里，躲在边上时打开会让小螃蟹完全出来（`peekOut`），位置限在窗口留在屏幕上的部分，`onEdges` 时重新放。
 - 设置窗口用 `decorations(false)`，页面自己画标题栏。它要在新线程里创建：在主线程的事件回调里直接创建会死锁。
 - WebView2 启动参数写在 `tauri.conf.json` 主窗口的 `additionalBrowserArgs` 里：
-  - `--disable-gpu --in-process-gpu` 改用软件渲染、去掉 GPU 进程，内存少约 20 MB，代价是多占 1～2% 单核 CPU。
+  - `--disable-gpu --in-process-gpu` 改用软件渲染、去掉 GPU 进程。2026-12 实测：GPU 模式的 CPU 差不多，私有内存反而多约 64 MB；桌宠的 CPU 几乎都花在 WebView2 解 GIF 上（约 1.5% 单核），空页面的 WebView2 就占约 100 MB，换 CSS 雪碧图（`steps()`）CPU 翻倍。
   - 设了这个字段就会替换 wry 的默认参数，所以 `--disable-features=msWebOOUI,...` 要一起保留。
   - 共用同一个数据目录的 WebView 启动参数必须一致，所以 `show_settings` 从主窗口的配置里读同一组参数；不要给设置窗口另写一份。
