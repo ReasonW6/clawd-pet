@@ -1700,12 +1700,12 @@ function updatedAgo(day) {
 }
 
 async function showMemory() {
+  // The switches that only matter while memory is on: at once, not after the notes are read.
+  for (const row of document.querySelectorAll("[data-with]")) row.hidden = !memoryOn();
   memory = await invoke("memory_get", { day: memDay() });
   if (!memory) return;
   const on = memoryOn();
   showBond();
-  // The switches that only matter while memory is on.
-  for (const row of document.querySelectorAll("[data-with]")) row.hidden = !get(row.dataset.with);
   const things = memory.notes.reduce((n, note) => n + note.lines.length, 0);
   $("memory-list-summary").textContent = things ? `记着 ${memory.notes.length} 条笔记、${things} 件事` : "还什么都没记，也可以自己写下来";
   for (const hint of document.querySelectorAll(".memory-off")) hint.hidden = on;
@@ -1993,6 +1993,12 @@ function setNotice(next) {
   showDock();
 }
 
+/** What came of something else done on the page (saved, deleted): not while a change is under
+ *  way, whose bar says so until it says what came of it. */
+function sayDone(next) {
+  if (!asking.busy) setNotice(next);
+}
+
 /** Lines that don't fit are cut when kept: said while writing, not found out after. */
 function sayLines(text, note) {
   const long = text.value.split("\n").findIndex((l) => [...l.trim()].length > LINE_MAX);
@@ -2009,7 +2015,7 @@ const linesOf = (text) =>
 /** Deletes a note, saying so with a way to bring it back. */
 async function dropNote(path) {
   await editMemory({ op: "drop", path });
-  setNotice({ kind: "dropped", path });
+  sayDone({ kind: "dropped", path });
   await showMemory();
 }
 
@@ -2049,7 +2055,11 @@ function whereLink(path) {
 function undoButton(onClick) {
   const b = el("button", "ghost", "撤销");
   b.type = "button";
-  b.onclick = onClick;
+  // Once: the bar says what came of it when it is done.
+  b.onclick = () => {
+    b.disabled = true;
+    onClick();
+  };
   return b;
 }
 
@@ -2070,10 +2080,18 @@ function noticeParts(n) {
     } else text.textContent = `已更新记忆：${n.what}`;
     // While nothing else has changed the notes since (the model may have misread it).
     if (memory?.unchange) {
-      act = undoButton(() => {
-        touched = { notes: [], lines: [] };
-        setNotice({ kind: "undone" });
-        editMemory({ op: "unchange" });
+      act = undoButton(async () => {
+        // Not once something else changed the notes since: the backend says whether it did.
+        let undone = false;
+        let error = "笔记在这期间又变过了";
+        try {
+          undone = await invoke("memory_unchange");
+        } catch (err) {
+          error = String(err);
+        }
+        if (undone) touched = { notes: [], lines: [] };
+        setNotice(undone ? { kind: "undone" } : { kind: "unundone", error });
+        await showMemory();
       });
     }
   } else if (n.kind === "none") {
@@ -2083,6 +2101,8 @@ function noticeParts(n) {
   } else if (n.kind === "undone") {
     mark = icon("undo");
     text.textContent = "撤销了刚才的改动";
+  } else if (n.kind === "unundone") {
+    text.textContent = `没撤销成：${n.error}`;
   } else if (n.kind === "dropped") {
     mark = icon("trash");
     text.append("删掉了 ", el("b", "", whereName(n.path)));
@@ -2090,7 +2110,7 @@ function noticeParts(n) {
     if (memory?.undo === n.path) {
       act = undoButton(async () => {
         await editMemory({ op: "undo" });
-        setNotice({ kind: "restored", path: n.path });
+        sayDone({ kind: "restored", path: n.path });
         await showMemory();
         flash([n.path]);
       });
@@ -2185,13 +2205,16 @@ function openNew() {
   $("memory-new-name").focus();
 }
 
-/** The note the new one is, as memory.rs keeps its path ("" without a name). */
+/** The note the new one is, as memory.rs keeps its path ("" without a name): in the order
+ *  `note_path` cleans it, so that the two agree. Without slashes or colons, as a model writes
+ *  "<path>：…" about it; and without control characters. */
 function newPath() {
   const kind = document.querySelector('input[name="memory-new-kind"]:checked').value;
   const name = [
     ...$("memory-new-name")
-      .value.replace(/[/／\\]/g, "")
+      .value.trim()
       .replace(/[<>「」`*]+$/, "")
+      .replace(/[/／\\:：\u0000-\u001f\u007f-\u009f]/g, "")
       .trim(),
   ]
     .slice(0, NAME_MAX)
@@ -2206,7 +2229,12 @@ function showNew() {
   $("memory-new-text").placeholder = `一行一件事，比如：\n${kind.example}`;
   sayLines($("memory-new-text"), $("memory-new-note"));
   const path = newPath();
-  if (path && findNote(path)) $("memory-new-note").textContent = `已经有「${noteName(path)}」了，存的时候接在它后面`;
+  if (path && findNote(path)) {
+    const there = `已经有「${noteName(path)}」了，存的时候接在它后面`;
+    const note = $("memory-new-note");
+    // A line too long is said first: it is what to fix before saving.
+    note.textContent = note.classList.contains("over") ? `${note.textContent}；${there}` : there;
+  }
   $("memory-new-save").disabled = !path || !linesOf($("memory-new-text")).length;
 }
 
@@ -2237,7 +2265,7 @@ function initMemory() {
     await showMemory();
     if (!findNote(path)) return showTab("memory-list", "ai");
     openNote(path);
-    setNotice({ kind: "saved", path });
+    sayDone({ kind: "saved", path });
   };
   $("memory-edit").onclick = startWrite;
   $("memory-text").oninput = () => sayLines($("memory-text"), $("memory-text-note"));
@@ -2255,7 +2283,7 @@ function initMemory() {
     if (!there && !lines.length) return leaveNote();
     // Written empty, it is deleted, and can be brought back.
     await editMemory({ op: "write", path, lines, was: writingFrom, day: memDay() });
-    setNotice(lines.length ? { kind: "saved", path } : { kind: "dropped", path });
+    sayDone(lines.length ? { kind: "saved", path } : { kind: "dropped", path });
     await showMemory();
   };
   // Not to be undone: asked twice.

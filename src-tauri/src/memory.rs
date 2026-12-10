@@ -668,10 +668,10 @@ impl Store {
     /// notes go back as they were, and what the change forgot with them (what was made of the
     /// user, what to ask) comes back, unless something else changed that since. What it made
     /// is forgotten as any line is, so that tidying under way doesn't keep it.
-    fn unchange(&mut self) {
-        let Some((before, after)) = self.unchange.take() else { return };
+    fn unchange(&mut self) -> bool {
+        let Some((before, after)) = self.unchange.take() else { return false };
         if after.notes != self.state.notes {
-            return;
+            return false;
         }
         let st = &mut self.state;
         st.notes = before.notes;
@@ -697,6 +697,7 @@ impl Store {
         st.asked.retain(|a| there.contains(&a.about.as_str()));
         st.changes += 1;
         self.forgot += 1;
+        true
     }
 
     /// What a change can touch, as it is now (`unchange`).
@@ -998,7 +999,8 @@ fn note_path(raw: &str) -> Option<String> {
     if !MANY.contains(&kind) {
         return None;
     }
-    let name: String = name.chars().filter(|c| *c != '/' && !c.is_control()).collect();
+    // No colon either: what a model writes about a note is "<path>：…", split at the first one.
+    let name: String = name.chars().filter(|c| !"/:：".contains(*c) && !c.is_control()).collect();
     let name: String = name.trim().chars().take(NAME_MAX).collect();
     Some(format!("{kind}/{}", if name.is_empty() { "其他" } else { name.trim() }))
 }
@@ -1477,7 +1479,7 @@ pub async fn reflect(app: AppHandle, chat: u64, history: Vec<ai::Turn>, log: Cha
 /// it as the changes a look back makes, and the lines it writes are the user's. `open`: the
 /// note they had open; `today`, the date with its weekday, as the chat is told it, for what
 /// they say of days; `day`, the day as memory counts it, for the lines. What it did can be
-/// undone (`Edit::Unchange`) while nothing else has changed the notes since: the model may
+/// undone (`unchange`) while nothing else has changed the notes since: the model may
 /// have misread it, and what it deletes is forgotten. Gives back what it made; nothing of the
 /// reply goes into an error, which is shown.
 pub async fn change(app: AppHandle, text: String, open: Option<String>, today: String, day: String) -> Result<Made, String> {
@@ -1513,6 +1515,26 @@ pub async fn change(app: AppHandle, text: String, open: Option<String>, today: S
     .unwrap_or(Ok(Made::default()))?;
     changed(&app);
     Ok(made)
+}
+
+/// Undoes the last change asked for in words, as `Edit::Unchange` does; whether it did: not
+/// once something else changed the notes since, or with memory off.
+pub fn unchange(app: &AppHandle) -> bool {
+    if !on(&cfg()) {
+        return false;
+    }
+    let done = with(|s| {
+        let done = s.unchange();
+        if done {
+            s.save();
+        }
+        done
+    })
+    .unwrap_or(false);
+    if done {
+        changed(app);
+    }
+    done
 }
 
 fn fail(app: &AppHandle, e: String) {
@@ -1783,13 +1805,26 @@ impl Store {
                 // in it, written in the settings or under a name of the user's.
                 if self.note(&path).is_none() {
                     let Some(path) = note_path(&path) else { return };
-                    let lines: Vec<Line> = lines
-                        .iter()
-                        .map(|l| one_line(l))
-                        .filter(|l| !l.is_empty())
-                        .map(|l| Line { mine: true, ..Line::new(&l, &day) })
-                        .collect();
-                    if lines.is_empty() || self.note(&path).is_some() {
+                    // Not lines there when the user began and gone since (forgotten in a chat
+                    // meanwhile, and the note with them): left as the chat left them.
+                    let texts: Vec<String> = lines.iter().map(|l| one_line(l)).filter(|l| !l.is_empty() && !was.contains(l)).collect();
+                    // Named as one that is there (with spaces or marks around the name): what
+                    // was written goes after what it has.
+                    if let Some(note) = self.note(&path) {
+                        let mut all: Vec<String> = note.lines.iter().map(|l| l.text.clone()).collect();
+                        let had = all.len();
+                        for text in texts {
+                            if !all.contains(&text) {
+                                all.push(text);
+                            }
+                        }
+                        if all.len() == had {
+                            return;
+                        }
+                        return self.edit(Edit::Write { path, lines: all, was, day });
+                    }
+                    let lines: Vec<Line> = texts.iter().map(|l| Line { mine: true, ..Line::new(l, &day) }).collect();
+                    if lines.is_empty() {
                         return;
                     }
                     let about = default_about(&path).to_owned();
@@ -1864,7 +1899,9 @@ impl Store {
                     None => self.state.notes.push(note),
                 }
             }
-            Edit::Unchange => self.unchange(),
+            Edit::Unchange => {
+                self.unchange();
+            }
             Edit::Forget => return self.forget(),
         }
         self.save();
@@ -2031,6 +2068,51 @@ mod tests {
         assert_eq!(notes(&s), ["偏好: 回答短一点", "人/妈妈: 住在老家"]);
         let first = &s.state.notes[0];
         assert!(first.about == default_about("偏好") && first.updated == TODAY && first.lines[0].mine);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn a_note_the_user_names_is_the_one_written_to() {
+        let mut s = store_in("named");
+        let write = |path: &str, lines: &[&str], was: &[&str]| Edit::Write {
+            path: path.into(),
+            lines: lines.iter().map(|t| t.to_string()).collect(),
+            was: was.iter().map(|t| t.to_string()).collect(),
+            day: TODAY.into(),
+        };
+        // A name with a colon is kept without it: what a model writes about the note after
+        // that colon still goes into it, not into a note named up to the colon.
+        s.edit(write("在忙/考研：数学", &["每天两套题"], &[]));
+        assert_eq!(notes(&s), ["在忙/考研数学: 每天两套题"]);
+        assert_eq!(look_back(&mut s, "加 在忙/考研数学：周末模考\n说明 在忙/考研数学：数学怎么复习", TODAY), 2);
+        assert_eq!(notes(&s), ["在忙/考研数学: 每天两套题 | 周末模考"]);
+        assert_eq!(s.state.notes[0].about, "数学怎么复习");
+        // Named as one that is there, with spaces around the name: what was written goes after
+        // what it has, once.
+        s.edit(write("人/妈妈", &["住在老家"], &[]));
+        s.edit(write("人/ 妈妈 ", &["爱打电话", "住在老家"], &[]));
+        s.edit(write("人/妈妈* ", &["  "], &[]));
+        assert_eq!(notes(&s)[1], "人/妈妈: 住在老家 | 爱打电话");
+        // Started from lines there when the user began, gone since with their note (forgotten
+        // in a chat meanwhile): only what the user added.
+        s.edit(write("习惯/作息", &["早睡", "晚起"], &["早睡"]));
+        s.edit(write("习惯/吃", &["不吃辣"], &["不吃辣"]));
+        assert_eq!(notes(&s)[2..], ["习惯/作息: 晚起"]);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn what_a_change_deletes_is_marked_once_a_note() {
+        let mut s = store_in("dropmade");
+        look_back(&mut s, "加 习惯/吃：爱喝茶\n加 习惯/吃：不吃辣\n加 习惯/吃：爱吃甜", TODAY);
+        let (_, seen) = s.numbered(false);
+        let made = s.make_change("删 1 2", &seen, TODAY);
+        assert_eq!(made, Made { dropped: 2, notes: vec!["习惯/吃".into()], ..Made::default() });
+        assert_eq!(notes(&s), ["习惯/吃: 爱吃甜"]);
+        // Undone, and once it is, not again.
+        assert!(s.unchange());
+        assert!(!s.unchange());
+        assert_eq!(notes(&s), ["习惯/吃: 爱喝茶 | 不吃辣 | 爱吃甜"]);
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
