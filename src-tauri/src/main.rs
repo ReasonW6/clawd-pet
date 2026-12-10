@@ -636,10 +636,11 @@ fn memory_edit(edit: memory::Edit, app: AppHandle) {
 }
 
 /// What to change, in the user's words on the memory page (`memory::change`); `open`, the note
-/// they had open. Comes back with what was made, by kind.
+/// they had open; `today`, the date as the chat is told it. Comes back with what was made, by
+/// kind.
 #[tauri::command]
-async fn memory_change(text: String, open: Option<String>, day: String, app: AppHandle) -> Result<memory::Made, String> {
-    memory::change(app, text, open, day).await
+async fn memory_change(text: String, open: Option<String>, today: String, day: String, app: AppHandle) -> Result<memory::Made, String> {
+    memory::change(app, text, open, today, day).await
 }
 
 /// Something the recap counts (`recap::event`); `at` is the time of day, "HH:MM".

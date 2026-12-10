@@ -1622,8 +1622,9 @@ let notePath = null;
 const PORTRAIT = "#portrait";
 let dropTimer;
 let clearTimer;
-/** The "告诉它要改什么" box whose change can be undone from it. */
-let changedFrom = null;
+/** The change asked for in words ("告诉它要改什么"), as both boxes show it: under way, what
+ *  came of it, and whether this page made one that can still be undone. */
+const asking = { busy: false, said: "", over: false, made: false };
 /** A row's delete button waiting for the second click. */
 let armedRow = null;
 let armedTimer;
@@ -1701,9 +1702,20 @@ async function showMemory() {
   $("memory-dream").textContent = busy ? "整理中…" : "现在整理一次";
   $("memory-dream").disabled = busy || !on;
   $("memory-list-ask").hidden = !on;
-  // Only where it was asked for, and while nothing else has changed the notes since.
+  showAsk();
+}
+
+/** Both boxes as `asking` has it: whichever is on screen when a change comes back says what
+ *  came of it, a note's page left for the list included; undo stays while nothing else has
+ *  changed the notes since. */
+function showAsk() {
+  const undoable = memoryOn() && !asking.busy && asking.made && !!memory?.unchange;
   for (const form of document.querySelectorAll(".memory-ask")) {
-    form.querySelector(".memory-unchange").hidden = !(on && memory.unchange && form === changedFrom);
+    form.querySelector("input").disabled = form.querySelector("button[type=submit]").disabled = asking.busy;
+    const note = form.querySelector("small");
+    note.textContent = asking.busy ? "改动中…" : asking.said;
+    note.classList.toggle("over", !asking.busy && asking.over);
+    form.querySelector(".memory-unchange").hidden = !undoable;
   }
 }
 
@@ -1809,11 +1821,12 @@ function openNote(path, write = false) {
   closeWrite();
   disarmDrop();
   disarmClear();
-  // What was written or said about another note isn't this one's.
-  const ask = $("memory-note-ask");
-  if (changedFrom === ask) changedFrom = null;
-  ask.querySelector("input").value = "";
-  ask.querySelector("small").textContent = "";
+  // What was written or came of a change isn't this note's to say; one under way still shows.
+  if (!asking.busy) {
+    asking.said = "";
+    $("memory-note-ask").querySelector("input").value = "";
+    showAsk();
+  }
   showNote(memoryOn());
   showTab("memory-note", "ai");
   if (write) startWrite();
@@ -1921,52 +1934,53 @@ function madeText(made) {
  *  changed the notes since (the model may have misread it). */
 function initAsk(form) {
   const input = form.querySelector("input");
-  const send = form.querySelector("button[type=submit]");
-  const note = form.querySelector("small");
-  const undo = form.querySelector(".memory-unchange");
-  send.innerHTML = icon("send");
+  form.querySelector("button[type=submit]").innerHTML = icon("send");
   form.onsubmit = async (e) => {
     e.preventDefault();
     const text = input.value.trim();
-    if (!text || input.disabled) return;
-    const open = form.dataset.open || null;
-    input.disabled = send.disabled = true;
-    undo.hidden = true;
-    note.classList.remove("over");
-    note.textContent = "改动中…";
+    if (!text || asking.busy) return;
+    asking.busy = true;
+    showAsk();
     let made = null;
     let failed = "";
     try {
-      made = await invoke("memory_change", { text, open, day: memDay() });
+      // Today as the chat is told it, with the weekday, for "下周五" and the like.
+      const today = new Date().toLocaleDateString("zh-CN", { dateStyle: "full" });
+      made = await invoke("memory_change", { text, open: form.dataset.open || null, today, day: memDay() });
     } catch (err) {
       failed = `没改成：${err}`;
     }
-    input.disabled = send.disabled = false;
-    // Gone on to another note meanwhile: what came of this isn't that one's to say.
-    if ((form.dataset.open || null) !== open) return;
     const what = madeText(made);
-    note.classList.toggle("over", !!failed);
-    note.textContent = failed || (what ? `${what}，下次聊天起生效` : "没看出要改什么，换个说法试试？");
+    Object.assign(asking, {
+      busy: false,
+      over: !!failed,
+      said: failed || (what ? `改好了：${what}，下次聊天起生效` : "没看出要改什么，换个说法试试？"),
+    });
     if (what) {
       input.value = "";
-      changedFrom = form;
-      // For whether it can be undone, as the backend has it now.
-      showMemory();
+      asking.made = true;
     }
-    input.focus();
+    // For whether it can be undone, as the backend has it now.
+    await showMemory();
+    if (!form.hidden && form.offsetParent) input.focus();
   };
-  undo.onclick = () => {
-    undo.hidden = true;
-    changedFrom = null;
-    note.classList.remove("over");
-    note.textContent = "撤销了这次改动";
+  form.querySelector(".memory-unchange").onclick = () => {
+    Object.assign(asking, { made: false, over: false, said: "撤销了刚才的改动" });
+    showAsk();
     editMemory({ op: "unchange" });
   };
 }
 
 function initMemory() {
   $("memory-open").onclick = () => showTab("memory", "ai");
-  $("memory-list-open").onclick = () => showTab("memory-list", "ai");
+  $("memory-list-open").onclick = () => {
+    // What came of a change made before isn't news when the list is opened again.
+    if (!asking.busy) {
+      asking.said = "";
+      showAsk();
+    }
+    showTab("memory-list", "ai");
+  };
   for (const form of document.querySelectorAll(".memory-ask")) initAsk(form);
   $("memory-undo").onclick = () => {
     $("memory-undo-card").hidden = true;

@@ -265,12 +265,12 @@ struct Store {
     /// Lines forgotten since it was loaded: what was asked for with one of them still there
     /// isn't taken.
     forgot: u64,
-    /// What the last change the user asked for in words (`change`) left behind, and the notes
-    /// it made: to undo it while nothing else has changed them since.
-    unchange: Option<(Kept, Vec<Note>)>,
+    /// What the last change the user asked for in words (`change`) touched, as it was before
+    /// and after it: to undo it while nothing else has changed the notes since.
+    unchange: Option<(Kept, Kept)>,
 }
 
-/// What a change can touch, as it was before it.
+/// What a change can touch, as it was at one time.
 struct Kept {
     notes: Vec<Note>,
     portrait: String,
@@ -639,9 +639,44 @@ impl Store {
         let kept = self.kept();
         let made = self.apply_made(reply, seen, day, true);
         if made.total() > 0 {
-            self.unchange = Some((kept, self.state.notes.clone()));
+            self.unchange = Some((kept, self.kept()));
         }
         made
+    }
+
+    /// Undoes the last change asked for in words, if nothing changed the notes since: the
+    /// notes go back as they were, and what the change forgot with them (what was made of the
+    /// user, what to ask) comes back, unless something else changed that since. What it made
+    /// is forgotten as any line is, so that tidying under way doesn't keep it.
+    fn unchange(&mut self) {
+        let Some((before, after)) = self.unchange.take() else { return };
+        if after.notes != self.state.notes {
+            return;
+        }
+        let st = &mut self.state;
+        st.notes = before.notes;
+        if (&st.portrait, &st.portrait_day) == (&after.portrait, &after.portrait_day) {
+            (st.portrait, st.portrait_day) = (before.portrait, before.portrait_day);
+        } else {
+            st.portrait.clear();
+            st.portrait_day.clear();
+        }
+        // What the change took away: what was picked or asked since stays.
+        let back = |was: Vec<Ask>, left: &[Ask], now: &[Ask]| -> Vec<Ask> {
+            was.into_iter().filter(|a| !left.contains(a) && !now.contains(a)).collect()
+        };
+        let asks = back(before.asks, &after.asks, &st.asks);
+        st.asks.extend(asks);
+        let asked = back(before.asked, &after.asked, &st.asked);
+        st.asked.extend(asked);
+        // The latest last, as they were asked.
+        st.asked.sort_by(|a, b| a.day.cmp(&b.day));
+        // Not about a line that isn't there now.
+        let there: Vec<&str> = st.notes.iter().flat_map(|n| n.lines.iter().chain(&n.before)).map(|l| l.text.as_str()).collect();
+        st.asks.retain(|a| there.contains(&a.about.as_str()));
+        st.asked.retain(|a| there.contains(&a.about.as_str()));
+        st.changes += 1;
+        self.forgot += 1;
     }
 
     /// What a change can touch, as it is now (`unchange`).
@@ -1420,10 +1455,12 @@ pub async fn reflect(app: AppHandle, chat: u64, history: Vec<ai::Turn>, log: Cha
 
 /// What the user asked for on the memory page, in their own words (`text`): the model writes
 /// it as the changes a look back makes, and the lines it writes are the user's. `open`: the
-/// note they had open. What it did can be undone (`Edit::Unchange`) while nothing else has
-/// changed the notes since: the model may have misread it, and what it deletes is forgotten.
-/// Gives back what it made; nothing of the reply goes into an error, which is shown.
-pub async fn change(app: AppHandle, text: String, open: Option<String>, day: String) -> Result<Made, String> {
+/// note they had open; `today`, the date with its weekday, as the chat is told it, for what
+/// they say of days; `day`, the day as memory counts it, for the lines. What it did can be
+/// undone (`Edit::Unchange`) while nothing else has changed the notes since: the model may
+/// have misread it, and what it deletes is forgotten. Gives back what it made; nothing of the
+/// reply goes into an error, which is shown.
+pub async fn change(app: AppHandle, text: String, open: Option<String>, today: String, day: String) -> Result<Made, String> {
     let config = cfg();
     if !on(&config) {
         return Err("记忆没有打开".into());
@@ -1436,7 +1473,7 @@ pub async fn change(app: AppHandle, text: String, open: Option<String>, day: Str
     let _running = Running::new();
     let Some((listing, seen)) = with(|s| s.numbered(false)) else { return Err("记忆还没读进来".into()) };
     let open = open.as_deref().unwrap_or("全部笔记");
-    let system = ai::fill(ai::inner("change"), &[("{日期}", &day), ("{打开的}", open), ("{笔记}", &listing)]);
+    let system = ai::fill(ai::inner("change"), &[("{日期}", &today), ("{打开的}", open), ("{笔记}", &listing)]);
     let reply = ai::complete(&config.ai, &system, text, "模型不肯照这句话改记忆").await?;
     if !understood(&reply) {
         return Err("没看懂要怎么改，换个说法试试".into());
@@ -1667,7 +1704,7 @@ pub fn snapshot(day: &str) -> Value {
             // The note deleted in the settings that "undo" brings back.
             "undo": s.dropped.as_ref().map(|n| n.path.clone()),
             // The last change asked for in words can still be undone.
-            "unchange": s.unchange.as_ref().is_some_and(|(_, made)| *made == st.notes),
+            "unchange": s.unchange.as_ref().is_some_and(|(_, after)| after.notes == st.notes),
         })
     })
     .unwrap_or(Value::Null)
@@ -1770,35 +1807,26 @@ impl Store {
             Edit::Undo => {
                 let Some(note) = self.dropped.take() else { return };
                 match self.note_mut(&note.path) {
-                    // Started again meanwhile: what it had goes back into it.
+                    // Started again meanwhile: what it had goes back into it, before what is
+                    // new, and as much of 以前 as is kept.
                     Some(now) => {
-                        for line in note.lines {
-                            if !now.lines.iter().any(|l| plain(&l.text) == plain(&line.text)) {
-                                now.lines.push(line);
-                            }
+                        let mut lines: Vec<Line> =
+                            note.lines.into_iter().filter(|l| !now.lines.iter().any(|n| plain(&n.text) == plain(&l.text))).collect();
+                        lines.append(&mut now.lines);
+                        now.lines = lines;
+                        let new = std::mem::take(&mut now.before);
+                        now.before = note.before.into_iter().filter(|l| !new.iter().any(|n| n.text == l.text)).collect();
+                        for line in new {
+                            put_before(now, line);
                         }
-                        for line in note.before {
-                            if !now.before.iter().any(|l| l.text == line.text) {
-                                now.before.push(line);
-                            }
-                        }
-                        if now.about.is_empty() {
+                        if now.about.is_empty() || now.about == default_about(&now.path) {
                             now.about = note.about;
                         }
                     }
                     None => self.state.notes.push(note),
                 }
             }
-            Edit::Unchange => {
-                let Some((kept, made)) = self.unchange.take() else { return };
-                if made != self.state.notes {
-                    return;
-                }
-                let st = &mut self.state;
-                (st.notes, st.portrait, st.portrait_day) = (kept.notes, kept.portrait, kept.portrait_day);
-                (st.asks, st.asked) = (kept.asks, kept.asked);
-                st.changes += 1;
-            }
+            Edit::Unchange => self.unchange(),
             Edit::Forget => return self.forget(),
         }
         self.save();
@@ -1978,7 +2006,23 @@ mod tests {
         // Started again before it was brought back: what it had goes back into it.
         look_back(&mut s, "加 习惯/吃：爱吃苦\n加 习惯/吃：爱吃甜。", TODAY);
         s.edit(Edit::Undo);
-        assert_eq!(notes(&s), ["习惯/吃: 爱吃苦 | 爱吃甜。 | 爱吃辣 | 爱吃酸 | 爱喝绿茶"]);
+        assert_eq!(notes(&s), ["习惯/吃: 爱吃辣 | 爱吃酸 | 爱喝绿茶 | 爱吃苦 | 爱吃甜。"]);
+        // As much of 以前 as is kept, the latest last; what it was about, over the default.
+        let old = |i: usize| Line::new(&format!("旧事{i}"), TODAY);
+        let lines = vec![Line::new("一起熬过夜", TODAY)];
+        s.dropped = Some(Note {
+            path: "我们".into(),
+            about: "熬夜的事".into(),
+            lines,
+            before: (0..BEFORE_MAX).map(old).collect(),
+            ..Note::default()
+        });
+        look_back(&mut s, "加 我们：一起看过海", TODAY);
+        s.note_mut("我们").unwrap().before.push(Line::new("新的旧事", TODAY));
+        s.edit(Edit::Undo);
+        let us = s.note("我们").unwrap();
+        assert_eq!((us.about.as_str(), us.lines.len(), us.before.len()), ("熬夜的事", 2, BEFORE_MAX));
+        assert_eq!((us.before[0].text.as_str(), us.before[BEFORE_MAX - 1].text.as_str()), ("旧事1", "新的旧事"));
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
@@ -2010,14 +2054,21 @@ mod tests {
         assert_eq!(made, Made { added: 1, changed: 1, about: 1, ..Made::default() });
         let lines: Vec<(&str, bool)> = s.state.notes.iter().flat_map(|n| n.lines.iter().map(|l| (l.text.as_str(), l.mine))).collect();
         assert_eq!(lines, [("爱喝绿茶", true), ("不吃辣", false), ("住在老家", true)]);
-        // Misread, it can be undone, what it forgot too.
+        // Misread, it can be undone, what it forgot too; but not what was asked since.
+        let ask = |text: &str, about: &str| Ask { text: text.into(), day: TODAY.into(), about: about.into() };
         s.state.portrait = "爱喝茶的人。".into();
+        s.state.asks = vec![ask("还吃辣吗？", "不吃辣"), ask("妈妈好吗？", "住在老家")];
         let before = s.state.notes.clone();
         let (_, seen) = s.numbered(false);
         assert_eq!(s.make_change("删 1\n删 2", &seen, TODAY).dropped, 2);
-        assert!(s.state.notes.len() == 1 && s.state.portrait.is_empty());
+        assert!(s.state.notes.len() == 1 && s.state.portrait.is_empty() && s.state.asks.len() == 1);
+        s.state.asks.clear();
+        s.state.asked = vec![ask("妈妈好吗？", "住在老家")];
+        let forgot = s.forgot;
         s.edit(Edit::Unchange);
-        assert!(s.state.notes == before && s.state.portrait == "爱喝茶的人。");
+        assert!(s.state.notes == before && s.state.portrait == "爱喝茶的人。" && s.forgot > forgot);
+        let asks: Vec<&str> = s.state.asks.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!((asks, s.state.asked.len()), (vec!["还吃辣吗？"], 1));
         // Not once something else changed the notes since.
         // (3 is what 1 said before, under 以前.)
         let (_, seen) = s.numbered(false);
