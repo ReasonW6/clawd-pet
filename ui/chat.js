@@ -13,7 +13,7 @@
 // again mid-flight carries on smoothly from wherever it is.
 
 import { MIN, now, pick, el, clamp } from "./util.js";
-import { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds } from "./thread.js";
+import { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds, replyText, fixInSettings } from "./thread.js";
 
 const { invoke } = window.__TAURI__.core;
 const chatEl = document.getElementById("chat");
@@ -285,7 +285,11 @@ function copyText(m) {
 }
 
 async function copyMsg(m, button) {
-  const text = copyText(m);
+  await copyWith(copyText(m), button, "复制");
+}
+
+/** Copies `text`, the button showing it did for a moment; `title` is its own tooltip. */
+async function copyWith(text, button, title) {
   if (!text) return;
   // The clipboard is only for the page in front.
   await invoke("chat_focus");
@@ -299,7 +303,7 @@ async function copyMsg(m, button) {
   clearTimeout(button.doneTimer);
   button.doneTimer = setTimeout(() => {
     button.classList.remove("done");
-    button.title = "复制";
+    button.title = title;
   }, 1200);
 }
 
@@ -323,8 +327,12 @@ function copyByHand(text) {
  * the box being typed into, so an input method composes in it from the first key.
  */
 function openCompose(standby = false) {
+  // What was being typed when a question was asked again (retry) comes back, on show.
+  const draft = chat.draft || "";
+  chat.draft = null;
+  if (draft) standby = false;
   const m = addMsg("compose", standby);
-  fillCompose(m, "");
+  fillCompose(m, draft);
   if (standby) {
     placeStandby(m);
     m.input.focus({ preventScroll: true });
@@ -342,14 +350,22 @@ function fillCompose(m, text) {
   const input = document.createElement("textarea");
   input.rows = 1;
   input.spellcheck = false;
-  input.placeholder = `说点什么${pet.nick()}…（Enter 发送）`;
   input.value = text;
   const send = el("button", "send");
-  send.title = "发送（Enter）";
+  send.title = "发送（Enter）；Shift+Enter 换行";
   send.disabled = !text.trim();
   send.innerHTML = SEND_ICON;
   m.body.replaceChildren(input, send);
   m.input = input;
+  // Which keys send and which make a new line, on one line: the friendlier way that fits.
+  // Measured as text in the box's font against its width (the body's is fixed), rather than
+  // by its height, which may or may not count the placeholder.
+  const font = getComputedStyle(input).font;
+  const fits = (hint) => (input.clientWidth ? textWidth(hint, font) <= input.clientWidth : input.scrollHeight <= 24);
+  for (const hint of [`说点什么${pet.nick()}…（Enter 发送，Shift+Enter 换行）`, "说点什么…（Enter 发送，Shift+Enter 换行）", "Enter 发送，Shift+Enter 换行"]) {
+    input.placeholder = hint;
+    if (fits(hint)) break;
+  }
   input.addEventListener("input", () => {
     wakeCompose(m);
     send.disabled = !input.value.trim();
@@ -449,7 +465,8 @@ function selectReply() {
   if (!r) return;
   chat.standby?.input.blur(); // so that Ctrl+C copies the reply, not the empty box
   const range = document.createRange();
-  range.selectNodeContents(r.body);
+  // The reply's words, not the "继续说…" under them.
+  range.selectNodeContents(r.body.querySelector(".text, .err") || r.body);
   getSelection().removeAllRanges();
   getSelection().addRange(range);
 }
@@ -478,6 +495,14 @@ function wakeCompose(m) {
   chat.stack.push(m);
   layoutChat();
   pet.render();
+}
+
+let measure;
+/** How wide `text` is in `font`, in CSS px. */
+function textWidth(text, font) {
+  measure ??= document.createElement("canvas").getContext("2d");
+  measure.font = font;
+  return measure.measureText(text).width;
 }
 
 /** The text box grows with what is typed, up to four lines. */
@@ -525,6 +550,13 @@ function sendChat(m) {
     const n = trimCount(chat.items, asks, CHAT_ITEMS_MAX);
     chat.items.splice(0, n);
     chat.folded = Math.max(-1, chat.folded - n);
+  }
+  // A reply that went wrong is asked again by this message, or not at all: no more "重试" under it.
+  if (chat.reply?.again) {
+    const acts = chat.reply.again.parentElement;
+    chat.reply.again.remove();
+    chat.reply.again = null;
+    if (!acts?.children.length) acts?.remove();
   }
   // Back to the chat as it goes: the last reply floats off (layoutChat)...
   chat.browse = null;
@@ -588,12 +620,12 @@ function setChip(r, text) {
  *  comes in, or it ends; going online, each time, from "web-start" to its end. */
 function chipFor(r) {
   const done = Boolean(r.text) || r.ended;
-  const sight = r.blind ? "🙈 这个模型看不了图" : r.looked && (done ? "👀 看了一眼屏幕" : "👀 瞄一眼屏幕…");
+  const sight = r.blind ? "这个模型看不了图" : r.looked && (done ? "看了一眼屏幕" : "瞄一眼屏幕…");
   const web = ["search", "link", "read"].map((how) => webWords(r, how));
-  const set = r.set && "⚙️ 改了设置";
-  const short = { busy: "🗜️ 聊得太长，压缩一下…", answering: "🗜️ 压缩好了，接着回答…", done: "🗜️ 压缩了太长的内容" }[r.short];
+  const set = r.set && "改了设置";
+  const short = { busy: "聊得太长，压缩一下…", answering: "压缩好了，接着回答…", done: "压缩了太长的内容" }[r.short];
   // Stopped halfway, it isn't kept as said (finishReply): the model won't know of it.
-  const stop = r.stopped && "✋ 停下了，这轮没记下";
+  const stop = r.stopped && "停下了，这轮没记下";
   return [short, sight, ...web, set, stop].filter(Boolean).join(" · ");
 }
 
@@ -605,11 +637,11 @@ function webWords(r, how) {
   const got = all.filter((w) => w.state === "done").length;
   if (!n) return "";
   if (all.some((w) => w.state === "busy")) {
-    return { search: n > 1 ? `🔎 搜第 ${n} 次…` : "🔎 搜一下…", link: "🔗 打开链接…", read: n > 1 ? "📖 接着读网页…" : "📖 读网页…" }[how];
+    return { search: n > 1 ? `搜第 ${n} 次…` : "搜一下…", link: "打开链接…", read: n > 1 ? "接着读网页…" : "读网页…" }[how];
   }
-  if (!got) return { search: "🔎 没搜成", link: "🔗 没打开链接", read: "📖 没读成" }[how];
-  if (got === 1) return { search: "🔎 搜了一下", link: "🔗 看了链接", read: "📖 读了网页" }[how];
-  return { search: `🔎 搜了 ${got} 次`, link: `🔗 看了 ${got} 个链接`, read: `📖 读了 ${got} 次网页` }[how];
+  if (!got) return { search: "没搜成", link: "没打开链接", read: "没读成" }[how];
+  if (got === 1) return { search: "搜了一下", link: "看了链接", read: "读了网页" }[how];
+  return { search: `搜了 ${got} 次`, link: `看了 ${got} 个链接`, read: `读了 ${got} 次网页` }[how];
 }
 
 export function onAi({ id, kind, text }) {
@@ -744,10 +776,12 @@ function showReply(r) {
     showReply(r);
     layoutChat();
   };
+  // While it is still coming, a link or "**" half there waits to show until it closes.
+  const text = replyText(r);
   try {
-    drawBlocks(r.text, renderMarkdown(r.shown, r.redraw));
+    drawBlocks(r.text, renderMarkdown(text, r.redraw));
   } catch {
-    r.text.textContent = r.shown; // whatever trips the renderer, the reply still shows
+    r.text.textContent = text; // whatever trips the renderer, the reply still shows
   }
 }
 
@@ -761,26 +795,45 @@ function drawBlocks(box, html) {
   const fresh = [...t.content.childNodes];
   const old = [...box.childNodes];
   let same = 0;
-  while (same < fresh.length && same < old.length && old[same].isEqualNode(fresh[same])) same++;
+  while (same < fresh.length && same < old.length && asDrawn(old[same]).isEqualNode(fresh[same])) same++;
   for (const n of old.slice(same)) n.remove();
   box.append(...fresh.slice(same));
+}
+
+/** Block `n` as renderMarkdown drew it: a code block's button that just copied (copyWith)
+ *  shows it a while longer, and the block isn't drawn again for that. */
+function asDrawn(n) {
+  if (!n.querySelector?.(".code-copy.done")) return n;
+  const c = n.cloneNode(true);
+  for (const b of c.querySelectorAll(".code-copy.done")) {
+    b.classList.remove("done");
+    b.title = "复制代码";
+  }
+  return c;
 }
 
 /** Once the reply has come in and been typed out: the message it answers floats off. */
 function finishReply(r) {
   if (!r.ended || r.buffer || r.finished || chat?.reply !== r) return;
   r.finished = true;
+  // Typed out before it ended, its last line was drawn settled: now it is drawn whole.
+  if (r.text && !r.error && r.full.trim()) showReply(r);
   if (r.error || !r.full.trim()) {
     chat.history.pop(); // the question goes unanswered
     chat.log.pop(); // nor is it gone over for memory
     chat.saidAt = 0; // and the time may have gone with it
-    const err = el("div", r.stopped ? "err stopped" : "err", r.error || (r.stopped ? "✋ 停下了" : "唔…一时不知道说啥了"));
-    if (r.error) {
-      const fix = el("a", "", "去设置看看");
-      fix.onclick = () => invoke("open_settings");
-      err.append(fix);
-      pet.playOnce(pick(ANIMS.toolError), { force: true, minMs: 1500 });
+    const err = el("div", r.stopped ? "err stopped" : "err", r.error || (r.stopped ? "停下了" : "唔…一时不知道说啥了"));
+    // Not answered: the question stays up, to be asked again as it was; the settings are
+    // offered only when they are what's wrong.
+    r.failed = !r.stopped;
+    if (r.failed) {
+      const acts = el("div", "err-acts");
+      r.again = linkButton("重试", () => retry(r));
+      acts.append(r.again);
+      if (fixInSettings(r.error)) acts.append(linkButton("去设置看看", () => invoke("open_settings")));
+      err.append(acts);
     }
+    if (r.error) pet.playOnce(pick(ANIMS.toolError), { force: true, minMs: 1500 });
     r.body.replaceChildren(err);
   } else if (!replyKept(r)) {
     // Declined, or stopped halfway (cut off, it may have been the model still thinking):
@@ -798,8 +851,10 @@ function finishReply(r) {
   // point since the message was sent, or text in the reply is being selected.
   if (chat.attended && document.hasFocus() && getSelection().isCollapsed && !chat.standby && !chat.editing) openCompose(true);
   // Stopped for an edit of its message, which stays up, as it was, if the edit is let go.
+  // Not answered, it stays up too, over the error, to be tried again.
   const asked = chat.stack.find((m) => m.kind === "me");
-  if (asked === chat.editing) return pet.render();
+  layoutChat(); // "继续说…" comes under the reply
+  if (asked === chat.editing || r.failed) return pet.render();
   // Kept, so that an edit of it in the meantime keeps it up (editMsg).
   const timer = setTimeout(() => {
     if (!chat || chat.letGo?.timer !== timer) return;
@@ -810,6 +865,52 @@ function finishReply(r) {
   }, 450);
   chat.letGo = { timer, asked };
   pet.render();
+}
+
+/** A button that reads as a link, in a reply that went wrong. */
+function linkButton(text, onClick) {
+  const b = el("button", "link", text);
+  b.onclick = (e) => {
+    e.stopPropagation();
+    onClick();
+  };
+  return b;
+}
+
+/** Asks again what went unanswered: the message is sent again as it was, as an edit of it
+ *  would be, the error going with what came after it. */
+function retry(r) {
+  if (!chat || chat.reply !== r || chat.phase !== "idle" || chat.editing || chatEl.classList.contains("away")) return;
+  const asked = chat.items[chat.items.indexOf(r) - 1];
+  if (asked?.kind !== "me") return;
+  // Whatever is typed in the box for the next message waits for the answer, and comes back.
+  const draft = [...chat.stack, chat.standby].find((x) => x?.kind === "compose")?.input?.value;
+  editMsg(asked);
+  sendChat(asked);
+  if (draft?.trim()) chat.draft = draft;
+}
+
+/** Under the reply that ends the chat so far, while no box for the next message is on show:
+ *  a faint "继续说…" that opens one (typing does too, while the pet has kept the focus). */
+function showMore() {
+  const last = chat.stack.at(-1);
+  const on = chat.phase === "idle" && chat.browse === null && !chat.editing && last?.kind === "ai" ? last : null;
+  for (const m of msgs) {
+    if (m.kind !== "ai") continue;
+    if (m !== on) {
+      m.more?.remove();
+      continue;
+    }
+    if (!m.more) {
+      m.more = el("button", "more", "继续说…");
+      m.more.title = "接着聊（直接打字也行）";
+      m.more.onclick = (e) => {
+        e.stopPropagation();
+        chatPoke();
+      };
+    }
+    if (m.more.parentNode !== m.body) m.body.append(m.more);
+  }
 }
 
 /** The reply under way stops where it is, keeping what has come of it. */
@@ -922,6 +1023,7 @@ function nudge(dir) {
 /** Where each bubble should be, from the pet out, given what is in it now. */
 export function layoutChat() {
   if (!chat) return;
+  showMore();
   const list = onShow();
   const on = new Set(list.map((e) => e.m));
   const first = list.length ? order(list[0].m) : Infinity;
@@ -1174,8 +1276,15 @@ export function startChat(p) {
     },
     { passive: false },
   );
-  // Links in a reply open in the browser, not in the pet's page.
+  // Links in a reply open in the browser, not in the pet's page; a code block's button
+  // copies the code.
   chatEl.addEventListener("click", (e) => {
+    const copy = e.target.closest(".code-copy");
+    if (copy) {
+      e.stopPropagation();
+      copyWith(copy.parentElement.querySelector("pre")?.textContent, copy, "复制代码");
+      return;
+    }
     const a = e.target.closest("a[href]");
     if (!a) return;
     e.preventDefault();

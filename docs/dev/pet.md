@@ -25,6 +25,9 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 - 每个动画在 manifest 里有 `top` 字段（画面最高像素占高度的比例），渲染时写进 CSS 变量 `--content-top`，用来把气泡放在画面正上方。
 - 素材是 40×40 的像素画（clawd-400 里是放大 12 倍的 480×480，导入时缩回去；不是整数倍放大的图会原样保留）。显示它们的 `<img>` 都要写固定宽高和 `image-rendering: pixelated`。
 - 安静一小时：菜单项由 `main.rs` 的 `QUIET_UNTIL` 记着（不存盘），切换时发 `quiet` 给主窗口，到点由一个线程刷新托盘菜单的文字。前端 `quiet()` 期间不调 `idleLife`，`reactTo`、早晚安、`familyDone` 的提示和庆祝、长任务的咖啡休息、头顶的 `speech` 都跳过（开始安静时 `cancelLife` 停掉正在演的场景；会话在安静中停下时 `familyDone` 清掉它的 `speech`，免得结束后以「还在干活」的样子冒出来）；额度提醒等安静结束再说（`warnQuota` 不记已提醒，`setQuiet(0)` 时重画一遍）；权限请求和问题卡、出错的提示照常。托盘菜单只在切换和到点时重建，所以只写「不用安静了」，右键菜单每次重建，带还剩几分钟。
+- 对系统事件的反应（`reactTo`，`SYS_EVENTS` 和前台应用）：动画照演，那句台词（截图「咔嚓！」、断网这类）只在开着「爱说话」（`chatty`）时说。宠物窗口里不用 emoji，小图标是 `util.js` 的 `pix`（7×7 的像素格，颜色跟着文字），和设置页的像素图标一个画法。
+- 状态标签（`renderLabel`，挑哪个会话和怎么说在 `sessions.js` 的 `labelLead`、`stateText`，有测试）：气泡里有权限请求或问题卡时，说的是卡片（`perms[0]`）所属的会话，不是最忙的那个；没有卡片时跟着 `leader()`。等的是回答（问题卡，包括交回 Claude 之后、MCP 的表单）时写「等你回答」（会话的 `question`，由 `wait` 的第三个参数记下），否则「等你确认」；压缩时写「压缩上下文」，不和记忆的「整理」重名。
+- Claude 完成一轮：最后一句话（或「搞定啦」）带着勾留 15 秒（`DONE_SHOW_MS`），这一轮不到 1 分钟的只留 5 秒（`DONE_SHORT_MS`）：多半是看着它做完的。`StopFailure` 的气泡用 `sessions.js` 的 `errorText` 把常见错误翻成中文、写上怎么办，留 12 秒，点它切到那个会话；`toast` 的 `error` 让它带一个红色的「!」。
 - 请求提示音（`permSound`，默认关）：`permission-request` 到来、窗口显示、不在安静中时调 `chime`，后端用 `PlaySoundW` 放声音方案里的 `Notification.Default`（`SND_NODEFAULT`：方案里关掉了就不响）。
 - 单击先给 `#sprite` 加 `.squish`（0.18 秒的回弹），点击的反应要等 `CLICK_SETTLE_MS` 确认不是双击才播。开了 AI 聊天时也一样：点 2–4 下、停住 `CLICK_SETTLE_MS` 才打开聊天，不在第 2 下就打开，所以连点 5 下照样生气（聊天开着时点击都交给 `chatPoke`，不计数）。
 - 隐藏时暂停：WebView2 对隐藏的窗口照样渲染，所以收到 `shown: false` 后 `setShown` 会停掉 `tick`、撤下 `sprite` 的 `src`；会话状态照常跟踪，显示时恢复。
@@ -46,4 +49,4 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 - `pet.js` 的 `play` 在 GIF 加载好、换上 `sprite` 时调 `collection_seen`。隐藏时 `play` 不加载，所以不算；重新显示时接着演的那个（`resumeSlug`，等于隐藏前最后算过的 `countedSlug`）不再算一次；图鉴发来的 `play` 走 `playOnce(..., { preview: true })`，也不算。跟着鼠标看的那几帧（`ANIMS.gaze`）一秒能换好几次，同一次「看」里每个方向只算一次（`glanced`）；它们不带每次都变的查询串，启动时预载一遍（`preloadGaze`），换方向时直接用缓存里的图，不重新加载。每次算都发 `collected`（带 `first`、`count`）给设置页，图鉴开着时次数跟着变。启动时先用 `collection_known` 把 manifest 里的全部 slug 交给后端：不在里面的不记，数里程碑时也不算已经改名、删掉的。
 - 记录（`since`、`visited`、`cheered`、`pending`、每个 slug 的 `first` 和 `count`）在内存里改，由 `main.rs` 的 2 秒保存循环和退出时 `flush` 写进 `~/.clawd-pet/collection.json`。新收集到、里程碑、`visited` 变了马上写；只有次数变了（`counted`）最多每分钟写一次，退出时（`flush(true)`）补上。
 - 里程碑是每 `STEP`（50）个和全部收集齐。开始收集（`since`）后 24 小时内不庆祝，免得老用户第一天连着庆祝；之后第一次新收集到时，只庆祝已达到的最高那个。达到时只记进 `pending`，前端把它放进 `collectCheer`，在 `idleLife` 里等用户在场（`!leftAlone`）、没有别的气泡时播 `ANIMS.collected` / `collectedAll`，开演时调 `collection_cheered` 才记进 `cheered`。没演就退出的，下次启动时 `collection_known` 把它交回前端。
-- 设置页：缩略图用 `ImageDecoder` 取 GIF 中间一帧画在 canvas 上，没见过的用 `source-in` 填成影子色；滚到附近才解码（`IntersectionObserver`），解码结果按 slug 缓存。卡片只在鼠标放上去时换成 GIF。没见过的名字不显示、搜不到，点了不发 `play`。「新」是上次打开图鉴以后收集的：第一次点图鉴标签时调 `collection_visit` 记下时间，这一页里用的还是之前的；从没打开过就算最近一天的。
+- 设置页：缩略图用 `ImageDecoder` 取 GIF 中间一帧画在 canvas 上，没见过的用 `source-in` 填成影子色；滚到附近才解码（`IntersectionObserver`），解码结果按 slug 缓存；画上之前是一块浅色方块（`.tile:not(.drawn)`）。卡片只在鼠标放上去时换成 GIF。没见过的名字不显示、搜不到，点了不发 `play`。「新」是上次打开图鉴以后收集的：第一次点图鉴标签时调 `collection_visit` 记下时间，这一页里用的还是之前的；从没打开过就算最近一天的。

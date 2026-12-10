@@ -82,3 +82,112 @@ export function wheelHolds(dy, last) {
   if (!dy || Math.sign(dy) !== Math.sign(last)) return false;
   return Math.abs(dy) < Math.abs(last) || Math.abs(dy) <= 2;
 }
+
+// Blocks as markdown.js reads them: a fence has up to 3 spaces before it, or inside a list
+// item that many past the indent of the item's text; a "`" fence's info string has no "`"
+// in it ("```npm i```" is code within a line).
+const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
+const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])(\s+)(.*)$/;
+const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
+const width = (s) => s.replace(/\t/g, "    ").length;
+
+/** `line` without up to `n` columns of its indent (markdown.js `dedent`). */
+function dedent(line, n) {
+  let i = 0;
+  for (let col = 0; i < line.length && col < n && /[ \t]/.test(line[i]); i++) col += line[i] === "\t" ? 4 : 1;
+  return line.slice(i);
+}
+
+/** Whether the last of `lines` is in a code block, or is a fence of one. */
+function inCode(lines) {
+  let close = null; // the closing fence of the block open
+  let col = -1; // where the text of the list item it is in starts, -1 outside a list
+  let fence = false;
+  let gap = false; // the line before was blank
+  for (const line of lines) {
+    fence = !!close;
+    if (close) {
+      if (close.test(dedent(line, Math.max(col, 0)))) close = null;
+      continue;
+    }
+    // Outside a list, "* * *" is a rule, not an item; two blank lines in a row end a list.
+    const item = col < 0 && RULE.test(line) ? null : ITEM.exec(line);
+    if (item) col = width(item[1]) + item[2].length + width(item[3]);
+    else if (!line.trim() ? gap : !/^\s/.test(line)) col = -1;
+    gap = !line.trim();
+    const m = FENCE.exec(item ? item[4] : col < 0 ? line : dedent(line, col));
+    if (m) {
+      fence = true;
+      close = new RegExp(`^ {0,3}\\${m[1][0]}{${m[1].length},}\\s*$`);
+    }
+  }
+  return fence;
+}
+
+/**
+ * What of a reply still coming in to draw, so that its Markdown doesn't show as it is
+ * meanwhile: on its last line, a link or image whose label or address hasn't closed yet
+ * ("[中国天气网" or "[中国天气网](http://ww") is left out until it has, and a "**" or "`"
+ * not yet closed is left out of the text after it. Inside a code block still open,
+ * everything shows as it comes.
+ */
+export function settledText(text) {
+  const start = text.lastIndexOf("\n") + 1;
+  if (inCode(text.split("\n"))) return text;
+  const line = text.slice(start);
+  return text.slice(0, start) + settle(line, eyesOut(line));
+}
+
+/** `line` with each "`" that is a face's eye, not code, as a space: the rule of markdown.js's
+ *  `inline`, after a mark that isn't Latin or Chinese, before the closing bracket, and with
+ *  no code open before it, as in "(´・ω・`)" but not "（`ログ`）". */
+function eyesOut(line) {
+  let ticks = 0;
+  let seen = 0;
+  return line.replace(/(?<=[^\x00-\x7f\u3400-\u9fff]|-)`(?=\*?[)）])/g, (eye, at, all) => {
+    ticks += all.slice(seen, at).split("`").length - 1;
+    seen = at + 1;
+    if (ticks % 2) {
+      ticks++; // it closes that code
+      return eye;
+    }
+    return " ";
+  });
+}
+
+/** `line` settled, read by `bare`, the same line with what counts for nothing as spaces. */
+function settle(line, bare) {
+  // Code not closed yet: only its "`" waits, and what comes after it is code to come, which
+  // no other mark counts in.
+  if ((bare.split("`").length - 1) % 2) {
+    const i = bare.lastIndexOf("`");
+    return settle(line.slice(0, i), bare.slice(0, i)) + line.slice(i + 1);
+  }
+  // Nor in code that has closed: "`**kwargs`" or "`a[0]`" is as it is.
+  bare = bare.replace(/`[^`]*`/g, (c) => " ".repeat(c.length));
+  // A title in quotes may come after the address: "[链接](http://a.cn "标题"".
+  const link = /!?\[[^[\]\n]{0,300}(?:\]\([^)\n]{0,300}|\])?$/.exec(bare);
+  if (link) {
+    line = line.slice(0, link.index);
+    bare = bare.slice(0, link.index);
+  }
+  if ((bare.split("**").length - 1) % 2) {
+    // With any "*" next to it: "***注意" is bold and italic to come.
+    let i = bare.lastIndexOf("**");
+    let j = i + 2;
+    while (i > 0 && bare[i - 1] === "*") i--;
+    while (bare[j] === "*") j++;
+    line = line.slice(0, i) + line.slice(j);
+  }
+  return line;
+}
+
+/** An error worth going to the settings for: the key, the address, the model or a level
+ *  of reasoning (ai/target.rs and ai/fail.rs say so in these words). Network trouble, a
+ *  busy provider, the balance or a chat too long are not. Only the pet's own words count:
+ *  what the provider said comes after "。服务商说：" (fail.rs `THEY_SAID`), in its words. */
+export const fixInSettings = (error) => /设置|密钥|API 地址|找不到这个模型/.test((error || "").split("。服务商说：")[0]);
+
+/** What of a reply to draw: all of it once it has ended and is typed out, and until then
+ *  what is typed out so far, with its last line settled (`settledText`). */
+export const replyText = (r) => (r.buffer || !r.ended ? settledText(r.shown) : r.shown);

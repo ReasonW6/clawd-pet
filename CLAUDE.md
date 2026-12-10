@@ -66,7 +66,7 @@ Rust：
 - `anims.js`、`markdown.js` 必须保持为普通脚本，不能改成 ES module（`gen-triggers.mjs` 和测试直接执行 `anims.js`）。
 - CSP 只许 `ui/` 里的脚本：不写内联 `<script>`、`onclick=` 这类属性；加外部资源先改 `tauri.conf.json` 的 CSP。模型写的东西不能当 HTML 放进页面，页面能调后端命令。
 - 显示素材的 `<img>` 写固定宽高和 `image-rendering: pixelated`（40×40 的像素画）。
-- 设置页的按钮只用 `settings.css` 里 `button {}` 上面那段注释写的几种：普通、`.primary`（这一处主要做的事）、`.danger`（删除）、`.ghost`（取消、撤销这类轻的）、`.new`（新建、添加，唯一用虚线的），另有排版用的 `.wide`（和卡片一样宽，放在卡片下面）和 `.icon`（只有图标的小按钮）。
+- 设置页的按钮只用 `settings.css` 里 `button {}` 上面那段注释写的几种：普通、`.primary`（这一处主要做的事）、`.danger`（删除）、`.ghost`（取消、撤销这类轻的）、`.new`（新建、添加，唯一用虚线的）、`.link`（去别处的，「去申请 ↗」这类，看着是链接），另有排版用的 `.wide`（和卡片一样宽，放在卡片下面）和 `.icon`（只有图标的小按钮）。
 - 改了时长、触发条件或 `anims.js`，要更新 `scripts/gen-triggers.mjs` 里手写的文案，再跑 `npm run triggers`（`docs/triggers.html` 提交在仓库里）。
 
 要一起改的：

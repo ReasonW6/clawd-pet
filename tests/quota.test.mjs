@@ -43,7 +43,7 @@ const win = (pct, over = {}) => ({ pct, at: T - MIN, resets: null, reset: false,
 test("each level is warned about once, the more urgent first", () => {
   let r = quotaWarning({ five: win(85), week: win(96) }, {}, false, T);
   assert.equal(r.worst.key, "week");
-  assert.equal(r.text, "本周额度快见底了（96%）");
+  assert.equal(r.text, "本周额度快见底了，用掉 96%");
   assert.deepEqual(r.warned, { five: 1, week: 2 });
   r = quotaWarning({ five: win(88), week: win(97) }, r.warned, false, T);
   assert.equal(r.worst, null);
@@ -54,7 +54,7 @@ test("quiet, nothing is marked as warned; well down again, it starts over", () =
   let r = quotaWarning({ five: win(82), week: null }, {}, true, T);
   assert.deepEqual([r.worst, r.changed, r.warned], [null, false, {}]);
   r = quotaWarning({ five: win(82, { resets: T + 30 * MIN }), week: null }, {}, false, T);
-  assert.equal(r.text, "5 小时额度用掉 82% 啦，悠着点用～（10:30 重置）");
+  assert.equal(r.text, "5 小时额度用掉 82% 了\n10:30 重置");
   r = quotaWarning({ five: win(20), week: null }, r.warned, false, T);
   assert.deepEqual([r.changed, r.warned], [true, { five: 0 }]);
 });
@@ -66,7 +66,7 @@ test("stale or reset numbers warn of nothing", () => {
 
 test("near out, the text says when the window resets", () => {
   const r = quotaWarning({ five: null, week: win(96, { resets: T + 3 * 24 * 60 * MIN }) }, {}, false, T);
-  assert.equal(r.text, "本周额度快见底了（96%，周四 10:00 重置）");
+  assert.equal(r.text, "本周额度快见底了，用掉 96%\n周四 10:00 重置");
 });
 
 test("the warned levels passed in are left as they were", () => {

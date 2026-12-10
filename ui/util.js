@@ -28,3 +28,18 @@ export function el(tag, cls, text) {
   if (text !== undefined) e.textContent = text;
   return e;
 }
+
+/** Little icons on a 7×7 pixel grid, like the pet (the settings page draws its own the same
+ *  way): fold the words into the dot, done, a warning. */
+const PIX = {
+  fold: ["X.....X", ".X...X.", "..X.X..", "...X...", ".......", "..XXX..", "..XXX.."],
+  tick: ["......X", ".....XX", "X...XX.", "XX.XX..", ".XXX...", "..X....", "......."],
+  bang: ["..XXX..", "..XXX..", "..XXX..", "..XXX..", ".......", "..XXX..", "..XXX.."],
+};
+
+/** One of PIX as an inline SVG in the text's colour (`.pix` in style.css). */
+export function pix(name) {
+  const rows = PIX[name];
+  const rects = rows.flatMap((row, y) => [...row].map((c, x) => (c === "X" ? `<rect x="${x}" y="${y}" width="1" height="1"/>` : "")));
+  return `<svg class="pix" viewBox="0 0 ${rows[0].length} ${rows.length}" aria-hidden="true">${rects.join("")}</svg>`;
+}

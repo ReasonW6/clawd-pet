@@ -793,7 +793,7 @@ window.holidaysOn = function holidaysOn(date, birthday) {
   const md = monthDay(date);
   const out = [];
   if (birthday && birthday === md) {
-    out.push({ name: "生日", say: "生日快乐！🎂", anims: ["sea_birthday_candles", "sea_party_popper", "sea_gift_unwrap"] });
+    out.push({ name: "生日", say: "生日快乐！", anims: ["sea_birthday_candles", "sea_party_popper", "sea_gift_unwrap"] });
   }
   if (FIXED_HOLIDAYS[md]) out.push(FIXED_HOLIDAYS[md]);
 
@@ -806,7 +806,7 @@ window.holidaysOn = function holidaysOn(date, birthday) {
     const [m, d] = lunar.springFestival.split("-").map(Number);
     const days = Math.round((new Date(date.getFullYear(), date.getMonth(), date.getDate()) - new Date(date.getFullYear(), m - 1, d)) / 86400000);
     if (days === -1) out.push({ name: "除夕", say: "除夕快乐，年夜饭吃起来！", anims: ["life_dumpling_steam", "sea_fu_upside", "sea_firecracker"] });
-    if (days >= 0 && days <= 6) out.push({ name: "春节", say: "新春快乐，恭喜发财！🧧", anims: SPRING_FESTIVAL });
+    if (days >= 0 && days <= 6) out.push({ name: "春节", say: "新春快乐，恭喜发财！", anims: SPRING_FESTIVAL });
   }
   return out;
 };

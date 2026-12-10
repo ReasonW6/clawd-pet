@@ -4,7 +4,7 @@ import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
-import { sessions, leader, tidySessions, sessionName, onHook, COMPACT_MAX_MS, FORGET_IDLE_MS, LONG_TASK_MS, SPAWN_GRACE_MS, STALE_BUSY_MS } from "../ui/sessions.js";
+import { sessions, leader, tidySessions, sessionName, onHook, errorText, labelLead, stateText, COMPACT_MAX_MS, DONE_SHORT_MS, DONE_SHOW_MS, FORGET_IDLE_MS, LONG_TASK_MS, SPAWN_GRACE_MS, STALE_BUSY_MS } from "../ui/sessions.js";
 
 // anims.js is a plain script that puts its globals on `window`.
 globalThis.window = globalThis;
@@ -22,8 +22,8 @@ beforeEach(() => {
     pet[what] = (...how) => void did.push([what, ...how]);
   }
   pet.stir = () => pet.asleep && !(pet.asleep = false);
-  pet.say = (s, done) => {
-    pet.speech = { sid: s.id, text: s.reply, done, anim: null };
+  pet.say = (s, done, ms) => {
+    pet.speech = { sid: s.id, text: s.reply, done, anim: null, ms };
   };
   pet.hush = () => {
     pet.speech = null;
@@ -68,6 +68,16 @@ test("Claude's last words stay up in place of the usual line", () => {
   assert.equal(pet.speech.done, true);
   assert.ok(ANIMS.done.includes(pet.speech.anim));
   assert.equal(all("toast").length, 0);
+  // A short turn was likely watched as it went: its words go sooner.
+  assert.equal(pet.speech.ms, DONE_SHORT_MS);
+});
+
+test("the last words of a turn of a minute or more stay up longer", () => {
+  hook("UserPromptSubmit");
+  hook("Reply", { text: "改完了", timestamp: new Date().toISOString() });
+  mock.timers.tick(90 * 1000);
+  hook("Stop");
+  assert.equal(pet.speech.ms, DONE_SHOW_MS);
 });
 
 test("with replies off, nothing Claude says is shown", () => {
@@ -98,9 +108,85 @@ test("a question waits for the answer", () => {
   hook("PreToolUse", { tool_name: "AskUserQuestion" });
   assert.equal(state(), "waiting");
   assert.ok(ANIMS.asking.includes(sessions.get("a").waitAnim));
+  // For an answer, not a yes or no: the status line says so even once it's handed back.
+  assert.equal(sessions.get("a").question, true);
   hook("PostToolUse", { tool_name: "AskUserQuestion" });
   assert.equal(state(), "working");
   assert.ok(played(ANIMS.answered));
+});
+
+test("a plan to look over waits for a yes or no, and an MCP form for an answer", () => {
+  hook("UserPromptSubmit");
+  hook("PreToolUse", { tool_name: "ExitPlanMode" });
+  const s = sessions.get("a");
+  assert.equal(state(), "waiting");
+  assert.equal(s.question, false);
+  assert.ok(ANIMS.planReady.includes(s.waitAnim));
+  assert.equal(stateText(s), "等你确认");
+  hook("PostToolUse", { tool_name: "ExitPlanMode" });
+  assert.equal(state(), "working");
+  assert.ok(played(ANIMS.planApproved));
+  // An MCP server asking for input, in a turn and then outside one.
+  hook("Elicitation");
+  assert.equal(state(), "waiting");
+  assert.equal(s.question, true);
+  assert.equal(stateText(s), "等你回答");
+  hook("ElicitationResult", { action: "accept" });
+  assert.equal(state(), "working");
+  assert.ok(played(ANIMS.answered));
+  hook("Stop");
+  hook("Elicitation");
+  hook("ElicitationResult", { action: "decline" });
+  assert.equal(state(), "idle");
+});
+
+test("a notification that Claude waits says whether for an answer or a yes", () => {
+  hook("UserPromptSubmit");
+  hook("Notification", { notification_type: "elicitation_dialog" });
+  assert.equal(stateText(sessions.get("a")), "等你回答");
+  hook("UserPromptSubmit", { session_id: "b" });
+  hook("Notification", { session_id: "b", notification_type: "permission_prompt" });
+  assert.equal(stateText(sessions.get("b")), "等你确认");
+  // Already shown in the bubble: the notification changes nothing.
+  hook("UserPromptSubmit", { session_id: "c" });
+  pet.perms = [{ payload: { session_id: "c" } }];
+  hook("Notification", { session_id: "c", notification_type: "permission_prompt" });
+  assert.equal(state("c"), "thinking");
+});
+
+test("the status line is about the session whose card is up, not the busiest one", () => {
+  hook("UserPromptSubmit", { session_id: "card" });
+  mock.timers.tick(10);
+  hook("PreToolUse", { session_id: "busy", tool_name: "AskUserQuestion" });
+  assert.equal(labelLead([]).id, "busy");
+  const card = { payload: { session_id: "card" } };
+  assert.equal(labelLead([card]).id, "card");
+  // A card from a session it never heard of: back to the busiest.
+  assert.equal(labelLead([{ payload: { session_id: "gone" } }]).id, "busy");
+  // A question card handed back makes its session's wait one for an answer.
+  hook("PermissionRequest", { session_id: "card" });
+  assert.equal(stateText(sessions.get("card"), [card]), "等你确认");
+  assert.equal(stateText(sessions.get("card"), [{ ...card, ask: true }]), "等你回答");
+  assert.equal(labelLead([]), leader());
+});
+
+test("each API error says what it was and what to do", () => {
+  const cases = [
+    ["rate_limit", "速率限制"],
+    ["overloaded", "太忙了"],
+    ["api_error", "服务出了问题"],
+    ["authentication_failed", "重新登录"],
+    ["billing_error", "额度或付款"],
+    ["permission_error", "没有权限"],
+    ["not_found_error", "找不到这个模型"],
+    ["invalid_request", "请求被拒了"],
+    ["max_output_tokens", "/compact 压缩"],
+  ];
+  for (const [code, says] of cases) assert.ok(errorText(code).includes(says), `${code}: ${errorText(code)}`);
+  // Too large is told apart from the rest of the bad requests.
+  assert.ok(errorText("invalid_request_error: request_too_large").startsWith("内容太长了"));
+  assert.equal(errorText("teapot"), "没认出来的错误（teapot），去 Claude 里看看");
+  assert.equal(errorText(undefined), "没认出来的错误（unknown），去 Claude 里看看");
 });
 
 test("a wait, a compaction and a squad each keep the animation picked as they start", () => {
@@ -147,7 +233,10 @@ test("the third failed tool is a rough patch, counted once", () => {
   hook("StopFailure", { error: "overloaded" });
   assert.equal(all("remember", "rough").length, 1);
   assert.equal(all("recap", "error").length, 4);
-  assert.match(all("toast")[0][1], /overloaded/);
+  // In words, with what to do, up for longer than a hello; a click goes to the session.
+  const [, text, how] = all("toast")[0];
+  assert.equal(text, "shop 出错了：Claude 那边太忙了，过一会儿再试");
+  assert.ok(how.error && how.ms > 4500 && how.onClick);
   // Stopping a tool isn't one failing.
   hook("PostToolUseFailure", { tool_name: "Read", is_interrupt: true });
   assert.equal(all("recap", "error").length, 4);
@@ -274,6 +363,8 @@ test("a session gone without a word stops being busy, and is later forgotten", (
 test("a session goes by its title, else by where it runs", () => {
   hook("UserPromptSubmit", { _entry: "cli", cwd: "D:\\Code\\shop\\.claude\\worktrees\\x" });
   assert.equal(sessionName(sessions.get("a")), "终端 · shop");
+  hook("UserPromptSubmit", { session_id: "b", _entry: "claude-desktop", cwd: "D:\\Code\\shop" });
+  assert.equal(sessionName(sessions.get("b")), "桌面版 · shop");
   hook("PreToolUse", { tool_name: "Read", _title: "修好结账" });
   assert.equal(sessionName(sessions.get("a")), "修好结账");
 });

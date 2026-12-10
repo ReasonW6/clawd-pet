@@ -13,6 +13,9 @@
 
 (function () {
   const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  /** A code block's copy button: two sheets, and a tick once copied (style.css). */
+  const COPY =
+    '<svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.2A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7"/></svg><svg class="i-ok" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>';
   const esc = (s) => s.replace(/[&<>"']/g, (c) => ESC[c]);
 
   // ---- formulas
@@ -138,7 +141,7 @@
     s = s.replace(/^(\s*\d*)\\([#+\-.>!])/, (_, lead, c) => lead + keep(esc(c)));
     s = s.replace(/\\([\\`*_{}[\]~|]|!(?=\[))/g, (_, c) => keep(esc(c)));
     const url = String.raw`((?:[^\s()\u0000]|\([^\s()\u0000]*\))+)(?:\s+"[^"\n]*")?\)`;
-    s = s.replace(new RegExp(String.raw`!\[([^\[\]\n]{0,300})\]\(` + url, "g"), (_, alt, href) => keep(link(href, `🖼 ${alt ? inline(alt, onReady, kept, true) : "图片"}`)));
+    s = s.replace(new RegExp(String.raw`!\[([^\[\]\n]{0,300})\]\(` + url, "g"), (_, alt, href) => keep(link(href, `图片：${alt ? inline(alt, onReady, kept, true) : "（没写名字）"}`)));
     s = s.replace(new RegExp(String.raw`\[([^\[\]\n]{1,300})\]\(` + url, "g"), (_, label, href) => keep(link(href, inline(label, onReady, kept, true))));
     if (!inLink) {
       s = s.replace(/<((?:https?:\/\/|mailto:)[^\s<>\u0000]+)>/gi, (_, href) => keep(link(href, esc(href))));
@@ -219,7 +222,8 @@
         const close = new RegExp(`^ {0,3}\\${m[1][0]}{${m[1].length},}\\s*$`);
         const code = [];
         for (i++; i < lines.length && !close.test(lines[i]); i++) code.push(lines[i]);
-        out += `<pre><code>${esc(code.join("\n"))}</code></pre>`;
+        // With a button to copy it (chat.js); long lines scroll sideways rather than wrap.
+        out += `<div class="code"><pre><code>${esc(code.join("\n"))}</code></pre><button class="code-copy" type="button" title="复制代码">${COPY}</button></div>`;
       } else if ((m = MATH_OPEN.exec(line)) && (m = displayMath(lines, i, m))) {
         flush();
         out += `<div class="math">${math(m.tex, true, onReady)}</div>`;

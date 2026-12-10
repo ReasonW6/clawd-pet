@@ -753,6 +753,14 @@ fn open_link(url: String) {
     });
 }
 
+/// Opens the pet's own folder (`~/.clawd-pet`, the log among its files) in Explorer, for the
+/// about page.
+#[tauri::command]
+fn open_data_folder() {
+    let Some(dir) = std::env::home_dir().map(|h| h.join(".clawd-pet")) else { return };
+    std::process::Command::new("explorer.exe").arg(dir).spawn().or_log("open the pet's folder");
+}
+
 /// A link from a reply as it may be opened: parsed and written out again, http(s)
 /// with a host, or mailto with only a subject and body (a mail client takes other
 /// fields too, attachments among them). Those two keep their text as it was encoded:
@@ -1308,6 +1316,7 @@ fn main() {
             ai_keys,
             ai_key_set,
             open_link,
+            open_data_folder,
             chat_focus,
             memory_event,
             memory_reflect,

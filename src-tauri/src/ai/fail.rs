@@ -27,6 +27,10 @@ pub fn net(e: reqwest::Error) -> Fail {
     })
 }
 
+/// Where what an error says in the pet's own words ends and what the provider said, in
+/// theirs, begins. The front end (thread.js `fixInSettings`) only goes by what comes before.
+pub const THEY_SAID: &str = "。服务商说：";
+
 pub fn describe(f: Fail) -> String {
     match f {
         Fail::Stopped => String::new(),
@@ -35,12 +39,28 @@ pub fn describe(f: Fail) -> String {
         Fail::Cut(false) => TRUNCATED.into(),
         Fail::Cut(true) => "聊天太长，没给回复留下地方".into(),
         Fail::Other(m) => m,
+        // Where it points (`status` says it so), or what the provider said if it didn't say.
+        Fail::Status(code @ 300..=399, to) => {
+            let hint = "这个地址跳转到了别处，为了不把密钥带过去没有跟着走";
+            if to.starts_with(MOVED_TO) {
+                format!("{hint}。请在设置里直接填跳转后的地址（{code}）：{to}")
+            } else {
+                // With nowhere it points, the provider's own docs say where it is now.
+                let hint = format!("{hint}，也没说跳到哪。请查服务商文档里的新地址，填到设置里（{code}）");
+                if to.is_empty() {
+                    hint
+                } else {
+                    format!("{hint}{THEY_SAID}{to}")
+                }
+            }
+        }
         Fail::Status(code, msg) => {
             let hint = match code {
-                300..=399 => "这个地址跳转到了别处，为了不把密钥带过去没有跟着走。请在设置里直接填跳转后的地址",
                 401 | 403 => "API 密钥不对，或者没有权限",
                 402 => "余额不足",
                 404 => "找不到这个模型或地址",
+                // Some providers turn a model they don't have down as a bad request.
+                400 if no_such_model(&msg) => "找不到这个模型",
                 429 => "请求太频繁，或者额度用完了",
                 500..=599 => "服务商那边出错了",
                 _ => "请求被拒绝了",
@@ -48,10 +68,19 @@ pub fn describe(f: Fail) -> String {
             if msg.is_empty() {
                 format!("{hint}（{code}）")
             } else {
-                format!("{hint}（{code}）：{msg}")
+                format!("{hint}（{code}）{THEY_SAID}{msg}")
             }
         }
     }
+}
+
+/// A request turned down for asking for a model the provider doesn't have.
+fn no_such_model(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    m.contains("model_not_found")
+        || m.contains("模型不存在")
+        || (m.contains("model")
+            && ["not found", "not exist", "no such model", "unknown model", "invalid model"].iter().any(|w| m.contains(w)))
 }
 
 /// `describe`, with a word on what to change in the settings where the reasoning
@@ -60,15 +89,21 @@ pub fn explain(f: Fail, t: &Target) -> String {
     let pair = matches!(&f, Fail::Status(_, m) if m.contains("client tools") && m.contains("thinking mode"));
     let reasoning = !t.level.is_empty() && about_reasoning(&f, &t.model);
     let long = too_long(&f);
-    let mut s = describe(f);
-    if long {
-        s += "。内容超过了这个模型的上下文：少发一点，或者换个上下文更长的模型";
+    let s = describe(f);
+    let more = if long {
+        "。内容超过了这个模型的上下文：少发一点，或者换个上下文更长的模型"
     } else if pair {
-        s += "。DeepSeek 关掉思考时不让看屏幕和它自带的搜索同时用：在设置的「AI 聊天 › 服务商与模型」里给推理换一档，或者在「AI 聊天」里改用 Exa 搜索";
+        "。DeepSeek 关掉思考时不让看屏幕和它自带的搜索同时用：在设置的「AI 聊天 › 服务商与模型」里给推理换一档，或者在「AI 聊天」里改用 Exa 搜索"
     } else if reasoning {
-        s += "。可能是这个模型不支持这档推理：在设置的「AI 聊天 › 服务商与模型」里换一档，或者选「默认」";
+        "。可能是这个模型不支持这档推理：在设置的「AI 聊天 › 服务商与模型」里换一档，或者选「默认」"
+    } else {
+        ""
+    };
+    // Before what the provider said, with the rest of the pet's own words.
+    match s.find(THEY_SAID) {
+        Some(i) => format!("{}{more}{}", &s[..i], &s[i..]),
+        None => s + more,
     }
-    s
 }
 
 /// A reply cut off at the output limit, usually by long thinking.
@@ -88,8 +123,11 @@ pub async fn status(url: &str, resp: reqwest::Response) -> Fail {
     let code = resp.status();
     let moved = code.is_redirection().then(|| moved_to(url, resp.headers())).flatten();
     let body = resp.text().await.unwrap_or_default();
-    Fail::Status(code.as_u16(), moved.map_or_else(|| error_message(&body), |to| format!("跳转到 {to}")))
+    Fail::Status(code.as_u16(), moved.map_or_else(|| error_message(&body), |to| format!("{MOVED_TO}{to}")))
 }
+
+/// How a redirect's `Fail::Status` starts, before where it points.
+const MOVED_TO: &str = "跳转到 ";
 
 /// Where a redirect from `url` points: its scheme, host and path, without whatever else
 /// (a query, a user name) may be in it.
@@ -246,6 +284,24 @@ mod tests {
 
     fn status(msg: &str) -> Fail {
         Fail::Status(400, msg.into())
+    }
+
+    #[test]
+    fn what_the_provider_said_comes_last() {
+        assert_eq!(describe(Fail::Status(503, String::new())), "服务商那边出错了（503）");
+        let said = describe(Fail::Status(401, "请到设置页更新密钥".into()));
+        assert_eq!(said, format!("API 密钥不对，或者没有权限（401）{THEY_SAID}请到设置页更新密钥"));
+        // A model it doesn't have, as a bad request.
+        for msg in ["The model `gpt-9` does not exist", "Model not found: foo", "model_not_found", "模型不存在"] {
+            assert!(describe(status(msg)).starts_with("找不到这个模型（400）"), "{msg}");
+        }
+        for msg in ["this model does not support tools", "Invalid effort level"] {
+            assert!(describe(status(msg)).starts_with("请求被拒绝了"), "{msg}");
+        }
+        assert!(describe(Fail::Status(302, "跳转到 https://b/".into())).ends_with("（302）：跳转到 https://b/"));
+        // With nowhere it points: no colon with nothing after it, and the provider's words last.
+        assert!(describe(Fail::Status(301, String::new())).ends_with("也没说跳到哪。请查服务商文档里的新地址，填到设置里（301）"));
+        assert!(describe(Fail::Status(307, "Moved".into())).ends_with(&format!("（307）{THEY_SAID}Moved")));
     }
 
     #[test]
