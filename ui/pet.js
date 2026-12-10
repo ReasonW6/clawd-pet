@@ -198,7 +198,10 @@ async function weeklyCard(d) {
   const when = addDays(week, 6) === memDay() ? "这周" : "上周";
   // Past midnight it was a long one; it says so, gently.
   const sub = last ? `最晚忙到 ${last.replace(/^0/, "")}${lateKey(last) >= 19 * 60 ? "，辛苦啦" : "～"}` : "";
-  const range = [week, addDays(week, 6)].map((x) => x.slice(5).replace("-", ".").replace(/^0/, "")).join(" – ");
+  // As dates are written everywhere: "2026年12月7日–13日", "…–1月4日" into another month
+  // (the next year's too, which would not fit on one line of the card with its year).
+  const [a, b] = [week, addDays(week, 6)].map((x) => x.split("-").map(Number));
+  const range = `${a[0]}年${a[1]}月${a[2]}日–${a[1] !== b[1] ? `${b[1]}月` : ""}${b[2]}日`;
   // It points at its chart for as long as the card is up.
   playOnce(pick(ANIMS.weeklyCard), { minMs: CARD_SHOW_MS });
   toast(`${when}一起搞定了 ${total} 个任务。${sub}`, {

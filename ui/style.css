@@ -13,7 +13,7 @@
   --clawd: #e17f50;
   /* The orange for text, and under white text: #e17f50 is too light for either. */
   --clawd-deep: #b05025;
-  --bad: #b4472c;
+  --bad: #c0392b;
   --paper: #fbf6ee;
   font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
   font-size: 12px;
