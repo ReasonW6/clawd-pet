@@ -333,6 +333,8 @@ window.LIFE_WEIGHTS = {
   cosplay: [8, 20],
   chores: [8, 6],
   project: [4, 3],
+  blocky: [9, 12],
+  tactical: [8, 10],
   season: [10, 10],
   oops: [2, 3],
   surprise: [3, 3],
@@ -476,6 +478,46 @@ window.LIFE = {
     ["dev_wrench_gear"],
     ["dev_git_blame"],
   ],
+  // A blocky world of its own: mining, building, farming, and the odd creature.
+  blocky: [
+    [["blk_torch", 1], "blk_mine_stone", ["blk_ore_find", 1]],
+    [["blk_punch_tree", 1], ["blk_craft", 1], "blk_mine_stone"],
+    [["blk_smelt", 1], ["blk_enchant", 1]],
+    [["blk_build_hut", 1]],
+    [["blk_pillar", 1], "blk_sunset"],
+    [["blk_farm", 1], "blk_bread"],
+    [["blk_sapling", 1]],
+    [["blk_map", 1], "blk_minecart"],
+    ["blk_boat"],
+    ["blk_juggle"],
+    [["blk_inventory", 1], ["blk_sword", 2]],
+    [["blk_redstone", 1]],
+    [["blk_xp", 1]],
+    [["blk_water_bucket", 1]],
+    [["blk_trade", 1]],
+    ["blk_pig_ride"],
+    [["blk_golem_cos", 1]],
+    [["blk_tall_stare", 1]],
+    ["blk_creeper_chase", ["blk_bed_skip", 1]],
+    ["blk_sunset", ["blk_bed_skip", 1]],
+  ],
+  // Team shooter nights, headset on: rounds, clutches, cases.
+  tactical: [
+    [["tac_buy", 1], ["tac_rush_b", 2], ["tac_plant", 1]],
+    [["tac_crouch", 1], ["tac_peek", 1], ["tac_defuse", 1]],
+    [["tac_crosshair", 1], "tac_aim_train", ["tac_scope", 1]],
+    ["tac_flick"],
+    [["tac_smoke", 1], ["tac_peek", 1]],
+    [["tac_eco", 1], ["tac_clutch", 1], ["tac_ace", 1]],
+    [["tac_clutch", 1], ["tac_mvp", 1]],
+    [["tac_case", 1]],
+    ["tac_knife", ["tac_spray", 1]],
+    ["tac_callout", ["tac_rush_b", 1]],
+    ["tac_bhop"],
+    [["tac_round_lost", 1], ["tac_timeout", 1]],
+    [["tac_drop", 1], "tac_gg"],
+    [["tac_chicken", 1]],
+  ],
 };
 
 // Small mishaps, rare.
@@ -488,20 +530,24 @@ window.OOPS = [
   ["emo_nervous_sweat", "emo_panic_circles", ["emo_relieved", 2]],
   [["dev_404", 1], ["emo_confused", 2]],
   [["emo_sneeze", 2], ["emo_embarrassed", 2]],
+  [["blk_dig_down", 1]],
+  [["blk_lava", 1]],
+  [["blk_creeper_boom", 1]],
+  [["tac_flash", 1], ["emo_dizzy", 2]],
 ];
 
 // Played once when it starts on that kind of scene (not when it carries on with another one).
-window.SCENE_INTRO = { sports: "sport_warmup", cosplay: "teleport" };
+window.SCENE_INTRO = { sports: "sport_warmup", cosplay: "teleport", blocky: "blk_gear_up", tactical: "tac_headset" };
 
 // Short beats it throws in between scenes when it's in no particular mood.
-window.QUIRKS = ["turn_around", "emo_hiccup", "emo_sneeze", "emo_achoo", "emo_confused", "idea_ding", "emo_mischief", "emo_giggle", "emo_wink", "stretch_tall", "emo_mind_blown", "emo_mood_swings", "desk_flail", "emo_awe", "emo_jiayou"];
+window.QUIRKS = ["turn_around", "emo_hiccup", "emo_sneeze", "emo_achoo", "emo_confused", "idea_ding", "emo_mischief", "emo_giggle", "emo_wink", "stretch_tall", "emo_mind_blown", "emo_mood_swings", "desk_flail", "emo_awe", "emo_jiayou", "tac_knife"];
 
 // What the day looks like ("HH:MM", may wrap past midnight). `tilt` multiplies the
 // LIFE_WEIGHTS of other kinds of scene during that part of the day.
 window.ROUTINE = [
   {
     name: "早晨", from: "06:30", to: "09:00",
-    tilt: { sports: 1.4, chores: 1.3, cosplay: 0.6 },
+    tilt: { sports: 1.4, chores: 1.3, cosplay: 0.6, tactical: 0.3 },
     scenes: [
       ["life_brush_teeth", "life_shower_sing", "life_hair_dryer"],
       ["life_toast_pop", "desk_coffee"],
@@ -516,7 +562,7 @@ window.ROUTINE = [
   },
   {
     name: "上午", from: "09:00", to: "11:30",
-    tilt: { project: 2, sports: 1.2 },
+    tilt: { project: 2, sports: 1.2, blocky: 0.6, tactical: 0.5 },
     scenes: [
       ["emo_jiayou", "emo_determined"],
       ["dev_todo"],
@@ -545,7 +591,7 @@ window.ROUTINE = [
   },
   {
     name: "午后", from: "13:00", to: "14:00",
-    tilt: { sports: 0.3, music: 0.6, cosplay: 0.6 },
+    tilt: { sports: 0.3, music: 0.6, cosplay: 0.6, tactical: 0.5 },
     scenes: [
       [["emo_yawn", 1], "emo_daydream"],
       ["tea_sip"],
@@ -601,7 +647,7 @@ window.ROUTINE = [
   },
   {
     name: "晚间", from: "19:30", to: "22:30",
-    tilt: { music: 1.8, cosplay: 1.4, sports: 0.5, chores: 0.5 },
+    tilt: { music: 1.8, cosplay: 1.4, sports: 0.5, chores: 0.5, blocky: 1.8, tactical: 1.8 },
     scenes: [
       [["walk_in", 1], "life_tv_remote", "life_popcorn_catch"],
       ["life_video_game"],
@@ -619,7 +665,7 @@ window.ROUTINE = [
   },
   {
     name: "深夜", from: "22:30", to: "06:30",
-    tilt: { sports: 0, chores: 0, music: 0.3, cosplay: 0.4, oops: 0.5 },
+    tilt: { sports: 0, chores: 0, music: 0.3, cosplay: 0.4, oops: 0.5, blocky: 0.6, tactical: 0.5 },
     scenes: [
       ["sea_telescope", "emo_wish_star"],
       ["life_fridge_raid"],
@@ -668,6 +714,7 @@ window.SEASONS = {
     ["sea_hot_cocoa", "sea_fireplace"],
     ["sea_snow_globe"],
     ["sea_hail", ["emo_sneeze", 2]],
+    [["blk_snow_golem", 1]],
   ],
 };
 
@@ -680,22 +727,22 @@ window.MOODS = {
   happy: {
     label: "心情不错",
     rest: ["vibe_nod", "bubble_wand", "tea_sip"],
-    scenes: [["emo_happy_skip", "emo_victory_dance"], ["emo_hyper_bounce"], ["emo_giggle", "emo_laugh_roll"], ["emo_excited_vibrate", "emo_joy_burst"], ["emo_hum_stroll"], ["emo_puddle_jump"]],
+    scenes: [["emo_happy_skip", "emo_victory_dance"], ["emo_hyper_bounce"], ["emo_giggle", "emo_laugh_roll"], ["emo_excited_vibrate", "emo_joy_burst"], ["emo_hum_stroll"], ["emo_puddle_jump"], [["blk_ore_find", 1]], ["tac_bhop"]],
   },
   proud: {
     label: "得意洋洋",
     rest: ["emo_proud_chest", "emo_smug_shades"],
-    scenes: [["emo_smug_shades", "emo_proud_chest"], ["sport_podium"], ["emo_victory_dance"], [["emo_mirror_check", 2]]],
+    scenes: [["emo_smug_shades", "emo_proud_chest"], ["sport_podium"], ["emo_victory_dance"], [["emo_mirror_check", 2]], [["tac_ace", 1]], [["tac_mvp", 1]]],
   },
   loved: {
     label: "被宠着",
     rest: ["emo_shy", "cos_cat_purr", "emo_self_hug"],
-    scenes: [["emo_lovestruck", "emo_heart_pound"], ["emo_shy", "emo_embarrassed"], ["emo_blow_kiss"], ["cos_cat_purr"], ["emo_hum_stroll"]],
+    scenes: [["emo_lovestruck", "emo_heart_pound"], ["emo_shy", "emo_embarrassed"], ["emo_blow_kiss"], ["cos_cat_purr"], ["emo_hum_stroll"], [["blk_golem_cos", 1]]],
   },
   bored: {
     label: "有点无聊",
     rest: ["emo_bored_sigh", "emo_daydream", "fidget_spinner", "turn_around"],
-    scenes: [["emo_bored_sigh", "fidget_spinner", "spinner_head"], ["turn_around", "emo_daydream"], ["life_dice_roll"], ["life_yoyo"], ["dev_cursor_chase"], ["bubble_wand", "bubble_big"], [["emo_bubble_gum", 2]], ["emo_snail_friend"], ["emo_cloud_watch"]],
+    scenes: [["emo_bored_sigh", "fidget_spinner", "spinner_head"], ["turn_around", "emo_daydream"], ["life_dice_roll"], ["life_yoyo"], ["dev_cursor_chase"], ["bubble_wand", "bubble_big"], [["emo_bubble_gum", 2]], ["emo_snail_friend"], ["emo_cloud_watch"], ["blk_juggle"], ["tac_knife"]],
   },
   lonely: {
     label: "有点想你",
@@ -710,11 +757,11 @@ window.MOODS = {
   down: {
     label: "有点郁闷",
     rest: ["emo_gloom", "emo_sulk_cloud"],
-    scenes: [["emo_sulk_cloud", "emo_sad_shuffle"], ["emo_calm_down", "emo_meditate"], ["emo_comfort"], ["dev_rubber_duck"]],
+    scenes: [["emo_sulk_cloud", "emo_sad_shuffle"], ["emo_calm_down", "emo_meditate"], ["emo_comfort"], ["dev_rubber_duck"], [["tac_round_lost", 1]]],
   },
   sleepy: {
     label: "犯困",
-    tilt: { sports: 0, oops: 0, cosplay: 0.3, music: 0.3, chores: 0.5 },
+    tilt: { sports: 0, oops: 0, cosplay: 0.3, music: 0.3, chores: 0.5, blocky: 0.5, tactical: 0.3 },
     rest: ["emo_daydream", "emo_meditate"],
     scenes: [[["emo_yawn", 1], "emo_daydream"], ["sea_hot_cocoa"], ["life_bubble_bath"], ["read_glasses"]],
   },
