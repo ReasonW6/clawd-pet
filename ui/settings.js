@@ -1939,14 +1939,16 @@ function initAsk(form) {
     e.preventDefault();
     const text = input.value.trim();
     if (!text || asking.busy) return;
-    asking.busy = true;
+    const open = form.dataset.open || null;
+    // Undo is for the latest: one before this isn't offered once this is asked.
+    Object.assign(asking, { busy: true, made: false });
     showAsk();
     let made = null;
     let failed = "";
     try {
       // Today as the chat is told it, with the weekday, for "下周五" and the like.
       const today = new Date().toLocaleDateString("zh-CN", { dateStyle: "full" });
-      made = await invoke("memory_change", { text, open: form.dataset.open || null, today, day: memDay() });
+      made = await invoke("memory_change", { text, open, today, day: memDay() });
     } catch (err) {
       failed = `没改成：${err}`;
     }
@@ -1954,12 +1956,12 @@ function initAsk(form) {
     Object.assign(asking, {
       busy: false,
       over: !!failed,
+      made: !!what,
       said: failed || (what ? `改好了：${what}，下次聊天起生效` : "没看出要改什么，换个说法试试？"),
     });
-    if (what) {
-      input.value = "";
-      asking.made = true;
-    }
+    // Done, or written about another note than the one open now: sent again, it would be
+    // taken as about this one.
+    if (what || (form.dataset.open || null) !== open) input.value = "";
     // For whether it can be undone, as the backend has it now.
     await showMemory();
     if (!form.hidden && form.offsetParent) input.focus();
