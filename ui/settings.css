@@ -1588,16 +1588,77 @@ a.back {
   cursor: pointer;
 }
 
-/* What it remembers: a row a kind, a row a note, then a note's lines with their days. */
-.memory-none b {
-  color: var(--muted);
+/* What it remembers, listed as Claude's memory is: a row a note, with its name, what it is
+   about and when it changed; hovered, buttons to edit and delete it. */
+/* Columns of the same width in every row, so the rows line up. */
+.memory-row {
+  display: grid;
+  grid-template-columns: minmax(0, 8em) minmax(0, 1fr) 9.5em 54px;
+  gap: 12px;
+  cursor: pointer;
 }
 
-.memory-empty {
-  margin: 0;
-  padding: 10px 14px;
+.memory-row:hover,
+.memory-row:focus-visible {
+  background: var(--paper);
+}
+
+.memory-row b,
+.memory-about {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.memory-about,
+.memory-row small {
   color: var(--muted);
   font-size: 12px;
+}
+
+.memory-row small {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.memory-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  margin: -4px -6px -4px 0;
+  visibility: hidden;
+}
+
+.memory-row:hover .memory-acts,
+.memory-row:focus-within .memory-acts {
+  visibility: visible;
+}
+
+.memory-acts .pix,
+.memory-ask .pix {
+  fill: currentColor;
+}
+
+.memory-acts button.armed {
+  background: #c0392b;
+  color: #fff;
+}
+
+/* Editing isn't deleting: not red. */
+.memory-acts button.edit:hover {
+  background: var(--clawd);
+}
+
+.memory-none {
+  cursor: default;
+}
+
+.memory-none:hover {
+  background: none;
+}
+
+.memory-none b {
+  color: var(--muted);
 }
 
 .memory-dropped {
@@ -1605,37 +1666,153 @@ a.back {
   font-size: 12px;
 }
 
-#memory-lines .item,
-#memory-before-lines .item {
-  align-items: baseline;
-  background: none;
+#memory-undo-card[hidden] {
+  display: none;
 }
 
-#memory-lines small,
-#memory-before-lines small,
-#memory-note-updated {
-  flex: none;
+/* A note's page, as Claude's memory shows one: its name with the buttons beside, then when
+   it last changed, what it is about and its lines. */
+.memory-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.memory-head > span {
+  display: flex;
+  gap: 6px;
+}
+
+.memory-head button[hidden] {
+  display: none;
+}
+
+.memory-detail .row.stack {
+  gap: 4px;
+}
+
+.memory-detail .row.stack > small {
   color: var(--muted);
   font-size: 12px;
 }
 
-.memory-text {
-  flex: 1;
-  min-width: 0;
+.memory-detail p {
+  margin: 0;
   overflow-wrap: anywhere;
 }
 
-#memory-before-lines .memory-text {
+#memory-lines,
+#memory-before-lines {
+  margin: 0;
+  padding-left: 1.4em;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+
+#memory-before-lines {
+  padding: 8px 14px 8px 2.8em;
   color: var(--muted);
+}
+
+#memory-lines:empty,
+#memory-portrait:empty {
+  display: none;
+}
+
+#memory-write .persona-foot {
+  margin-top: 6px;
 }
 
 #memory-text-note.over {
   color: #c0392b;
 }
 
-#memory-note-foot span {
+/* "告诉它要改什么", kept at the bottom of the page as in Claude's memory: at the bottom of the
+   window when there is little above it, and stuck to it while the page scrolls. */
+#tab-memory-list.active,
+#tab-memory-note.active {
   display: flex;
-  gap: 6px;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.memory-ask {
+  position: sticky;
+  bottom: -28px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px 6px;
+  margin: auto -4px -28px;
+  padding: 16px 4px 14px;
+  background: var(--paper);
+}
+
+.memory-ask[hidden] {
+  display: none;
+}
+
+.memory-ask input {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 14px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  outline: none;
+}
+
+.memory-ask input:focus {
+  border-color: var(--clawd);
+}
+
+.memory-ask button.icon {
+  justify-self: end;
+  width: 34px;
+  height: 34px;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--ink);
+}
+
+.memory-ask button.icon:hover {
+  background: var(--clawd);
+  color: #fff;
+}
+
+.memory-ask button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.memory-ask small {
+  grid-column: 1;
+  padding: 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.memory-unchange {
+  grid-column: 2;
+  justify-self: end;
+  padding: 2px 10px;
+  font-size: 12px;
+}
+
+.memory-unchange[hidden] {
+  display: none;
+}
+
+.memory-ask small:empty {
+  display: none;
+}
+
+.memory-ask small.over {
+  color: #c0392b;
 }
 
 .memory-before > summary {
@@ -1656,9 +1833,7 @@ a.back {
 
 #memory-write[hidden],
 #memory-lines[hidden],
-#memory-note-foot[hidden],
 #memory-before[hidden],
-#memory-note-foot button[hidden],
 #memory-clear[hidden] {
   display: none;
 }
@@ -1677,14 +1852,10 @@ a.back {
 }
 
 #memory-portrait {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.7;
+  line-height: 1.8;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
-#memory-portrait-card[hidden],
 #memory-milestones-row[hidden] {
   display: none;
 }

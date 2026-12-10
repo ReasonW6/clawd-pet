@@ -556,6 +556,7 @@ mod tests {
             "toolMemory",
             "reflect",
             "reflectAlone",
+            "change",
             "dream",
             "shorten",
         ];
@@ -564,8 +565,9 @@ mod tests {
         assert_eq!(keys.len(), USED.len());
         assert!(parsed().iter().all(|p| !p.text.trim().is_empty() && !p.name.is_empty() && !p.when.is_empty()));
         // The pet's own aren't shown as the chat's.
-        assert!(prompts().iter().all(|p| p.group != INNER) && prompts().len() + 4 == parsed().len());
+        assert!(prompts().iter().all(|p| p.group != INNER) && prompts().len() + 5 == parsed().len());
         assert!(inner("shorten").contains("{字数}") && inner("reflect").contains("{笔记}"));
+        assert!(["{日期}", "{打开的}", "{笔记}"].iter().all(|k| inner("change").contains(k)));
     }
 
     #[test]
