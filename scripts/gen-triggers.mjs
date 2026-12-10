@@ -121,12 +121,12 @@ function gitRows() {
 const claude = section(
   "claude",
   "一、Claude Code 联动",
-  "Claude Code 每发生一件事就通过 hook 通知桌宠。每个会话各记一个状态；多个会话同时在跑时，显示最紧急的那个：等你确认 &gt; 压缩上下文 &gt; 干活 &gt; 思考。",
+  "Claude Code 每发生一件事就通过 hook 通知桌宠。每个会话各记一个状态；多个会话同时在跑时，显示最紧急的那个：等你确认 &gt; 压缩上下文 &gt; 干活 &gt; 思考。气泡里有权限请求或提问卡时，状态标签说的是卡片所属的那个会话。",
   [
     sub("会话开始与结束"),
     row({ when: "执行 /clear", how: "<code>SessionStart</code>，来源是 clear。新开、恢复、退出会话都不播动画。", play: ["polite", 2200], code: "ANIMS.cleared", slugs: ANIMS.cleared }),
     row({ when: "Claude 桌面版启动", how: "桌面版的窗口第一次到前台（桌宠启动时它已经开着的不算）。只是关掉窗口、它还在托盘里的，再打开也不算。30 秒内只反应一次。", play: ["polite", 2600], code: 'SYS_EVENTS["claude-open"]', slugs: SYS_EVENTS["claude-open"].anims }),
-    row({ when: "Claude 桌面版退出", how: "桌面版的主进程结束（桌宠等着这个进程，不轮询）。它的会话一并清掉，不用等会话自己超时。", play: ["polite", 2600], say: SYS_EVENTS["claude-quit"].say, code: 'SYS_EVENTS["claude-quit"]', slugs: SYS_EVENTS["claude-quit"].anims }),
+    row({ when: "Claude 桌面版退出", how: "桌面版的主进程结束（桌宠等着这个进程，不轮询）。它的会话一并清掉，不用等会话自己超时。关掉「爱说话」时只演不说。", play: ["polite", 2600], say: SYS_EVENTS["claude-quit"].say, code: 'SYS_EVENTS["claude-quit"]', slugs: SYS_EVENTS["claude-quit"].anims }),
 
     sub("思考与干活"),
     row({ when: "你发出一条消息", how: "<code>UserPromptSubmit</code>。每次提问随机选一种思考姿势，直到 Claude 开始用工具。", play: ["loop"], code: "ANIMS.thinking", slugs: ANIMS.thinking }),
@@ -155,18 +155,18 @@ const claude = section(
     sub("出错"),
     row({ when: "一次工具调用失败", how: "<code>PostToolUseFailure</code>（你主动中断的不算）。", play: ["force", 1500], code: "ANIMS.toolError", slugs: ANIMS.toolError }),
     row({ when: "同一轮里第 3 次失败", how: "同一条消息的处理过程中累计到第 3 次工具失败时，换成这个。", play: ["force", 3000], code: "ANIMS.manyErrors", slugs: ANIMS.manyErrors }),
-    row({ when: "API 出错，这一轮中止", how: "<code>StopFailure</code>（限流、服务器错误等）。", play: ["force", 3000], say: "呜…出错了（错误类型）", code: "ANIMS.apiError", slugs: ANIMS.apiError }),
+    row({ when: "API 出错，这一轮中止", how: "<code>StopFailure</code>（限流、服务器错误等）。气泡用中文说是什么错、该怎么办（认不出的写原来的错误类型），留 12 秒，点它切到桌面版里的那个会话。", play: ["force", 3000], say: "项目名 出错了：请求太频繁，触到了速率限制。等一两分钟再让它接着做", code: "ANIMS.apiError", slugs: ANIMS.apiError }),
 
     sub("额度"),
-    row({ when: "某个额度窗口用掉 80%", how: "开着「显示 Claude 额度」、Claude 也开着（桌面版在运行，有会话，或者终端的状态栏 40 分钟内报过数字）时，5 小时或本周的用量（来自桌面版或终端的状态栏，40 分钟内的新数字）第一次到 80%。每个窗口每一级只提醒一次，用量回到 50% 以下（窗口重置了）再重新算。两个窗口同时到，只提醒更急的那个。睡着时只弹气泡。", play: ["force", 2500], say: "5 小时额度用掉 86% 啦，悠着点用～（21:30 重置）", code: "ANIMS.quotaNear", slugs: ANIMS.quotaNear }),
-    row({ when: "某个额度窗口用掉 95%", how: "同上，到 95% 时。", play: ["force", 2500], say: "5 小时额度快见底了（97%，21:30 重置）", code: "ANIMS.quotaOut", slugs: ANIMS.quotaOut }),
+    row({ when: "某个额度窗口用掉 80%", how: "开着「显示 Claude 额度」、Claude 也开着（桌面版在运行，有会话，或者终端的状态栏 40 分钟内报过数字）时，5 小时或本周的用量（来自桌面版或终端的状态栏，40 分钟内的新数字）第一次到 80%。每个窗口每一级只提醒一次，用量回到 50% 以下（窗口重置了）再重新算。两个窗口同时到，只提醒更急的那个。睡着时只弹气泡。", play: ["force", 2500], say: "5 小时额度用掉 86% 了 / 21:30 重置（重置时间单独一行）", code: "ANIMS.quotaNear", slugs: ANIMS.quotaNear }),
+    row({ when: "某个额度窗口用掉 95%", how: "同上，到 95% 时。", play: ["force", 2500], say: "5 小时额度快见底了，用掉 97% / 21:30 重置", code: "ANIMS.quotaOut", slugs: ANIMS.quotaOut }),
 
     sub("完成"),
-    row({ when: "Claude 答完了", how: "<code>Stop</code>，耗时不到 5 分钟。开着「头顶显示对话进度」时，气泡换成 Claude 最后一句话的第一行加一个勾，动画和气泡一起留 15 秒，这期间点气泡或小螃蟹会切到桌面版里的这个会话，然后气泡缩回去；关着时弹「搞定啦」，点它也切过去，动画播 2.6 秒。动画只在没有别的会话在忙时播。", play: ["polite", 2600], say: "项目名 搞定啦～", code: "ANIMS.done", slugs: ANIMS.done }),
+    row({ when: "Claude 答完了", how: "<code>Stop</code>，耗时不到 5 分钟。开着「头顶显示对话进度」时，气泡换成 Claude 最后一句话的第一行加一个勾，动画和气泡一起留 15 秒（这一轮不到 1 分钟的只留 5 秒：多半是看着它做完的），这期间点气泡或小螃蟹会切到桌面版里的这个会话，然后气泡缩回去；关着时弹「搞定啦」，点它也切过去，动画播 2.6 秒。动画只在没有别的会话在忙时播。", play: ["polite", 2600], say: "项目名 搞定啦～", code: "ANIMS.done", slugs: ANIMS.done }),
     row({ when: "长任务完成", how: "<code>Stop</code>，耗时 5 分钟以上。", play: ["polite", 3500], say: "项目名 跑了 N 分钟，终于搞定啦！", code: "ANIMS.bigDone", slugs: ANIMS.bigDone }),
-    row({ when: "睡眠时段里完成", how: "<code>Stop</code> 时正处在睡眠时段。", play: ["polite", 2500], say: "项目名 搞定…困了 💤", code: "ANIMS.sleepyDone", slugs: ANIMS.sleepyDone }),
-    row({ when: "你中途叫停", how: "按 Esc 或 Desktop 的停止按钮。中断不触发 <code>Stop</code>，桌宠从会话记录（transcript）里读到中断标记后回到待命，挂着的审批气泡一起收起。不是你发消息开始的那一轮（后台任务回来、桌面版唤醒会话）也算；之后后台子代理的动静不会再让它忙起来。动画只在没有别的会话在忙时播。", play: ["polite", 2000], code: "ANIMS.interrupted", slugs: ANIMS.interrupted }),
-    `<div class="note">干活时的头顶气泡：开着「头顶显示对话进度」时，Claude 每说完一段话（会话记录里多一条），气泡就换成那段话的第一行；几个会话同时在忙时，上面加一行会话名。点这个气泡会切到桌面版里的那个会话，气泡留着（点小螃蟹还是戳它）。点气泡右上角的「－」收起，小螃蟹下方的状态标签右边多一个圆点，数字是在忙或刚说完话的会话数（开出去的会话和它的来源算一个），点它再展开；收起状态一直保持到你点圆点。长任务完成和睡眠时段里完成也一样走完成气泡（各自的动画留 15 秒）。小螃蟹被拖到屏幕最上面、头顶放不下时，这些气泡（权限、提问卡、提示、聊天也一样）改从状态标签下面往下弹，尾巴朝上指着它。</div>`,
+    row({ when: "睡眠时段里完成", how: "<code>Stop</code> 时正处在睡眠时段。", play: ["polite", 2500], say: "项目名 搞定…困了～", code: "ANIMS.sleepyDone", slugs: ANIMS.sleepyDone }),
+    row({ when: "你中途叫停", how: "按 Esc 或桌面版的停止按钮。中断不触发 <code>Stop</code>，桌宠从会话记录（transcript）里读到中断标记后回到待命，挂着的审批气泡一起收起。不是你发消息开始的那一轮（后台任务回来、桌面版唤醒会话）也算；之后后台子代理的动静不会再让它忙起来。动画只在没有别的会话在忙时播。", play: ["polite", 2000], code: "ANIMS.interrupted", slugs: ANIMS.interrupted }),
+    `<div class="note">干活时的头顶气泡：开着「头顶显示对话进度」时，Claude 每说完一段话（会话记录里多一条），气泡就换成那段话的第一行；几个会话同时在忙时，上面加一行会话名。点这个气泡会切到桌面版里的那个会话，气泡留着（点小螃蟹还是戳它）。点气泡右上角的「收起到小圆点」按钮收起，小螃蟹下方的状态标签右边多一个圆点，数字是在忙或刚说完话的会话数（开出去的会话和它的来源算一个），点它再展开；收起状态一直保持到你点圆点。长任务完成和睡眠时段里完成也一样走完成气泡（各自的动画留 15 秒，不到 1 分钟的 5 秒）。小螃蟹被拖到屏幕最上面、头顶放不下时，这些气泡（权限、提问卡、提示、聊天也一样）改从状态标签下面往下弹，尾巴朝上指着它。</div>`,
     `<div class="note">完成之后的余韵：任务跑了 1 分钟以上，它会开心 3 分钟；长任务完成会得意 5 分钟（见「它自己的生活 → 情绪」）。</div>`,
     `<div class="note">从一个会话开出去的会话（桌面版的 /btw 分支、另开的侧会话）算作同一件事：桌宠从桌面版自己的会话记录里认出它们的来源。标签用最上面那个会话的名字，后面加「分支 ×N」表示有几个开出去的会话在忙；一家子都停下才算完成，在那之前先停下的只显示它最后一句话，不庆祝。刚开出会话的那一轮停下时，先等 8 秒让新会话报到再决定。</div>`,
     `<div class="note">没有动画的情况：会话超过 30 分钟没有任何事件，会当作已结束，直接回到待命。</div>`,
@@ -254,7 +254,7 @@ const life = section(
     ]),
 
     sub("睡觉：只在设置的时段"),
-    row({ when: "睡前准备", how: "进入夜间睡眠时段（超过 3 小时的时段）且手头的场景演完后，一半的时候先刷牙或喝杯热牛奶，再打哈欠睡下。每晚只来一次，半夜被吵醒后再睡直接打哈欠。", play: ["polite", 4000], say: "我先睡啦，你也早点休息哦～ 💤", code: "ANIMS.bedtime", slugs: ANIMS.bedtime }),
+    row({ when: "睡前准备", how: "进入夜间睡眠时段（超过 3 小时的时段）且手头的场景演完后，一半的时候先刷牙或喝杯热牛奶，再打哈欠睡下。每晚只来一次，半夜被吵醒后再睡直接打哈欠。", play: ["polite", 4000], say: "我先睡啦，你也早点休息哦～", code: "ANIMS.bedtime", slugs: ANIMS.bedtime }),
     row({ when: "睡前准备（直接上床）", how: "另一半的时候：戴上睡帽钻进被窝，或在床上读故事读到关灯，演一遍就睡着，不再打哈欠。", play: ["polite", 0], code: "ANIMS.bedtimeInBed", slugs: ANIMS.bedtimeInBed }),
     row({ when: "打哈欠", how: "刷牙或喝完热牛奶之后；午休这类短时段则直接从这里开始。", play: ["polite", 3000], say: "午休时间，我眯一会儿～", code: "ANIMS.yawn", slugs: ANIMS.yawn }),
     row({ when: "打盹", how: "时段不超过 3 小时（如午休）。", play: ["loop"], code: "ANIMS.sleepNap", slugs: ANIMS.sleepNap }),
@@ -274,7 +274,7 @@ const life = section(
     row({ when: "认识满 7 / 30 / 100 / 365 天", how: "打开了「记忆」才有：从打开记忆后第一次见面算起。达成的那天、它手头的场景演完时庆祝一次；当时在忙、在睡觉或者在聊天，就等闲下来。", play: ["polite", 3500], say: "我们认识一周啦～", code: "ANIMS.milestone", slugs: ANIMS.milestone }),
     row({ when: "每周小结", how: "周日 19:00 以后（含当晚凌晨），你在电脑前、Claude 没在忙、它手头的场景演完时，举起一张小卡片：这周一起搞定了几个任务、最晚忙到几点，每天一根小柱子；卡片留 20 秒，动画陪着播完。点卡片打开设置里那一周的回顾。周日晚上没碰上，就在之后第一次闲下来时补上上周的；那周一个任务都没完成就不举。每 10 分钟看一次，每周最多一次；可在设置的「回顾」里关掉。", play: ["polite", 20000], say: "上周一起搞定了 N 个任务", code: "ANIMS.weeklyCard", slugs: ANIMS.weeklyCard }),
     row({ when: "动画图鉴收集满 50 / 100 / 150 … 个", how: "它在桌面上演过的动画才算收集到（隐藏时、在图鉴里点着看的都不算）。收集到的那一刻记下，等你在电脑前、Claude 没在忙、它手头的场景演完时庆祝一次。开始收集后的第一天不庆祝，之后第一次收集到新的时补一次，只庆祝达到的最高那个。", play: ["polite", 3500], say: "动画图鉴收集突破 100 个啦～", code: "ANIMS.collected", slugs: ANIMS.collected }),
-    row({ when: "动画图鉴全部收集齐", how: "同上。", play: ["polite", 3500], say: "动画图鉴全部收集齐啦！每个样子你都见过了🎉", code: "ANIMS.collectedAll", slugs: ANIMS.collectedAll }),
+    row({ when: "动画图鉴全部收集齐", how: "同上。", play: ["polite", 3500], say: "动画图鉴全部收集齐啦！每个样子你都见过了！", code: "ANIMS.collectedAll", slugs: ANIMS.collectedAll }),
     `<div class="note">设置「关于」里的「自动更新」开着时，下载好的新版本等它闲下来再装（Claude 没在忙，没有权限请求和提问，没在聊天、拖动，也不在安静一小时里，窗口没藏起来，没在整理记忆，设置窗口也关着）：说一句「要换上新版本 vX 啦，马上回来～」，3 秒后还是这样就退出去安装，装好自己重新出来。没开时在「关于」里点「立即安装」。</div>`,
     `<div class="note">打开了「记忆」和「主动提起」时，夜里整理记忆时挑出的事（到了日子或者好几天没提的，最多两件，3 天内有效），它会找机会问你一句：起床时你在电脑前就用它代替早安，平时你在电脑前、它手头的场景演完时也会问。还不太了解你时，隔几天也会好奇地问你一个问题。加起来每天最多 2 次，间隔至少 2 小时，每 10 分钟看一次。点这个气泡会打开聊天，这句话就是开场白；连着没人理，就越问越少。关掉「爱说话」则都不说。</div>`,
     ...NUDGES.map((n, i) => row({ when: `${n.at} 提醒`, how: "到点后 10 分钟内、它手头的场景演完时说一次，每天一次。关掉「爱说话」则不提醒。", play: ["polite", 3000], say: n.say, code: `NUDGES[${i}]`, slugs: n.anims })),
@@ -376,7 +376,7 @@ const APP_NAMES = { music: "音乐", video: "视频", game: "游戏", code: "编
 const system = section(
   "system",
   "五、系统联动",
-  "对你在 Claude Code 之外的操作做反应。全部是「一次性 · 让路」：Claude 正忙时不显示，它睡着时不理会。同一种事件默认 20 秒内只反应一次。每项都能在设置的「系统联动」里单独关掉。status、fetch、log 这类编辑器在后台反复执行的 git 命令，以及别的 git 命令派生出来的子命令，都不触发。",
+  "对你在 Claude Code 之外的操作做反应。全部是「一次性 · 让路」：Claude 正忙时不显示，它睡着时不理会。关掉「爱说话」时只演动画，不说话。同一种事件默认 20 秒内只反应一次。每项都能在设置的「系统联动」里单独关掉。status、fetch、log 这类编辑器在后台反复执行的 git 命令，以及别的 git 命令派生出来的子命令，都不触发。",
   [
     // The Claude app's own comings and goings are in the Claude Code section.
     ...Object.entries(SYS_EVENTS).filter(([kind]) => !kind.startsWith("claude-")).map(([kind, def]) => {

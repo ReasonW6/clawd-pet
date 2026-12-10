@@ -11,8 +11,11 @@ export const COMPACT_MAX_MS = 2 * MIN;
 export const FORGET_IDLE_MS = 120 * MIN;
 export const LONG_TASK_MS = 5 * MIN;
 export const AWAKE_AFTER_WORK_MS = 2 * MIN;
-/** How long a finished turn's last words (and the done animation) stay up. */
+/** How long a finished turn's last words (and the done animation) stay up; a turn shorter
+ *  than a minute was likely watched as it went, and they go sooner. */
 export const DONE_SHOW_MS = 15 * 1000;
+export const DONE_SHORT_MS = 5 * 1000;
+const doneMs = (took) => (took >= MIN ? DONE_SHOW_MS : DONE_SHORT_MS);
 /** Desktop app tools that start another session, and how long a turn that used one
  *  waits for that session to report in before it counts as done. */
 const SPAWN_TOOLS = /^mcp__ccd_session__(start_session|hand_off_to_session)$/;
@@ -20,14 +23,14 @@ export const SPAWN_GRACE_MS = 8 * 1000;
 
 const BUSY_RANK = { waiting: 5, compacting: 4, working: 3, thinking: 2, idle: 0 };
 
-/** session_id -> { id, entry, cwd, title, parent, parentTitle, state, cat, anim, waitAnim, impatientAnim, waitSince, waitUntil, compactSince, compactAnim, subagents, squadAnim, fails, turnStart, nextBreak, t } */
+/** session_id -> { id, entry, cwd, title, parent, parentTitle, state, question, cat, anim, waitAnim, impatientAnim, waitSince, waitUntil, compactSince, compactAnim, subagents, squadAnim, fails, turnStart, nextBreak, t } */
 export const sessions = new Map();
 
 export function session(p) {
   const id = p.session_id || "default";
   let s = sessions.get(id);
   if (!s) {
-    s = { id, entry: "", cwd: "", title: "", parent: "", parentTitle: "", parentCwd: "", spawnedAt: 0, state: "idle", cat: null, anim: null, waitAnim: null, impatientAnim: null, waitSince: 0, waitUntil: 0, compactSince: 0, compactAnim: null, subagents: 0, squadAnim: null, fails: 0, turnStart: 0, nextBreak: 0, reply: "", t: now() };
+    s = { id, entry: "", cwd: "", title: "", parent: "", parentTitle: "", parentCwd: "", spawnedAt: 0, state: "idle", question: false, cat: null, anim: null, waitAnim: null, impatientAnim: null, waitSince: 0, waitUntil: 0, compactSince: 0, compactAnim: null, subagents: 0, squadAnim: null, fails: 0, turnStart: 0, nextBreak: 0, reply: "", t: now() };
     sessions.set(id, s);
   }
   if (p._entry) s.entry = p._entry;
@@ -65,9 +68,11 @@ export function busyKin(s) {
 const afterCompact = (s) => (s.turnStart ? "thinking" : "idle");
 
 /** Starts waiting for the user: loops one of `anims` a while first, if given (pet.js, patient),
- *  then the impatient one picked here. */
-export function wait(s, anims) {
+ *  then the impatient one picked here. `question`: for an answer (a question, a form) rather
+ *  than a yes or no, which the status line says ("等你回答"). */
+export function wait(s, anims, question = false) {
   s.state = "waiting";
+  s.question = question;
   s.waitAnim = anims ? pick(anims) : null;
   s.impatientAnim = pick(ANIMS.waiting);
   s.waitSince = now();
@@ -101,7 +106,7 @@ export const fromDesktop = (s) => s.entry === "claude-desktop";
 function entryLabel(entry) {
   if (!entry) return "Claude Code";
   if (entry === "cli") return "终端";
-  if (entry === "claude-desktop") return "Desktop";
+  if (entry === "claude-desktop") return "桌面版";
   if (entry === "claude-vscode") return "VS Code";
   if (entry.startsWith("sdk")) return "SDK";
   return entry;
@@ -175,7 +180,8 @@ export function onHook(p, pet) {
       // These wait for the user's answer (a question may get it in the bubble).
       if (p.tool_name === "AskUserQuestion" || p.tool_name === "ExitPlanMode") {
         // Always a fresh wait: any earlier "waiting" belongs to a previous request.
-        wait(s, p.tool_name === "ExitPlanMode" ? ANIMS.planReady : ANIMS.asking);
+        if (p.tool_name === "ExitPlanMode") wait(s, ANIMS.planReady);
+        else wait(s, ANIMS.asking, true);
         break;
       }
       const cat = toolCategory(p.tool_name, p.tool_input || {});
@@ -233,7 +239,7 @@ export function onHook(p, pet) {
       s.state = p.trigger === "manual" ? "idle" : afterCompact(s);
       break;
     case "Elicitation": // an MCP server asks the user for input
-      if (s.state !== "waiting") wait(s, ANIMS.elicitation);
+      if (s.state !== "waiting") wait(s, ANIMS.elicitation, true);
       break;
     case "ElicitationResult": // may also come outside a turn, which no Stop would end
       if (s.state === "waiting") s.state = s.turnStart ? "working" : "idle";
@@ -258,7 +264,7 @@ export function onHook(p, pet) {
         s.subagents = 0;
         s.turnStart = 0;
       } else if (p.notification_type === "permission_prompt" || p.notification_type === "elicitation_dialog") {
-        if (s.state !== "waiting" && !pet.perms.some((x) => x.payload.session_id === s.id)) wait(s);
+        if (s.state !== "waiting" && !pet.perms.some((x) => x.payload.session_id === s.id)) wait(s, null, p.notification_type === "elicitation_dialog");
       }
       break;
     case "PermissionRequest": // only reaches here when the bubble isn't used
@@ -285,11 +291,31 @@ export function onHook(p, pet) {
       pet.recap("error");
       s.fails = 0;
       pet.playOnce(pick(ANIMS.apiError), { force: true, minMs: 3000 });
-      pet.toast(`呜…出错了（${p.error_type || p.error || "unknown"}）`);
+      // Up a good while, as it says what to do; a click goes to the session.
+      pet.toast(`${projectName(rootOf(s))} 出错了：${errorText(p.error_type || p.error)}`, { ms: 12000, error: true, onClick: () => pet.goTo(s) });
       break;
   }
   if (s.state !== "idle" && sessions.has(s.id)) pet.recapSession(s);
   pet.render();
+}
+
+/** What went wrong with a turn that ended in an API error (StopFailure's `error`, or the API's
+ *  own error type), and what to do about it. */
+const API_ERRORS = [
+  [/rate_limit/, "请求太频繁，触到了速率限制。等一两分钟再让它接着做"],
+  [/overloaded/, "Claude 那边太忙了，过一会儿再试"],
+  [/server_error|api_error/, "Claude 的服务出了问题，过一会儿再试"],
+  [/auth/, "登录失效了，在 Claude 里重新登录一下"],
+  [/billing|credit/, "账户的额度或付款有问题，去 Claude 的账户页看看"],
+  [/permission/, "没有权限用这个模型或功能，换个模型试试"],
+  [/not_found/, "找不到这个模型，看看模型设置"],
+  [/too_large|max_output_tokens/, "内容太长了，用 /compact 压缩一下再接着做"],
+  [/invalid_request/, "请求被拒了，可能是内容太长，试试 /compact"],
+];
+
+export function errorText(code) {
+  const said = API_ERRORS.find(([re]) => re.test(code || ""))?.[1];
+  return said || `没认出来的错误（${code || "unknown"}），去 Claude 里看看`;
 }
 
 function onTurnDone(s, pet) {
@@ -323,7 +349,7 @@ function familyDone(s, took, pet) {
     if (pet.quiet()) {
       if (pet.speech?.sid === s.id) pet.hush();
     } else if (pet.config.replies && s.reply) {
-      pet.say(s, true);
+      pet.say(s, true, doneMs(took));
     }
     return;
   }
@@ -340,7 +366,7 @@ function familyDone(s, took, pet) {
   // No time of its own: it stays up as long as any toast.
   let [text, ms, anims, minMs] = [`${name} 搞定啦～`, undefined, ANIMS.done, 2600];
   if (pet.sleepWindowAt(new Date())) {
-    [text, anims, minMs] = [`${name} 搞定…困了 💤`, ANIMS.sleepyDone, 2500];
+    [text, anims, minMs] = [`${name} 搞定…困了～`, ANIMS.sleepyDone, 2500];
   } else if (took >= LONG_TASK_MS) {
     [text, ms, anims, minMs] = [`${name} 跑了 ${Math.round(took / MIN)} 分钟，终于搞定啦！`, 7000, ANIMS.bigDone, 3500];
     pet.feel("proud", 5);
@@ -349,9 +375,9 @@ function familyDone(s, took, pet) {
   }
   if (pet.config.replies && s.reply) {
     // Its last words, ticked, with the done animation for a while.
-    pet.say(s, true);
+    pet.say(s, true, doneMs(took));
     if (!anyBusy()) pet.speech.anim = pick(anims);
-    if (pet.speech.anim) pet.playOnce(pet.speech.anim, { minMs: DONE_SHOW_MS });
+    if (pet.speech.anim) pet.playOnce(pet.speech.anim, { minMs: doneMs(took) });
     return;
   }
   pet.toast(text, { ms, onClick: () => pet.goTo(s) });

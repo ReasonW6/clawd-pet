@@ -4,7 +4,7 @@ import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
-import { sessions, leader, tidySessions, sessionName, onHook, COMPACT_MAX_MS, FORGET_IDLE_MS, LONG_TASK_MS, SPAWN_GRACE_MS, STALE_BUSY_MS } from "../ui/sessions.js";
+import { sessions, leader, tidySessions, sessionName, onHook, COMPACT_MAX_MS, DONE_SHORT_MS, DONE_SHOW_MS, FORGET_IDLE_MS, LONG_TASK_MS, SPAWN_GRACE_MS, STALE_BUSY_MS } from "../ui/sessions.js";
 
 // anims.js is a plain script that puts its globals on `window`.
 globalThis.window = globalThis;
@@ -22,8 +22,8 @@ beforeEach(() => {
     pet[what] = (...how) => void did.push([what, ...how]);
   }
   pet.stir = () => pet.asleep && !(pet.asleep = false);
-  pet.say = (s, done) => {
-    pet.speech = { sid: s.id, text: s.reply, done, anim: null };
+  pet.say = (s, done, ms) => {
+    pet.speech = { sid: s.id, text: s.reply, done, anim: null, ms };
   };
   pet.hush = () => {
     pet.speech = null;
@@ -68,6 +68,16 @@ test("Claude's last words stay up in place of the usual line", () => {
   assert.equal(pet.speech.done, true);
   assert.ok(ANIMS.done.includes(pet.speech.anim));
   assert.equal(all("toast").length, 0);
+  // A short turn was likely watched as it went: its words go sooner.
+  assert.equal(pet.speech.ms, DONE_SHORT_MS);
+});
+
+test("the last words of a turn of a minute or more stay up longer", () => {
+  hook("UserPromptSubmit");
+  hook("Reply", { text: "改完了", timestamp: new Date().toISOString() });
+  mock.timers.tick(90 * 1000);
+  hook("Stop");
+  assert.equal(pet.speech.ms, DONE_SHOW_MS);
 });
 
 test("with replies off, nothing Claude says is shown", () => {
@@ -98,6 +108,8 @@ test("a question waits for the answer", () => {
   hook("PreToolUse", { tool_name: "AskUserQuestion" });
   assert.equal(state(), "waiting");
   assert.ok(ANIMS.asking.includes(sessions.get("a").waitAnim));
+  // For an answer, not a yes or no: the status line says so even once it's handed back.
+  assert.equal(sessions.get("a").question, true);
   hook("PostToolUse", { tool_name: "AskUserQuestion" });
   assert.equal(state(), "working");
   assert.ok(played(ANIMS.answered));
@@ -147,7 +159,10 @@ test("the third failed tool is a rough patch, counted once", () => {
   hook("StopFailure", { error: "overloaded" });
   assert.equal(all("remember", "rough").length, 1);
   assert.equal(all("recap", "error").length, 4);
-  assert.match(all("toast")[0][1], /overloaded/);
+  // In words, with what to do, up for longer than a hello; a click goes to the session.
+  const [, text, how] = all("toast")[0];
+  assert.equal(text, "shop 出错了：Claude 那边太忙了，过一会儿再试");
+  assert.ok(how.error && how.ms > 4500 && how.onClick);
   // Stopping a tool isn't one failing.
   hook("PostToolUseFailure", { tool_name: "Read", is_interrupt: true });
   assert.equal(all("recap", "error").length, 4);
@@ -274,6 +289,8 @@ test("a session gone without a word stops being busy, and is later forgotten", (
 test("a session goes by its title, else by where it runs", () => {
   hook("UserPromptSubmit", { _entry: "cli", cwd: "D:\\Code\\shop\\.claude\\worktrees\\x" });
   assert.equal(sessionName(sessions.get("a")), "终端 · shop");
+  hook("UserPromptSubmit", { session_id: "b", _entry: "claude-desktop", cwd: "D:\\Code\\shop" });
+  assert.equal(sessionName(sessions.get("b")), "桌面版 · shop");
   hook("PreToolUse", { tool_name: "Read", _title: "修好结账" });
   assert.equal(sessionName(sessions.get("a")), "修好结账");
 });

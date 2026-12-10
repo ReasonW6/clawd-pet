@@ -1,4 +1,4 @@
-import { MIN, now, pick, parseHM, minutesOf, inRange, clamp, el } from "./util.js";
+import { MIN, now, pick, parseHM, minutesOf, inRange, clamp, el, pix } from "./util.js";
 import { pickSlug } from "./slug.js";
 import {
   AWAKE_AFTER_WORK_MS,
@@ -197,7 +197,7 @@ async function weeklyCard(d) {
   const last = week7.map((x) => x?.last).filter(Boolean).sort((a, b) => lateKey(b) - lateKey(a))[0] || "";
   const when = addDays(week, 6) === memDay() ? "这周" : "上周";
   // Past midnight it was a long one; it says so, gently.
-  const sub = last ? `最晚忙到 ${last.replace(/^0/, "")}${lateKey(last) >= 19 * 60 ? "，辛苦啦 🌙" : "～"}` : "";
+  const sub = last ? `最晚忙到 ${last.replace(/^0/, "")}${lateKey(last) >= 19 * 60 ? "，辛苦啦" : "～"}` : "";
   const range = [week, addDays(week, 6)].map((x) => x.slice(5).replace("-", ".").replace(/^0/, "")).join(" – ");
   // It points at its chart for as long as the card is up.
   playOnce(pick(ANIMS.weeklyCard), { minMs: CARD_SHOW_MS });
@@ -430,7 +430,8 @@ function stir(ms) {
 // ---------------------------------------------------------------- what Claude says
 
 // The first line of each thing Claude says shows above the pet as it comes. When the
-// turn ends its last words stay up for DONE_SHOW_MS with a tick; a click on them or on
+// turn ends its last words stay up for a while (sessions.js: DONE_SHOW_MS, less after a short
+// turn) with a tick; a click on them or on
 // the pet meanwhile goes to that session in the desktop app. Then they shrink into the pet.
 let speech = null; // { sid, text, done, anim, timer, leaving }
 const HUSH_MS = 320; // the .leaving animation in style.css
@@ -439,10 +440,10 @@ const HUSH_MS = 320; // the .leaving animation in style.css
 let folded = false;
 let folding = false;
 
-function say(s, done) {
+function say(s, done, ms = DONE_SHOW_MS) {
   clearTimeout(speech?.timer);
   speech = { sid: s.id, text: s.reply, done, anim: null, timer: null, leaving: false };
-  if (done) speech.timer = setTimeout(hush, DONE_SHOW_MS);
+  if (done) speech.timer = setTimeout(hush, ms);
   renderBubble();
   queueHitRects();
 }
@@ -494,6 +495,7 @@ function renderDot() {
   const n = folded ? talkers() : 0;
   dot.hidden = !n;
   dot.textContent = n > 99 ? "99+" : String(n);
+  dot.title = `收起的话：${n} 个会话，点一下展开`;
 }
 
 /** Over to this session in the desktop app; other sessions can't be gone to. Must run
@@ -558,7 +560,7 @@ function fallAsleep(win) {
   // The first time in a window, as opposed to dozing off again after being woken.
   const first = tuckedIn !== key;
   tuckedIn = key;
-  if (first && config.chatty && !quiet()) toast(nap ? "午休时间，我眯一会儿～" : `我先睡啦${nick()}，你也早点休息哦～ 💤`);
+  if (first && config.chatty && !quiet()) toast(nap ? "午休时间，我眯一会儿～" : `我先睡啦${nick()}，你也早点休息哦～`);
   // Its first sleep in a window is when it dreams about what is new (the "dream" event).
   if (first && memOn()) invoke("memory_dream", { day: memDay(), why: nap ? "nap" : "night" });
   const sleep = () => {
@@ -863,7 +865,7 @@ function idleLife(t, d) {
   if (collectCheer && !leftAlone && !toastText) {
     const all = collectCheer >= allSlugs.length;
     playOnce(pick(all ? ANIMS.collectedAll : ANIMS.collected), { minMs: 3500 });
-    toast(all ? "动画图鉴全部收集齐啦！每个样子你都见过了🎉" : `动画图鉴收集突破 ${collectCheer} 个啦～`, { ms: 8000 });
+    toast(all ? "动画图鉴全部收集齐啦！每个样子你都见过了！" : `动画图鉴收集突破 ${collectCheer} 个啦～`, { ms: 8000 });
     invoke("collection_cheered", { milestone: collectCheer }).catch(() => {});
     collectCheer = 0;
     return;
@@ -946,7 +948,8 @@ function reactTo(key, def) {
   if (t < (cooldowns[key] || 0)) return;
   cooldowns[key] = t + (def.cooldown || 20) * 1000;
   playOnce(pick(def.anims), { minMs: 2600 });
-  if (def.say && !anyBusy()) toast(def.say);
+  // Not chatty, it only acts it out.
+  if (def.say && config.chatty && !anyBusy()) toast(def.say);
 }
 
 /** The user touched the keyboard or mouse again after a while without. The pet has
@@ -959,8 +962,8 @@ function onBack() {
 // ---------------------------------------------------------------- labels
 
 function stateText(s) {
-  if (s.state === "waiting") return perms.some((x) => x.ask && x.payload.session_id === s.id) ? "等你回答" : "等你确认";
-  if (s.state === "compacting") return "整理记忆";
+  if (s.state === "waiting") return s.question || perms.some((x) => x.ask && x.payload.session_id === s.id) ? "等你回答" : "等你确认";
+  if (s.state === "compacting") return "压缩上下文";
   if (s.state === "thinking") return "思考中…";
   if (s.state === "working") {
     const base = TOOL_LABELS[s.cat] || "忙活中";
@@ -1018,10 +1021,11 @@ function render() {
 }
 
 function renderLabel() {
-  const lead = leader();
+  // With a request up, the line is about the session the card is from, not the busiest one.
+  const lead = (perms[0] && sessions.get(perms[0].payload.session_id)) || leader();
   let text = "";
   if (dragging && peekPush) {
-    text = "松手就躲到边上 👀";
+    text = "松手就躲到边上";
   } else if (lead) {
     // Under the name of the session at the top of its family, with how many of those
     // started from it are busy.
@@ -1029,10 +1033,10 @@ function renderLabel() {
     const forks = busyKin(root).length;
     text = `${sessionName(root)} · ${stateText(lead)}${forks ? ` · 分支 ×${forks}` : ""}`;
   } else if (petHit.matches(":hover") && quiet()) {
-    text = `安静中 🤫 还剩 ${Math.ceil((quietUntil - now()) / MIN)} 分钟`;
+    text = `安静中 · 还剩 ${Math.ceil((quietUntil - now()) / MIN)} 分钟`;
   } else if (petHit.matches(":hover")) {
     // What the pet is up to on its own, and how it feels.
-    text = asleep ? (dreamSlug() ? "做梦中 💭" : "睡觉中 💤") : [manifest[currentSlug]?.zh, MOODS[mood()]?.label].filter(Boolean).join(" · ");
+    text = asleep ? (dreamSlug() ? "做梦中" : "睡觉中") : [manifest[currentSlug]?.zh, MOODS[mood()]?.label].filter(Boolean).join(" · ");
   }
   label.textContent = text;
   label.hidden = !text;
@@ -1097,7 +1101,15 @@ function renderQuota() {
       bar.classList.toggle("full", Boolean(w) && w.pct >= QUOTA_LEVELS[1]);
     }
     quotaEl.classList.toggle("stale", known.every(quotaStale));
-    quotaEl.classList.toggle("near", known.some((w) => !quotaStale(w) && w.pct >= QUOTA_LEVELS[0]));
+    const near = known.some((w) => !quotaStale(w) && w.pct >= QUOTA_LEVELS[0]);
+    quotaEl.classList.toggle("near", near);
+    // Close to a limit, a mark beside the bars says so, whatever the colours do.
+    const warn = quotaEl.querySelector(".warn");
+    warn.hidden = !near;
+    if (near && !warn.firstChild) warn.innerHTML = pix("bang");
+    // What the bars show, in words, for a screen reader.
+    const said = Object.entries(wins).map(([key, w]) => `${QUOTA_NAMES[key]} ${w ? `${Math.round(w.pct)}%` : "还没有数据"}`);
+    quotaEl.setAttribute("aria-label", `Claude 额度：${said.join("，")}${near ? "，快用完了" : ""}`);
     if (!quotaCard.hidden) renderQuotaCard(wins);
     warnQuota(wins);
     // Looked at again when something changes by itself: numbers going stale, a window
@@ -1119,7 +1131,7 @@ function renderQuotaCard(wins) {
   const latest = Object.values(wins).filter((w) => w && !w.reset).sort((a, b) => b.at - a.at)[0];
   for (const [key, w] of Object.entries(wins)) {
     const row = el("div", "qrow");
-    const bar = el("span", `qbar${!w || quotaStale(w) ? " stale" : w.pct >= QUOTA_LEVELS[0] ? " hot" : ""}`);
+    const bar = el("span", `qbar${!w || quotaStale(w) ? " stale" : w.pct >= QUOTA_LEVELS[1] ? " hot full" : w.pct >= QUOTA_LEVELS[0] ? " hot" : ""}`);
     const fill = el("b");
     // Twenty pixels of 4 px with 1 px between.
     fill.style.width = `${w ? Math.ceil(w.pct / 5) * 5 : 0}px`;
@@ -1165,6 +1177,7 @@ quotaEl.addEventListener("mouseleave", () => (quotaCard.hidden = true));
 // ---------------------------------------------------------------- bubbles
 
 let toastText = null;
+let toastError = false;
 let toastAction = null;
 let toastTimer = null;
 /** The weekly card, when the toast is one: { when, range, total, sub, tasks, seen }. */
@@ -1178,8 +1191,10 @@ let hotkeysFor = null;
  *  doesn't answer one the user hasn't looked at. */
 const HOTKEY_SETTLE_MS = 700;
 
-function toast(text, { sticky = false, ms = TOAST_MS, onClick = null, card = null } = {}) {
+/** `error`: something went wrong, marked so. */
+function toast(text, { sticky = false, ms = TOAST_MS, onClick = null, card = null, error = false } = {}) {
   toastText = text;
+  toastError = error;
   toastAction = onClick;
   toastCard = card;
   clearTimeout(toastTimer);
@@ -1219,10 +1234,14 @@ function summarize(input = {}) {
   return text.length > 400 ? text.slice(0, 400) + "…" : text;
 }
 
-/** "mcp__server__tool" reads as "tool"; the full name stays in the tooltip. */
+/** "mcp__github__create_pull_request" reads as "github · create_pull_request", without the
+ *  prefixes claude.ai's and plugins' servers get; a server named by an id (a claude.ai
+ *  connector's) leaves just the tool. The full name stays in the tooltip. */
 function toolName(name = "") {
-  const m = /^mcp__.+?__(.+)$/.exec(name);
-  return m ? m[1] : name;
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (!m) return name;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(m[1])) return m[2];
+  return `${m[1].replace(/^claude_ai_/, "").replace(/^plugin_[^_]+_/, "")} · ${m[2]}`;
 }
 
 function suggestionText(sug) {
@@ -1267,10 +1286,41 @@ function onPermHotkey(action) {
   setTimeout(() => perms.includes(req) && decide(req, action, sug), 140);
 }
 
-/** Marks a button with its action, for a hotkey press to show it pressed. The hotkeys
- *  themselves aren't shown on the buttons. */
-function keyCap(b, action) {
+/** The hotkey for `action` (config.hotkeys), as the backend holds it: none while they are
+ *  off, nor for a combo an action before it already has (hotkeys.rs, `combos`). */
+function hotkeyOf(action) {
+  const keys = config.hotkeys;
+  if (!keys?.enabled || !keys[action]) return "";
+  const norm = (c) => {
+    const parts = c.split("+").map((x) => x.trim().toLowerCase());
+    const key = parts.pop();
+    return [...["ctrl", "alt", "shift", "win"].filter((m) => parts.includes(m)), key].join("+");
+  };
+  const order = ["allow", "deny", "always"];
+  const twin = order.slice(0, order.indexOf(action)).some((a) => keys[a] && norm(keys[a]) === norm(keys[action]));
+  return twin ? "" : keys[action];
+}
+
+/** The first few requests show their hotkeys on the buttons, as little key caps; after
+ *  that only the buttons' tooltips do. Counted across restarts. */
+const HOTKEY_CAPS_FOR = 10;
+
+function capsShown() {
+  try {
+    return Number(localStorage.getItem("hotkeyCaps")) || 0;
+  } catch {
+    return HOTKEY_CAPS_FOR;
+  }
+}
+
+/** Marks a button with its action, for a hotkey press to show it pressed, and with its
+ *  hotkey, if it has one: as a key cap while `caps`, else in the tooltip. */
+function keyCap(b, action, caps) {
   b.dataset.act = action;
+  const combo = hotkeyOf(action);
+  if (!combo) return;
+  b.title = [b.title, `快捷键 ${combo}`].filter(Boolean).join("\n");
+  if (caps) b.append(el("kbd", "", combo));
 }
 
 function drawBubble() {
@@ -1288,7 +1338,7 @@ function drawBubble() {
     const req = perms[0];
     if (shown && req.shownAt === undefined) req.shownAt = performance.now();
     if (req.ask) return drawAsk(req);
-    const key = `perm-${req.id}-${perms.length}`;
+    const key = `perm-${req.id}-${perms.length}-${req.caps}`;
     if (bubbleKey === key) return;
     bubbleKey = key;
     const p = req.payload;
@@ -1303,25 +1353,35 @@ function drawBubble() {
     card.append(who, what);
     const args = summarize(p.tool_input);
     if (args) card.append(el("pre", "", args));
-    // Handing it back to the native UI on the left, as on a question card.
-    const actions = el("div", "actions");
+    // Whether this one shows the hotkeys on its buttons: decided once, the first time it is seen.
+    if (req.caps === undefined && shown) {
+      req.caps = ["allow", "deny"].some(hotkeyOf) && capsShown() < HOTKEY_CAPS_FOR;
+      if (req.caps) {
+        try {
+          localStorage.setItem("hotkeyCaps", String(capsShown() + 1));
+        } catch {}
+      }
+    }
+    // Handing it back to Claude on the left, as on a question card; above the buttons
+    // when they have key caps, which take the width.
+    const actions = el("div", req.caps ? "actions caps" : "actions");
     const side = el("span", "side");
-    const pass = el("a", "", "去原界面处理");
-    pass.onclick = () => decide(req, "pass");
+    const pass = button("回 Claude 里处理", "link", () => decide(req, "pass"));
+    pass.title = "气泡收起，在 Claude Code 里照常作答";
     side.append(pass);
     if (perms.length > 1) side.append(el("span", "", `还有 ${perms.length - 1} 个在排队`));
     actions.append(side);
     const deny = button("拒绝", "deny", () => decide(req, "deny"));
-    keyCap(deny, "deny");
+    keyCap(deny, "deny", req.caps);
     actions.append(deny);
     if (sug) {
       const b = button("总是允许", "", () => decide(req, "always", sug));
       b.title = suggestionText(sug);
-      keyCap(b, "always");
+      keyCap(b, "always", req.caps);
       actions.append(b);
     }
     const allow = button("允许", "allow", () => decide(req, "allow"));
-    keyCap(allow, "allow");
+    keyCap(allow, "allow", req.caps);
     actions.append(allow);
     card.append(actions);
     bubble.append(card);
@@ -1332,7 +1392,7 @@ function drawBubble() {
     if (bubbleKey === `toast-${toastText}`) return;
     bubbleKey = `toast-${toastText}`;
     bubble.innerHTML = "";
-    const t = toastCard ? weeklyCardEl(toastCard) : el("div", "toast", toastText);
+    const t = toastCard ? weeklyCardEl(toastCard) : el("div", toastError ? "toast error" : "toast", toastText);
     t.onclick = () => {
       toastAction?.();
       clearToast();
@@ -1356,10 +1416,17 @@ function drawBubble() {
     const text = el("span", "text", speech.text);
     text.title = speech.text;
     line.append(text);
-    if (speech.done) line.append(el("span", "tick", "✓"));
+    if (speech.done) {
+      const tick = el("span", "tick");
+      tick.innerHTML = pix("tick");
+      line.append(tick);
+    }
     card.append(line);
+    // Into the dot by the status line, which brings them back.
     const close = el("button", "fold");
-    close.title = "收起";
+    close.title = "收起到小圆点";
+    close.setAttribute("aria-label", close.title);
+    close.innerHTML = pix("fold");
     close.onclick = (e) => {
       e.stopPropagation();
       fold();
@@ -1525,6 +1592,7 @@ function drawAsk(req) {
   if (p.tool_input.title) card.append(el("div", "hint", p.tool_input.title));
   card.append(el("div", "what", q.question));
   if (q.description) card.append(el("div", "hint", q.description));
+  if (q.multiSelect && !isTyped(q)) card.append(el("div", "hint", "可多选"));
 
   const list = el("div", "opts");
   const rows = [];
@@ -1598,14 +1666,15 @@ function drawAsk(req) {
     const range = [q.min, q.max].every((v) => v !== undefined) ? `${q.min}–${q.max}` : "";
     own.append(el("span", "unit", [q.unit, range && `（${range}）`].filter(Boolean).join(" ")));
   }
-  list.append(own);
-  card.append(list);
+  // One's own answer stays under the options, however many of them scroll.
+  if (!isTyped(q)) card.append(list);
+  card.append(own);
 
-  // Handing it back to the native UI on the left, so the buttons stay where they are.
+  // Handing it back to Claude on the left, so the buttons stay where they are.
   const actions = el("div", "actions");
   const side = el("span", "side");
-  const pass = el("a", "", "去原界面回答");
-  pass.onclick = () => decide(req, "pass");
+  const pass = button("回 Claude 里回答", "link", () => decide(req, "pass"));
+  pass.title = "问题卡收起，在 Claude Code 里照常回答";
   side.append(pass);
   side.append(el("span", "queued", queued));
   actions.append(side);
@@ -2389,7 +2458,7 @@ async function boot() {
     if (config.permSound && shown && !quiet()) invoke("chime");
     perms.push(req);
     const s = session(e.payload.payload);
-    if (s.state !== "waiting") wait(s);
+    if (s.state !== "waiting") wait(s, null, Boolean(req.ask));
     render();
   });
   await listen("permission-closed", (e) => {

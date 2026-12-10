@@ -7,9 +7,14 @@
   --below: calc((100vh - var(--size) - var(--label-space)) / 2);
   /* How far down the sprite the current animation's drawing starts (0..1), set by pet.js. */
   --content-top: 0;
+  /* The settings page's colours (settings.css), so that both windows look the same. */
   --ink: #2b2b2b;
+  --muted: #6b645b;
   --clawd: #e17f50;
-  --paper: #fffaf3;
+  /* The orange for text, and under white text: #e17f50 is too light for either. */
+  --clawd-deep: #b05025;
+  --bad: #b4472c;
+  --paper: #fbf6ee;
   font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
   font-size: 12px;
   color: var(--ink);
@@ -136,7 +141,7 @@ body {
   bottom: -16px;
   width: 20px;
   height: 18px;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 18'%3E%3Cpath d='M5 0V2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2V0Z' fill='%23fffaf3'/%3E%3Cpath d='M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2' fill='none' stroke='%232b2b2b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 18'%3E%3Cpath d='M5 0V2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2V0Z' fill='%23fbf6ee'/%3E%3Cpath d='M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2' fill='none' stroke='%232b2b2b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
     no-repeat;
 }
 
@@ -150,6 +155,15 @@ body {
 #bubble[hidden],
 #label[hidden] {
   display: none;
+}
+
+/* Little icons on a pixel grid (util.js, pix), in the colour of the text around them. */
+.pix {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+  shape-rendering: crispEdges;
 }
 
 @keyframes pop {
@@ -166,8 +180,27 @@ body {
 .toast {
   font-size: 13px;
   line-height: 1.5;
+  /* A line break in what it says is meant (the quota's reset time goes on its own line). */
+  white-space: pre-line;
   word-break: break-word;
   cursor: pointer;
+}
+
+/* Something went wrong: a red pixel mark before the words, as on the settings page. */
+.toast.error::before {
+  content: "!";
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin-right: 6px;
+  border-radius: 4px;
+  background: var(--bad);
+  color: #fff;
+  font-size: 11px;
+  font-weight: bold;
+  line-height: 16px;
+  text-align: center;
+  vertical-align: 1px;
 }
 
 /* The weekly card: a tag and the dates, the count, a bar for each day, the latest finish. */
@@ -184,7 +217,7 @@ body {
 
 .weekly .tag {
   padding: 0 6px;
-  background: var(--clawd);
+  background: var(--clawd-deep);
   border: 2px solid var(--ink);
   border-radius: 4px;
   color: #fff;
@@ -196,7 +229,7 @@ body {
 
 .weekly .range,
 .weekly .more {
-  color: #8a8a8a;
+  color: var(--muted);
   font-size: 11px;
 }
 
@@ -206,7 +239,7 @@ body {
 
 .weekly .big b {
   margin: 0 1px;
-  color: var(--clawd);
+  color: var(--clawd-deep);
   font-size: 20px;
   line-height: 1;
 }
@@ -254,7 +287,7 @@ body {
   left: 0;
   right: 0;
   top: 32px;
-  color: #8a8a8a;
+  color: var(--muted);
   font-size: 10px;
   line-height: 1;
   text-align: center;
@@ -270,7 +303,7 @@ body {
 
 .weekly .foot .more {
   flex: none;
-  color: var(--clawd);
+  color: var(--clawd-deep);
   font-weight: bold;
 }
 
@@ -282,37 +315,32 @@ body {
   cursor: default;
 }
 
-/* Folds the words away into the dot by the status line. */
+/* Folds the words away into the dot by the status line: a chevron down into a dot. */
 .speech .fold {
   position: absolute;
   top: -3px;
   right: -8px;
+  display: grid;
+  place-items: center;
   width: 20px;
   height: 20px;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
+  color: var(--muted);
   cursor: pointer;
 }
 
-.speech .fold::before {
-  content: "";
-  position: absolute;
-  left: 6px;
-  top: 9px;
-  width: 8px;
-  height: 2px;
-  border-radius: 1px;
-  background: #9a9a9a;
+.speech .fold .pix {
+  width: 10px;
+  height: 10px;
 }
 
-.speech .fold:hover {
+.speech .fold:hover,
+.speech .fold:focus-visible {
   background: rgba(0, 0, 0, 0.07);
-}
-
-.speech .fold:hover::before {
-  background: var(--ink);
+  color: var(--ink);
 }
 
 .speech.go {
@@ -320,7 +348,7 @@ body {
 }
 
 .speech .who {
-  color: #8a8a8a;
+  color: var(--muted);
   font-size: 11px;
   margin-bottom: 2px;
   white-space: nowrap;
@@ -347,15 +375,18 @@ body {
 
 .speech .tick {
   flex: none;
+  display: grid;
+  place-items: center;
   width: 18px;
   height: 18px;
   border-radius: 50%;
   background: var(--clawd);
   color: #fff;
-  font-size: 11px;
-  font-weight: bold;
-  line-height: 18px;
-  text-align: center;
+}
+
+.speech .tick .pix {
+  width: 10px;
+  height: 10px;
 }
 
 /* Shrinks down into the pet. */
@@ -392,7 +423,7 @@ body {
 }
 
 .perm .who {
-  color: #8a8a8a;
+  color: var(--muted);
   font-size: 11px;
   margin-bottom: 3px;
   white-space: nowrap;
@@ -457,6 +488,26 @@ body {
   justify-content: flex-end;
 }
 
+/* Buttons with their hotkeys on them take the width: handing it back goes above them. */
+.perm .actions.caps {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.perm .actions.caps .side {
+  flex-basis: 100%;
+  flex-direction: row;
+  gap: 8px;
+}
+
+/* A hotkey on its button, under the word, for the first few requests (pet.js, keyCap). */
+.perm button kbd {
+  display: block;
+  margin-top: 1px;
+  font: 9.5px/1.2 "Cascadia Mono", Consolas, monospace;
+  opacity: 0.8;
+}
+
 .perm button {
   font: inherit;
   padding: 4px 10px;
@@ -474,7 +525,7 @@ body {
 }
 
 .perm button.allow {
-  background: var(--clawd);
+  background: var(--clawd-deep);
   color: #fff;
 }
 
@@ -520,7 +571,7 @@ body {
   padding: 1px 7px;
   border: 1.5px solid var(--clawd);
   border-radius: 999px;
-  color: #c4612f;
+  color: var(--clawd-deep);
   background: #fff1e8;
   font-size: 10.5px;
   font-weight: bold;
@@ -530,31 +581,51 @@ body {
   text-overflow: ellipsis;
 }
 
-/* Which question this is: a little pixel square for each, ticked off as answered. */
+/* Which question this is: a little pixel square for each, ticked off as answered. The
+   button around each is bigger than the square, to be easy to hit. */
 .ask .steps {
   flex: none;
   display: flex;
-  gap: 4px;
+  margin: -4px -3px;
 }
 
 .ask .steps button {
-  width: 8px;
-  height: 8px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 20px;
   padding: 0;
-  border: 1.5px solid var(--ink);
-  border-radius: 2px;
-  background: #fff;
+  border: 0;
+  background: none;
   box-shadow: none;
   cursor: pointer;
 }
 
-.ask .steps button.done {
+.ask .steps button::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border: 2px solid var(--ink);
+  border-radius: 2px;
+  background: #fff;
+}
+
+.ask .steps button.done::before {
   background: var(--ink);
 }
 
 .ask .steps button.now {
-  width: 14px;
+  width: 22px;
+}
+
+.ask .steps button.now::before {
+  width: 16px;
   background: var(--clawd);
+}
+
+.ask .steps button:hover::before {
+  border-color: var(--clawd-deep);
 }
 
 .ask .steps button:active {
@@ -565,7 +636,7 @@ body {
   margin: -3px 0 6px;
   font-size: 11px;
   line-height: 1.4;
-  color: #8a8a8a;
+  color: var(--muted);
 }
 
 /* Gives way first when there is little room above the pet, as a command does. */
@@ -678,12 +749,14 @@ body {
   margin-top: 1px;
   font-size: 11px;
   line-height: 1.35;
-  color: #7d7d7d;
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
 
-/* One's own answer: a row like the others, with a box to write in. */
+/* One's own answer: a row like the others, with a box to write in; under the options, not
+   scrolled away with them. */
 .ask .own {
+  margin-bottom: 8px;
   align-items: center;
   cursor: text;
   box-shadow: none;
@@ -733,7 +806,7 @@ body {
 .ask .unit {
   flex: none;
   font-size: 11px;
-  color: #8a8a8a;
+  color: var(--muted);
 }
 
 /* Handing it back to the native UI, and how many more are waiting: on the left, the
@@ -744,12 +817,29 @@ body {
   margin-right: auto;
   font-size: 11px;
   line-height: 1.35;
-  color: #8a8a8a;
+  color: var(--muted);
 }
 
-.perm .side a {
-  cursor: pointer;
+/* Handing it back to Claude: a button that looks like a link. */
+.perm .side .link {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  box-shadow: none;
+  color: var(--muted);
+  font-size: 11px;
   text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.perm .side .link:hover {
+  color: var(--ink);
+}
+
+.perm .side .link:active {
+  transform: none;
 }
 
 .ask .actions .back {
@@ -821,7 +911,7 @@ body {
 #menu .item:hover,
 #menu .item:focus-visible {
   background: #ffe9dc;
-  color: #c4612f;
+  color: var(--clawd-deep);
   outline: none;
 }
 
@@ -884,7 +974,7 @@ body.leaving #menu {
   box-sizing: border-box;
   padding: 0 6px;
   border-radius: 999px;
-  background: var(--clawd);
+  background: var(--clawd-deep);
   color: #fff;
   font-size: 11px;
   font-weight: bold;
@@ -895,7 +985,7 @@ body.leaving #menu {
 }
 
 #dot:hover {
-  background: #ea8c5e;
+  background: var(--clawd);
 }
 
 #dot[hidden] {
@@ -909,21 +999,42 @@ body.leaving #menu {
   }
 }
 
-/* Claude plan usage: two pixel bars, the 5-hour window over the weekly one. Faint until
-   looked at or close to a limit; grey once the numbers are old. */
+/* Claude plan usage: two pixel bars, the 5-hour window over the weekly one, and a "!" by
+   them close to a limit. A little faint until looked at or close to a limit; grey once the
+   numbers are old. */
 #quota {
   flex: none;
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
+  align-items: center;
+  gap: 5px;
   height: 20px;
   box-sizing: border-box;
   padding: 0 8px;
   border-radius: 999px;
   background: rgba(43, 43, 43, 0.82);
-  opacity: 0.55;
+  opacity: 0.85;
   transition: opacity 0.25s;
+}
+
+#quota .bars {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+#quota .warn {
+  display: grid;
+  margin-right: -2px;
+  color: #ff6b5b;
+}
+
+#quota .warn[hidden] {
+  display: none;
+}
+
+#quota .warn .pix {
+  width: 10px;
+  height: 10px;
 }
 
 #quota:hover,
@@ -933,7 +1044,7 @@ body.leaving #menu {
 
 /* Dimmer while the numbers may be out of date, unless the mouse is on them. */
 #quota.stale:not(:hover) {
-  opacity: 0.4;
+  opacity: 0.55;
 }
 
 #quota[hidden],
@@ -972,8 +1083,13 @@ body.tight #quota-card {
   background: #f4c7a1;
 }
 
+/* Past 80% amber, past 95% red and blinking: told apart from the usual orange at a glance. */
 #quota i.hot::after {
-  background: #ff6a4d;
+  background: #ffc94d;
+}
+
+#quota i.full::after {
+  background: #ff5b4d;
 }
 
 #quota i.full::after {
@@ -1048,7 +1164,11 @@ body.tight #quota-card {
 }
 
 .qbar.hot b {
-  background: #ff6a4d;
+  background: #e0a000;
+}
+
+.qbar.full b {
+  background: #d6402f;
 }
 
 .qbar.stale b {
@@ -1063,7 +1183,7 @@ body.tight #quota-card {
 
 .qsub {
   margin: 2px 0 0 calc(3.4em + 8px);
-  color: #8a8a8a;
+  color: var(--muted);
   font-size: 11px;
 }
 
@@ -1071,12 +1191,12 @@ body.tight #quota-card {
   margin-top: 7px;
   padding-top: 5px;
   border-top: 1px dashed rgba(43, 43, 43, 0.2);
-  color: #8a8a8a;
+  color: var(--muted);
   font-size: 11px;
 }
 
 .qfoot.stale {
-  color: #c0703f;
+  color: var(--clawd-deep);
 }
 
 /* ---------------------------------------------------------------- AI chat */
@@ -1264,7 +1384,7 @@ body.tight #quota-card {
 }
 
 .md del {
-  color: #9a8a7a;
+  color: var(--muted);
 }
 
 .md code {
@@ -1292,7 +1412,7 @@ body.tight #quota-card {
 .md blockquote {
   padding-left: 8px;
   border-left: 3px solid #ecc9b2;
-  color: #6d6157;
+  color: var(--muted);
 }
 
 .md hr {
@@ -1302,7 +1422,7 @@ body.tight #quota-card {
 }
 
 .md a {
-  color: #c4612f;
+  color: var(--clawd-deep);
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
@@ -1565,9 +1685,9 @@ body.tight #quota-card {
   padding: 0;
   border: 2px solid var(--ink);
   border-radius: 50%;
-  background: #fffaf3;
+  background: var(--paper);
   box-shadow: 1px 2px 0 rgba(0, 0, 0, 0.13);
-  color: #8a8a8a;
+  color: var(--muted);
   cursor: pointer;
   transition:
     background 0.15s,
@@ -1633,7 +1753,7 @@ body.tight #quota-card {
   padding: 1px;
   border: 2px solid var(--ink);
   border-radius: 999px;
-  background: #fffaf3;
+  background: var(--paper);
   box-shadow: 1px 2px 0 rgba(0, 0, 0, 0.13);
   opacity: 0;
   transform: translateY(-3px) scale(0.8);
@@ -1664,7 +1784,7 @@ body.tight #quota-card {
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: #8a7a68;
+  color: var(--muted);
   cursor: pointer;
   transition:
     background 0.15s,
@@ -1798,7 +1918,7 @@ body.tight #quota-card {
   padding: 0 8px;
   border-radius: 999px;
   background: #f4e9dc;
-  color: #8a7a68;
+  color: var(--muted);
   font-size: 11px;
   line-height: 19px;
   animation: dot-in 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -1810,7 +1930,7 @@ body.tight #quota-card {
 
 /* Stopped for an edit before it said anything. */
 .msg .err.stopped {
-  color: #8a7a68;
+  color: var(--muted);
 }
 
 .msg .err a {

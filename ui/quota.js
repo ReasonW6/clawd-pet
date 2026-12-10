@@ -79,11 +79,9 @@ export function quotaWarning(wins, warned, quiet, t) {
   if (worst) {
     const { key, w, level } = worst;
     const pct = Math.round(w.pct);
-    const when = w.resets ? `${whenShort(w.resets, t)} 重置` : "";
-    text =
-      level > 1
-        ? `${QUOTA_NAMES[key]}额度快见底了（${pct}%${when ? `，${when}` : ""}）`
-        : `${QUOTA_NAMES[key]}额度用掉 ${pct}% 啦，悠着点用～${when ? `（${when}）` : ""}`;
+    // The reset time on a line of its own, so that it doesn't break in two.
+    const when = w.resets ? `\n${whenShort(w.resets, t)} 重置` : "";
+    text = level > 1 ? `${QUOTA_NAMES[key]}额度快见底了，用掉 ${pct}%${when}` : `${QUOTA_NAMES[key]}额度用掉 ${pct}% 了${when}`;
   }
   return { warned, changed, worst, text };
 }
