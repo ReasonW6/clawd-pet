@@ -72,9 +72,13 @@ export function boxHolds(box, editing, focused) {
 }
 
 /**
- * Whether a turn of the wheel that comes while it rests after a step keeps it resting.
- * One that went on from scrolling a long reply to its end does (`latched`); so does a
- * small one, which a touchpad's coast after a flick is made of, so that one flick is one
- * step. A mouse wheel's notches go well past `step` and don't, so it can step on.
+ * Whether a turn of the wheel `dy`, coming while the wheel rests after a step, is still
+ * the coast of the flick that stepped, `last` being the turn before it. A touchpad's coast
+ * dies away: each turn the same way as the last and smaller, down to a few px at the end.
+ * A mouse wheel's notches are all the same size, and a finger sliding on slowly comes in
+ * turns now bigger, now smaller, so neither is held up past the first turn that isn't.
  */
-export const wheelHolds = (dy, latched, step) => latched || Math.abs(dy) < step;
+export function wheelHolds(dy, last) {
+  if (!dy || Math.sign(dy) !== Math.sign(last)) return false;
+  return Math.abs(dy) < Math.abs(last) || Math.abs(dy) <= 2;
+}

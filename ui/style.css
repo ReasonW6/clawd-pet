@@ -1643,7 +1643,7 @@ body.tight #quota-card {
     transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-.msg:is(.hover, :focus-within):not(.gone, .peek, .noacts, .standby) .acts {
+.msg:is(.hover, :has(:focus-visible)):not(.gone, .peek, .noacts, .standby) .acts {
   opacity: 1;
   transform: none;
   pointer-events: auto;

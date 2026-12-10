@@ -1671,7 +1671,7 @@ function queueHitRects() {
       ? []
       : [
           ...chatEl.querySelectorAll(
-            ".msg:not(.gone, .standby, .peek) > .card, .msg.peek:not(.gone), .msg:not(.gone):not(.nox):not(.standby) > .x, .msg:is(.hover, :focus-within):not(.gone, .peek, .noacts, .standby) > .acts",
+            ".msg:not(.gone, .standby, .peek) > .card, .msg.peek:not(.gone), .msg:not(.gone):not(.nox):not(.standby) > .x, .msg:is(.hover, :has(:focus-visible)):not(.gone, .peek, .noacts, .standby) > .acts",
           ),
         ];
     const rects = [petHit, bubble, label, dot, quotaEl, menuEl]

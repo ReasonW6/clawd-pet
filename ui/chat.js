@@ -592,7 +592,8 @@ function chipFor(r) {
   const web = ["search", "link", "read"].map((how) => webWords(r, how));
   const set = r.set && "⚙️ 改了设置";
   const short = { busy: "🗜️ 聊得太长，压缩一下…", answering: "🗜️ 压缩好了，接着回答…", done: "🗜️ 压缩了太长的内容" }[r.short];
-  const stop = r.stopped && "✋ 停下了";
+  // Stopped halfway, it isn't kept as said (finishReply): the model won't know of it.
+  const stop = r.stopped && "✋ 停下了，这轮没记下";
   return [short, sight, ...web, set, stop].filter(Boolean).join(" · ");
 }
 
@@ -1133,6 +1134,9 @@ export function startChat(p) {
   let wheelRest = 0;
   let steppedAt = 0;
   let latched = false;
+  // While the turns since the last step die away (wheelHolds), they are its coast.
+  let coasting = false;
+  let lastDy = 0;
   chatEl.addEventListener(
     "wheel",
     (e) => {
@@ -1147,10 +1151,14 @@ export function startChat(p) {
         return;
       }
       e.preventDefault();
+      const was = lastDy;
+      lastDy = dy;
       if (now() < wheelRest) {
         // The same turn of the wheel that scrolled to the end, or the coast of a flick
-        // that stepped: no further till it pauses.
-        if (wheelHolds(dy, latched, WHEEL_STEP)) wheelRest = latched ? now() + WHEEL_LATCH_MS : Math.min(now() + WHEEL_REST_MS, steppedAt + WHEEL_FLICK_MS);
+        // that stepped: no further till it pauses, or the coast stops dying away.
+        if (latched) wheelRest = now() + WHEEL_LATCH_MS;
+        else if (coasting && wheelHolds(dy, was)) wheelRest = Math.min(now() + WHEEL_REST_MS, steppedAt + WHEEL_FLICK_MS);
+        else coasting = false;
         return;
       }
       latched = false;
@@ -1161,6 +1169,7 @@ export function startChat(p) {
       browseBy(down === !chatEl.classList.contains("below") ? 1 : -1);
       wheelSum = 0;
       steppedAt = now();
+      coasting = true;
       wheelRest = now() + WHEEL_REST_MS;
     },
     { passive: false },

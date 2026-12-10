@@ -96,9 +96,16 @@ test("a message being edited holds the chat open only once changed, or with the 
   assert.equal(boxHolds(null, null, true), false);
 });
 
-test("a touchpad's coast keeps the wheel resting, a mouse wheel's notch doesn't", () => {
-  assert.equal(wheelHolds(12, false, 50), true);
-  assert.equal(wheelHolds(-30, false, 50), true);
-  assert.equal(wheelHolds(100, false, 50), false);
-  assert.equal(wheelHolds(100, true, 50), true); // went on from scrolling a reply to its end
+test("a touchpad's coast keeps the wheel resting, a mouse wheel or a slow slide doesn't", () => {
+  // A hard flick: big turns at first, dying away.
+  const coast = [140, 120, 96, 70, 44, 25, 12, 5, 2, 1, 1];
+  assert.ok(coast.slice(1).every((dy, i) => wheelHolds(dy, coast[i])));
+  assert.equal(wheelHolds(-30, -40), true);
+  // A mouse wheel's notches, all the same.
+  assert.equal(wheelHolds(100, 100), false);
+  // A finger sliding on slowly: a bigger turn ends it.
+  assert.equal(wheelHolds(9, 7), false);
+  // The other way, or nothing.
+  assert.equal(wheelHolds(-5, 20), false);
+  assert.equal(wheelHolds(0, 20), false);
 });
