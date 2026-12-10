@@ -279,19 +279,35 @@ struct Kept {
     asked: Vec<Ask>,
 }
 
-/// What a look back at a chat, or a change asked for in words, made, by kind.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize)]
+/// What a look back at a chat, or a change asked for in words, made, by kind; and where, for
+/// the settings page to mark: the notes it touched, in the order it did, and the lines it
+/// wrote.
+#[derive(Clone, Default, Debug, PartialEq, Serialize)]
 pub struct Made {
     added: u32,
     changed: u32,
     dropped: u32,
     /// What notes are about.
     about: u32,
+    notes: Vec<String>,
+    lines: Vec<String>,
 }
 
 impl Made {
     fn total(&self) -> u32 {
         self.added + self.changed + self.dropped + self.about
+    }
+
+    /// Counts a change to the note at `path` that `done` says was made, writing `line`.
+    fn note(&mut self, done: bool, path: &str, line: Option<&str>) -> u32 {
+        if !done {
+            return 0;
+        }
+        if !self.notes.iter().any(|n| n == path) {
+            self.notes.push(path.to_owned());
+        }
+        self.lines.extend(line.map(str::to_owned));
+        1
     }
 }
 
@@ -608,25 +624,29 @@ impl Store {
         for op in &ops {
             if let Op::Drop(ids) = op {
                 for (path, old) in ids.iter().filter_map(|i| at(*i)) {
-                    made.dropped += u32::from(self.drop_line(path, old, day));
+                    let done = self.drop_line(path, old, day);
+                    made.dropped += made.note(done, path, None);
                 }
             }
         }
         for op in &ops {
             if let Op::Change(i, new) = op {
                 if let Some((path, old)) = at(*i) {
-                    made.changed += u32::from(self.change_line(path, old, new, day, mine));
+                    let done = self.change_line(path, old, new, day, mine);
+                    made.changed += made.note(done, path, Some(new));
                 }
             }
         }
         for op in &ops {
             if let Op::Add(path, what) = op {
-                made.added += u32::from(self.add_line(path, Line { mine, ..Line::new(what, day) }));
+                let done = self.add_line(path, Line { mine, ..Line::new(what, day) });
+                made.added += made.note(done, path, Some(what));
             }
         }
         for op in &ops {
             if let Op::About(path, what) = op {
-                made.about += u32::from(self.set_about(path, what));
+                let done = self.set_about(path, what);
+                made.about += made.note(done, path, None);
             }
         }
         self.changed(made.total());
@@ -1759,6 +1779,24 @@ impl Store {
     fn edit(&mut self, edit: Edit) {
         match edit {
             Edit::Write { path, lines, was, day } => {
+                // One not there yet is started, if it is one of the kinds: one with nothing
+                // in it, written in the settings or under a name of the user's.
+                if self.note(&path).is_none() {
+                    let Some(path) = note_path(&path) else { return };
+                    let lines: Vec<Line> = lines
+                        .iter()
+                        .map(|l| one_line(l))
+                        .filter(|l| !l.is_empty())
+                        .map(|l| Line { mine: true, ..Line::new(&l, &day) })
+                        .collect();
+                    if lines.is_empty() || self.note(&path).is_some() {
+                        return;
+                    }
+                    let about = default_about(&path).to_owned();
+                    self.state.notes.push(Note { path, about, lines, before: Vec::new(), updated: day });
+                    self.state.changes += 1;
+                    return self.save();
+                }
                 let Some(note) = self.note_mut(&path) else { return };
                 let mut kept = std::mem::take(&mut note.lines);
                 let mut written: Vec<Line> = Vec::new();
@@ -1976,6 +2014,27 @@ mod tests {
     }
 
     #[test]
+    fn the_user_starts_a_note() {
+        let mut s = store_in("start");
+        let write = |path: &str, lines: &[&str]| Edit::Write {
+            path: path.into(),
+            lines: lines.iter().map(|t| t.to_string()).collect(),
+            was: Vec::new(),
+            day: TODAY.into(),
+        };
+        // One of the kinds with nothing in it yet; one under a name of theirs, as it is kept.
+        s.edit(write("偏好", &["回答短一点", " "]));
+        s.edit(write("人/ 妈妈 ", &["住在老家"]));
+        // Not one of the kinds, or with nothing in it: no note.
+        s.edit(write("杂事", &["什么都记"]));
+        s.edit(write("习惯/作息", &["  "]));
+        assert_eq!(notes(&s), ["偏好: 回答短一点", "人/妈妈: 住在老家"]);
+        let first = &s.state.notes[0];
+        assert!(first.about == default_about("偏好") && first.updated == TODAY && first.lines[0].mine);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
     fn the_user_edits_and_deletes_notes() {
         let mut s = store_in("edit");
         look_back(&mut s, "加 习惯/吃：不吃香菜\n加 习惯/吃：爱喝茶", "2026-12-01");
@@ -2051,7 +2110,9 @@ mod tests {
         look_back(&mut s, "加 习惯/吃：爱喝茶\n加 习惯/吃：不吃辣", TODAY);
         let (_, seen) = s.numbered(false);
         let made = s.make_change("改 1：爱喝绿茶\n加 人/妈妈：住在老家\n说明 人/妈妈：妈妈的事", &seen, TODAY);
-        assert_eq!(made, Made { added: 1, changed: 1, about: 1, ..Made::default() });
+        let strings = |l: &[&str]| l.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let (notes_made, lines_made) = (strings(&["习惯/吃", "人/妈妈"]), strings(&["爱喝绿茶", "住在老家"]));
+        assert_eq!(made, Made { added: 1, changed: 1, about: 1, notes: notes_made, lines: lines_made, ..Made::default() });
         let lines: Vec<(&str, bool)> = s.state.notes.iter().flat_map(|n| n.lines.iter().map(|l| (l.text.as_str(), l.mine))).collect();
         assert_eq!(lines, [("爱喝绿茶", true), ("不吃辣", false), ("住在老家", true)]);
         // Misread, it can be undone, what it forgot too; but not what was asked since.
