@@ -1713,6 +1713,7 @@ button.danger:hover {
 /* Asks for a second click before deleting. */
 #memory-forget.armed,
 #memory-drop.armed,
+#memory-clear.armed,
 #ai-persona-delete.armed,
 #ai-provider-delete.armed {
   border-style: solid;

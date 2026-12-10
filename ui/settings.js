@@ -1621,6 +1621,7 @@ let dreaming = false;
 let kindShown = null;
 let notePath = null;
 let dropTimer;
+let clearTimer;
 /** The note's lines as they were when the user began to rewrite it. */
 let writingFrom = [];
 
@@ -1753,6 +1754,7 @@ function openNote(path) {
   if (kind?.many) openKind(kind);
   closeWrite();
   disarmDrop();
+  disarmClear();
   showNote(memoryOn());
   showTab("memory-note", "ai");
 }
@@ -1802,6 +1804,12 @@ function disarmDrop() {
   $("memory-drop").textContent = "删除这条笔记";
 }
 
+function disarmClear() {
+  clearTimeout(clearTimer);
+  $("memory-clear").classList.remove("armed");
+  $("memory-clear").textContent = "清空以前";
+}
+
 /** The page shows it again once it is done (the "memory" event). */
 const editMemory = (edit) => invoke("memory_edit", { edit });
 
@@ -1835,7 +1843,19 @@ function initMemory() {
     // Written empty, it is deleted, and can be brought back.
     editMemory({ op: "write", path: notePath, lines, was: writingFrom, day: memDay() });
   };
-  $("memory-clear").onclick = () => editMemory({ op: "clear", path: notePath });
+  // Not to be undone: asked twice.
+  $("memory-clear").onclick = () => {
+    const b = $("memory-clear");
+    if (!b.classList.contains("armed")) {
+      b.classList.add("armed");
+      b.textContent = "再点一次清空";
+      clearTimeout(clearTimer);
+      clearTimer = setTimeout(disarmClear, 2500);
+      return;
+    }
+    disarmClear();
+    editMemory({ op: "clear", path: notePath });
+  };
   $("memory-drop").onclick = () => {
     const b = $("memory-drop");
     if (!b.classList.contains("armed")) {

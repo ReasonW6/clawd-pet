@@ -411,22 +411,23 @@ impl Store {
     }
 
     /// Puts `new` in the place of the line of `path` that says `old`; the old one goes under
-    /// 以前. Not if that line has changed meanwhile, nor one the user wrote.
+    /// 以前. Not if that line has changed meanwhile. Only what the user said in a chat changes
+    /// a line: one they wrote in the settings stays theirs once changed.
     fn change_line(&mut self, path: &str, old: &str, new: &str, day: &str) -> bool {
         let Some(note) = self.note_mut(path) else { return false };
-        let Some(i) = note.lines.iter().position(|l| l.text == old && !l.mine) else { return false };
+        let Some(i) = note.lines.iter().position(|l| l.text == old) else { return false };
         if new.is_empty() || plain(new) == plain(old) {
             return false;
         }
-        let mut was = std::mem::replace(&mut note.lines[i], Line::new(new, day));
+        let mine = note.lines[i].mine;
+        let mut was = std::mem::replace(&mut note.lines[i], Line { mine, ..Line::new(new, day) });
         was.became = new.to_owned();
         put_before(note, was);
         note.updated = day.to_owned();
         true
     }
 
-    /// Takes the line of `path` that says `old` out, with what it said before it changed: to
-    /// be forgotten, so none of it is kept under 以前.
+    /// Takes the line of `path` that says `old` out, with all of it that is kept (`forget`).
     fn drop_line(&mut self, path: &str, old: &str, day: &str) -> bool {
         let Some(note) = self.note_mut(path) else { return false };
         let n = note.lines.len();
@@ -434,9 +435,24 @@ impl Store {
         if note.lines.len() == n {
             return false;
         }
-        forget_before(note, old);
         note.updated = day.to_owned();
+        self.forget_line(old);
         true
+    }
+
+    /// What is kept of a line that is to be forgotten, gone with it: what it said before it
+    /// changed (in whatever note that is now), something picked to ask about it or asked, and
+    /// what the pet made of the user, which may tell of it (written again the next time the
+    /// notes are put in order).
+    fn forget_line(&mut self, text: &str) {
+        let gone = forget_before(&mut self.state.notes, text);
+        let st = &mut self.state;
+        st.asks.retain(|a| !gone.contains(&a.about));
+        st.asked.retain(|a| !gone.contains(&a.about));
+        st.portrait.clear();
+        st.portrait_day.clear();
+        st.changes += 1;
+        self.dirty = true;
     }
 
     fn set_about(&mut self, path: &str, about: &str) -> bool {
@@ -655,6 +671,18 @@ impl Store {
         if gone > 2 && gone * 2 > seen.len() {
             return Err("这次整理要动一大半，没有采用".into());
         }
+        // Before the lines change: one put together with others is asked about as what it
+        // became (`merge_lines`).
+        self.state.asks = steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Ask(i, text) => {
+                    Some(Ask { text: text.chars().take(ASK_MAX).collect(), day: day.to_owned(), about: seen[*i - 1].1.clone() })
+                }
+                _ => None,
+            })
+            .take(ASKS_MAX)
+            .collect();
         for step in &steps {
             match step {
                 Step::Merge(ids, new) => self.merge_lines(&ids.iter().filter_map(|i| at(*i)).collect::<Vec<_>>(), new, day),
@@ -679,18 +707,7 @@ impl Store {
         for line in self.state.notes.iter_mut().flat_map(|n| n.lines.iter_mut()) {
             line.fresh &= !gone_over.contains(&line.text.as_str());
         }
-        let asks: Vec<Ask> = steps
-            .iter()
-            .filter_map(|s| match s {
-                Step::Ask(i, text) => {
-                    Some(Ask { text: text.chars().take(ASK_MAX).collect(), day: day.to_owned(), about: seen[*i - 1].1.clone() })
-                }
-                _ => None,
-            })
-            .take(ASKS_MAX)
-            .collect();
         let st = &mut self.state;
-        st.asks = asks;
         if let Some(p) = portrait {
             st.portrait = p.chars().take(PORTRAIT_MAX).collect();
             st.portrait_day = day.to_owned();
@@ -721,6 +738,19 @@ impl Store {
             note.lines.remove(i);
         }
         note.updated = day.to_owned();
+        // What they said before is what the new line said before, to forget along with it; what
+        // is or was asked about them is about it.
+        let olds: Vec<&str> = which.iter().map(|(_, t)| t.as_str()).collect();
+        for line in self.state.notes.iter_mut().flat_map(|n| n.before.iter_mut()) {
+            if olds.contains(&line.became.as_str()) {
+                line.became = new.to_owned();
+            }
+        }
+        for ask in self.state.asks.iter_mut().chain(&mut self.state.asked) {
+            if olds.contains(&ask.about.as_str()) {
+                ask.about = new.to_owned();
+            }
+        }
     }
 
     /// Takes the line of `path` that says `old` out, to keep under 以前: it is over.
@@ -781,15 +811,21 @@ fn default_about(path: &str) -> &'static str {
     }
 }
 
-/// Takes out of the note's 以前 what the line saying `text` said before it changed, and what
-/// that said before, and so on.
-fn forget_before(note: &mut Note, text: &str) {
-    let mut gone = vec![text.to_owned()];
-    while let Some(text) = gone.pop() {
-        let (was, kept): (Vec<Line>, Vec<Line>) = note.before.drain(..).partition(|l| l.became == text);
-        note.before = kept;
-        gone.extend(was.into_iter().map(|l| l.text));
+/// Takes out of the notes' 以前 what the line saying `text` said before it changed, and what
+/// that said before, and so on, wherever the line was moved since. Gives back all it said,
+/// `text` first.
+fn forget_before(notes: &mut [Note], text: &str) -> Vec<String> {
+    let mut said = vec![text.to_owned()];
+    let mut next = 0;
+    while let Some(text) = said.get(next).cloned() {
+        next += 1;
+        for note in notes.iter_mut() {
+            let (was, kept): (Vec<Line>, Vec<Line>) = note.before.drain(..).partition(|l| l.became == text);
+            note.before = kept;
+            said.extend(was.into_iter().map(|l| l.text));
+        }
     }
+    said
 }
 
 /// Keeps `line` under the note's 以前, as many of them as are kept.
@@ -901,7 +937,10 @@ fn ops(text: &str) -> Vec<Op> {
 /// that there are none.
 fn understood(text: &str) -> bool {
     let bare = text.trim().trim_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace() || "。！～…「」（）".contains(c));
-    let none = bare.starts_with('无') && bare.chars().count() <= 20 || ["没有", "none", "nothing"].contains(&bare.to_lowercase().as_str());
+    // "无", or "无" and a word on why; not a word that begins with it ("无法…" turning it down).
+    let mut chars = bare.chars();
+    let nothing = chars.next() == Some('无') && chars.next().is_none_or(|c| !c.is_alphanumeric());
+    let none = nothing && bare.chars().count() <= 20 || ["没有", "none", "nothing"].contains(&bare.to_lowercase().as_str());
     none || !ops(text).is_empty()
 }
 
@@ -1564,15 +1603,16 @@ impl Store {
             Edit::Write { path, lines, was, day } => {
                 let Some(note) = self.note_mut(&path) else { return };
                 let mut kept = std::mem::take(&mut note.lines);
-                let mut written: Vec<Line> = lines
-                    .iter()
-                    .map(|l| one_line(l))
-                    .filter(|l| !l.is_empty())
-                    .map(|text| match kept.iter().position(|k| k.text == text) {
-                        Some(i) => kept.remove(i),
-                        None => Line { mine: true, ..Line::new(&text, &day) },
-                    })
-                    .collect();
+                let mut written: Vec<Line> = Vec::new();
+                for text in lines.iter().map(|l| one_line(l)).filter(|l| !l.is_empty()) {
+                    match kept.iter().position(|k| k.text == text) {
+                        Some(i) => written.push(kept.remove(i)),
+                        // There when the user began and gone since (changed or forgotten in a
+                        // chat meanwhile): left as the chat left it.
+                        None if was.contains(&text) => {}
+                        None => written.push(Line { mine: true, ..Line::new(&text, &day) }),
+                    }
+                }
                 // Noted while the user was writing: not theirs to have left out.
                 let (came, gone): (Vec<Line>, Vec<Line>) = kept.into_iter().partition(|l| !was.contains(&l.text));
                 written.extend(came);
@@ -1581,17 +1621,22 @@ impl Store {
                     note.lines = gone;
                     return self.edit(Edit::Drop { path });
                 }
-                // Left out: forgotten, with what it said before.
-                for line in &gone {
-                    forget_before(note, &line.text);
-                }
                 note.lines = written;
                 note.updated = day;
                 self.state.changes += 1;
+                // Left out: forgotten, with all that is kept of it.
+                for line in &gone {
+                    self.forget_line(&line.text);
+                }
             }
             Edit::Drop { path } => {
                 let Some(i) = self.state.notes.iter().position(|n| n.path == path) else { return };
-                self.dropped = Some(self.state.notes.remove(i));
+                let note = self.state.notes.remove(i);
+                // As forgotten, but for the note itself, which "undo" brings back.
+                for line in &note.lines {
+                    self.forget_line(&line.text);
+                }
+                self.dropped = Some(note);
             }
             Edit::Clear { path } => {
                 let Some(note) = self.note_mut(&path) else { return };
@@ -1769,9 +1814,15 @@ mod tests {
         assert!(s.state.notes.is_empty());
         s.edit(Edit::Undo);
         assert_eq!(notes(&s), ["习惯/吃: 爱喝茶 | 爱吃辣 | 爱吃甜"]);
+        // Changed in a chat while the user was writing: as the chat left it, not written back
+        // as the user's.
+        look_back(&mut s, "改 1：爱喝绿茶", TODAY);
+        s.edit(write(&["爱喝茶", "爱吃辣", "爱吃甜", "爱吃酸"], &["爱喝茶", "爱吃辣", "爱吃甜"]));
+        assert_eq!(notes(&s), ["习惯/吃: 爱吃辣 | 爱吃甜 | 爱吃酸 | 爱喝绿茶"]);
+        assert!(!s.state.notes[0].lines[3].mine);
         // Written empty is deleted too, all of it to bring back.
-        s.edit(write(&[], &["爱喝茶", "爱吃辣", "爱吃甜"]));
-        assert!(s.state.notes.is_empty() && s.dropped.as_ref().is_some_and(|n| n.lines.len() == 3));
+        s.edit(write(&[], &["爱吃辣", "爱吃甜", "爱吃酸", "爱喝绿茶"]));
+        assert!(s.state.notes.is_empty() && s.dropped.as_ref().is_some_and(|n| n.lines.len() == 4));
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
@@ -1782,14 +1833,38 @@ mod tests {
         let texts = |l: &[&str]| l.iter().map(|t| t.to_string()).collect::<Vec<_>>();
         let lines = texts(&["别叫我宝宝", "回答短一点", "多用表情"]);
         s.edit(Edit::Write { path: "偏好".into(), lines, was: texts(&["回答短一点", "多用表情"]), day: TODAY.into() });
-        // Not changed by looking back at a chat, nor put in order.
-        assert_eq!(look_back(&mut s, "改 1：叫我老板\n改 2：回答要短", TODAY), 1);
+        // Changed only by what they say in a chat, and theirs still; not put in order.
+        assert_eq!(look_back(&mut s, "改 1：叫我老板\n改 2：回答要短", TODAY), 2);
+        assert!(s.state.notes[0].lines[0].mine && !s.state.notes[0].lines[1].mine);
         let (_, seen) = s.numbered(true);
-        s.tidy("并 1 3：别叫宝宝，多用表情\n旧 1\n移 1 → 我们", &seen, TODAY).unwrap();
-        assert_eq!(notes(&s), ["偏好: 别叫我宝宝 | 回答要短 | 多用表情"]);
+        s.tidy("并 1 3：叫老板，多用表情\n旧 1\n移 1 → 我们", &seen, TODAY).unwrap();
+        assert_eq!(notes(&s), ["偏好: 叫我老板 | 回答要短 | 多用表情"]);
         // Forgetting it is the user's to ask, in a chat too.
         assert_eq!(look_back(&mut s, "删 1", TODAY), 1);
         assert_eq!(notes(&s), ["偏好: 回答要短 | 多用表情"]);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn forgetting_a_line_forgets_all_that_is_kept_of_it() {
+        let mut s = store_in("forget");
+        let noted = "加 习惯/作息：常熬夜\n加 习惯/作息：午睡\n加 关于用户：在做独立游戏\n加 我们：一起修过 bug\n加 我们：一起熬过夜";
+        look_back(&mut s, noted, "2026-12-01");
+        look_back(&mut s, "改 1：常熬夜到一点", "2026-12-02");
+        // Moved to another note, then put together with a line there, and asked about.
+        let (_, seen) = s.numbered(true);
+        s.tidy("移 1 → 关于用户", &seen, "2026-12-03").unwrap();
+        let (_, seen) = s.numbered(true);
+        let text = "并 2 3：在做独立游戏，常熬夜到一点\n== 画像\n做游戏、常熬夜的人。\n问 3：最近还熬夜吗？\n问 2：游戏做得怎样？";
+        s.tidy(text, &seen, "2026-12-04").unwrap();
+        assert_eq!(s.topic("2026-12-05", false).as_deref(), Some("最近还熬夜吗？"));
+        assert_eq!(notes(&s)[1], "关于用户: 在做独立游戏，常熬夜到一点");
+        // Forgotten: what it said before goes, in the note it was moved from too, and so do
+        // what was asked about it, what is to be, and what was made of the user.
+        assert_eq!(look_back(&mut s, "删 2", "2026-12-06"), 1);
+        assert_eq!(notes(&s), ["习惯/作息: 午睡", "我们: 一起修过 bug | 一起熬过夜"]);
+        let st = &s.state;
+        assert!(st.notes.iter().all(|n| n.before.is_empty()) && st.asks.is_empty() && st.asked.is_empty() && st.portrait.is_empty());
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
@@ -1942,6 +2017,7 @@ mod tests {
     #[test]
     fn a_look_back_in_another_form_is_told_apart() {
         assert!(understood("无") && understood("无～") && understood("None.") && understood("- 加 我们：一起熬过夜"));
+        assert!(understood("无，这次没什么要记的") && !understood("无法回顾这段聊天"));
         assert!(!understood("Add 习惯/作息: stays up late") && !understood("好的，我都记住啦！") && !understood(""));
     }
 
