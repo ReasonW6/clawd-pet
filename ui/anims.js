@@ -333,6 +333,7 @@ window.LIFE_WEIGHTS = {
   cosplay: [8, 20],
   chores: [8, 6],
   project: [4, 3],
+  games: [10, 12],
   season: [10, 10],
   oops: [2, 3],
   surprise: [3, 3],
@@ -476,6 +477,39 @@ window.LIFE = {
     ["dev_wrench_gear"],
     ["dev_git_blame"],
   ],
+  // Clawd's own take on two games: a block world and a team shooter.
+  games: [
+    [["blk_creeper_chase", 2]],
+    [["blk_creeper_boom", 1]],
+    [["blk_cat_creeper", 1]],
+    [["blk_dig_down", 1]],
+    [["blk_gravel", 1]],
+    [["blk_golem_cos", 1]],
+    [["blk_tall_stare", 1]],
+    [["blk_nether_portal", 1]],
+    [["blk_bed_boom", 1]],
+    [["blk_ghast_tennis", 1]],
+    [["blk_skeleton_shield", 1]],
+    [["blk_zombie_door", 1]],
+    [["blk_wolf_tame", 1]],
+    [["blk_jeb_sheep", 1]],
+    [["blk_pufferfish", 1]],
+    [["blk_elytra", 1]],
+    [["blk_villager_stick", 1]],
+    [["tac_plant", 1]],
+    [["tac_defuse", 1]],
+    [["tac_ninja", 1]],
+    [["tac_rush_b", 1]],
+    [["tac_boost", 1]],
+    [["tac_bot_wall", 1]],
+    [["tac_camper", 1]],
+    [["tac_molotov", 1]],
+    [["tac_noscope", 1]],
+    [["tac_footsteps", 1]],
+    [["tac_spray", 1]],
+    [["tac_flash", 1], ["emo_dizzy", 2]],
+    [["tac_chicken", 1]],
+  ],
 };
 
 // Small mishaps, rare.
@@ -501,7 +535,7 @@ window.QUIRKS = ["turn_around", "emo_hiccup", "emo_sneeze", "emo_achoo", "emo_co
 window.ROUTINE = [
   {
     name: "早晨", from: "06:30", to: "09:00",
-    tilt: { sports: 1.4, chores: 1.3, cosplay: 0.6 },
+    tilt: { sports: 1.4, chores: 1.3, cosplay: 0.6, games: 0.3 },
     scenes: [
       ["life_brush_teeth", "life_shower_sing", "life_hair_dryer"],
       ["life_toast_pop", "desk_coffee"],
@@ -516,7 +550,7 @@ window.ROUTINE = [
   },
   {
     name: "上午", from: "09:00", to: "11:30",
-    tilt: { project: 2, sports: 1.2 },
+    tilt: { project: 2, sports: 1.2, games: 0.5 },
     scenes: [
       ["emo_jiayou", "emo_determined"],
       ["dev_todo"],
@@ -545,7 +579,7 @@ window.ROUTINE = [
   },
   {
     name: "午后", from: "13:00", to: "14:00",
-    tilt: { sports: 0.3, music: 0.6, cosplay: 0.6 },
+    tilt: { sports: 0.3, music: 0.6, cosplay: 0.6, games: 0.5 },
     scenes: [
       [["emo_yawn", 1], "emo_daydream"],
       ["tea_sip"],
@@ -601,7 +635,7 @@ window.ROUTINE = [
   },
   {
     name: "晚间", from: "19:30", to: "22:30",
-    tilt: { music: 1.8, cosplay: 1.4, sports: 0.5, chores: 0.5 },
+    tilt: { music: 1.8, cosplay: 1.4, sports: 0.5, chores: 0.5, games: 1.8 },
     scenes: [
       [["walk_in", 1], "life_tv_remote", "life_popcorn_catch"],
       ["life_video_game"],
@@ -619,7 +653,7 @@ window.ROUTINE = [
   },
   {
     name: "深夜", from: "22:30", to: "06:30",
-    tilt: { sports: 0, chores: 0, music: 0.3, cosplay: 0.4, oops: 0.5 },
+    tilt: { sports: 0, chores: 0, music: 0.3, cosplay: 0.4, oops: 0.5, games: 0.5 },
     scenes: [
       ["sea_telescope", "emo_wish_star"],
       ["life_fridge_raid"],
@@ -680,17 +714,17 @@ window.MOODS = {
   happy: {
     label: "心情不错",
     rest: ["vibe_nod", "bubble_wand", "tea_sip"],
-    scenes: [["emo_happy_skip", "emo_victory_dance"], ["emo_hyper_bounce"], ["emo_giggle", "emo_laugh_roll"], ["emo_excited_vibrate", "emo_joy_burst"], ["emo_hum_stroll"], ["emo_puddle_jump"]],
+    scenes: [["emo_happy_skip", "emo_victory_dance"], ["emo_hyper_bounce"], ["emo_giggle", "emo_laugh_roll"], ["emo_excited_vibrate", "emo_joy_burst"], ["emo_hum_stroll"], ["emo_puddle_jump"], [["blk_jeb_sheep", 1]]],
   },
   proud: {
     label: "得意洋洋",
     rest: ["emo_proud_chest", "emo_smug_shades"],
-    scenes: [["emo_smug_shades", "emo_proud_chest"], ["sport_podium"], ["emo_victory_dance"], [["emo_mirror_check", 2]]],
+    scenes: [["emo_smug_shades", "emo_proud_chest"], ["sport_podium"], ["emo_victory_dance"], [["emo_mirror_check", 2]], [["tac_noscope", 1]]],
   },
   loved: {
     label: "被宠着",
     rest: ["emo_shy", "cos_cat_purr", "emo_self_hug"],
-    scenes: [["emo_lovestruck", "emo_heart_pound"], ["emo_shy", "emo_embarrassed"], ["emo_blow_kiss"], ["cos_cat_purr"], ["emo_hum_stroll"]],
+    scenes: [["emo_lovestruck", "emo_heart_pound"], ["emo_shy", "emo_embarrassed"], ["emo_blow_kiss"], ["cos_cat_purr"], ["emo_hum_stroll"], [["blk_golem_cos", 1]], [["blk_wolf_tame", 1]]],
   },
   bored: {
     label: "有点无聊",
@@ -714,7 +748,7 @@ window.MOODS = {
   },
   sleepy: {
     label: "犯困",
-    tilt: { sports: 0, oops: 0, cosplay: 0.3, music: 0.3, chores: 0.5 },
+    tilt: { sports: 0, oops: 0, cosplay: 0.3, music: 0.3, chores: 0.5, games: 0.3 },
     rest: ["emo_daydream", "emo_meditate"],
     scenes: [[["emo_yawn", 1], "emo_daydream"], ["sea_hot_cocoa"], ["life_bubble_bath"], ["read_glasses"]],
   },
