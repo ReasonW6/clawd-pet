@@ -2887,8 +2887,14 @@ let update;
 async function initAbout() {
   $("about-repo").onclick = () => invoke("open_link", { url: REPO });
   $("about-issues").onclick = () => invoke("open_link", { url: `${REPO}/issues` });
+  const note = $("about-log-note");
+  const said = note.textContent;
   $("about-log").onclick = async () => {
-    if (!(await invoke("open_log"))) $("about-log-note").textContent = "还没有日志，到现在没出过错";
+    try {
+      note.textContent = (await invoke("open_log")) ? said : "还没有日志，到现在没出过错";
+    } catch (e) {
+      note.textContent = `没能打开日志：${e}`;
+    }
   };
   $("about-logs").onclick = () => invoke("open_data_folder");
   // Links in the release notes go to the browser.
