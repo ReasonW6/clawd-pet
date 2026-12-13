@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { art, drawings, headWords, rowWords, detailOf, took, triedLast } = await import("../ui/steps.js");
+const { art, drawings, headWords, rowWords, detailOf, took, triedLast, stateOf, countOf } = await import("../ui/steps.js");
 
 const STEPS = ["search", "link", "read", "look", "recall", "setting", "file", "claude", "shorten", "retry"];
 
@@ -51,4 +51,14 @@ test("the tries told under an error are those of the request that went wrong", (
   // Tried again and it went through; what went wrong later wasn't tried again.
   assert.equal(triedLast([{ how: "retry", n: 1, of: 3, state: "done" }, { how: "recall" }, { how: "round" }]), undefined);
   assert.equal(triedLast([]), undefined);
+});
+
+test("steps taken together stand as one", () => {
+  const of = (...states) => states.map((state) => ({ how: "search", state }));
+  assert.equal(stateOf(of("done", "busy")), "busy");
+  assert.equal(stateOf(of("fail", "done")), "done");
+  assert.equal(stateOf(of("fail", "fail")), "fail");
+  assert.deepEqual(countOf(of("done", "fail", "done")), ["3 次", "，1 次没成"]);
+  assert.deepEqual(countOf(of("done", "done")), ["2 次", ""]);
+  assert.deepEqual(countOf(of("fail", "fail")), ["2 次", ""]);
 });

@@ -6,13 +6,15 @@
 //! last was thinking: text is the whole reply without it), what it does on the way, each
 //! where it comes in the text: "look" (taking a screenshot; "look-fail" if that failed,
 //! "blind" when the model can't take images), "web-start" then "web-done" or "web-fail"
-//! for each time it goes online (`Speaker::web`; speaker.rs tells what they carry),
+//! for each time it goes online (`Speaker::web`; speaker.rs tells what they carry), "sources"
+//! (the pages it found or read, by the numbers the reply points at them with: `exa::Source`),
 //! "recall" (text is the notes it reads), "setting" (text says what changed), "file" (the name
 //! of the one it reads; "file-fail" if that failed), "claude-ask" (where to open Claude is up to
 //! the user, text has what for: `answer_claude`), "claude" (work went to it; "claude-no" when
 //! the user wouldn't, "claude-fail" when it couldn't), and "round"
 //! once the tools of a round have run: what it says from there on is about what they gave;
-//! "retry" (a request went wrong and is sent again after a moment: `Again`);
+//! "retry" (a request went wrong and is sent again after a moment, going on from what it had
+//! said: `Again`, `Going`);
 //! "asked-tail" (what goes after the question from then on, once a search turned down took
 //! the line about links out; `Turn::tail`), "shorten" (the chat is too long for the model;
 //! shorten.rs) then, once that got an answer, "short" (text is the chat to go on with),
@@ -48,7 +50,7 @@ use crate::log::OrLog;
 use crate::screen;
 use base64::Engine;
 use exa::{
-    exa_fetch, exa_search, links_in, norm, seen_add, seen_has, seen_open, Ask, ENOUGH, EXA_CALLS_FREE, EXA_CALLS_KEY, EXA_KEY_URL,
+    exa_fetch, exa_search, links_in, norm, seen_add, seen_has, seen_open, Ask, WebFail, ENOUGH, EXA_CALLS_FREE, EXA_CALLS_KEY, EXA_KEY_URL,
     MAX_DEEP, MAX_PAGES, PAGE_CHARS, SEARCH_CHARS, TURN_CHARS, TURN_FLOOR,
 };
 use fail::{describe, explain, net, passing, refuses_tools, rejects_images, rejects_search, status, too_long, Fail};
@@ -63,6 +65,7 @@ use speaker::Speaker;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 pub use target::key_address;
 use target::{client, target, Target};
 use tauri::{AppHandle, Emitter, Manager};
@@ -135,6 +138,11 @@ static NO_SEARCH: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Models that have searched, same keys: one that turns a request down later did so for
 /// something else, and keeps its search.
 static SEARCHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Models that were seen to write their thinking into the text with nothing but its end marked
+/// (`Thoughts`), same keys: what one of them said before it broke off may be that, so it
+/// starts over rather than going on from there (`Going::half`).
+static THINKS_ALOUD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// The task answering the current chat, aborted when another starts or the chat
 /// closes, so that a reply nobody will see stops streaming (and billing).
@@ -318,24 +326,99 @@ impl<'a> Again<'a> {
         self.done < self.most && !stopped(self.id)
     }
 
-    /// Tells the front end ("retry": which time it is, of how many, and what went wrong),
-    /// and waits for the moment to send it again. False when the chat was stopped, closed or
-    /// moved on to a new message meanwhile: then nothing is sent again.
-    async fn wait(&mut self, why: &str) -> bool {
+    /// Tells the front end ("retry": which time it is, of how many, what went wrong, and how
+    /// many seconds the request `took` to), and waits for the moment to send it again. False
+    /// when the chat was stopped, closed or moved on to a new message meanwhile: then nothing
+    /// is sent again.
+    async fn wait(&mut self, why: &str, took: Duration) -> bool {
         let ms = WAITS[WAITS.len().min(self.done as usize + 1) - 1];
         self.done += 1;
-        crate::log::error(format_args!("chat, trying again ({}/{}): {}", self.done, self.most, crate::log::outside(why)));
-        emit(self.app, self.id, "retry", json!({ "n": self.done, "of": self.most, "why": why }));
+        let secs = took.as_secs();
+        crate::log::error(format_args!("chat, trying again ({}/{}) after {secs} s: {}", self.done, self.most, crate::log::outside(why)));
+        emit(self.app, self.id, "retry", json!({ "n": self.done, "of": self.most, "why": why, "secs": secs }));
         let ms = if cfg!(test) { ms / 100 } else { ms };
-        let nap = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms)));
+        let nap = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(Duration::from_millis(ms)));
         nap.await.or_log("wait to ask again");
         !stopped(self.id)
     }
 }
 
+/// A turn as far as it got: what goes to the model next, and what it used of its limits. Kept
+/// when the turn goes wrong (`HALF`), for going on from there once the user says so.
+#[derive(Default)]
+struct Going {
+    msgs: Vec<Value>,
+    /// How many of them are the chat's; the rest are this turn's tool calls and results.
+    chat_len: usize,
+    /// The user's own messages have pictures in them.
+    pictured: bool,
+    /// Where screenshots are.
+    slots: Vec<Slot>,
+    shots: usize,
+    /// The web tools: searches and pages read together, deep searches, pages, and the
+    /// characters they gave the model.
+    calls: u32,
+    deeps: u32,
+    pages: u32,
+    used: usize,
+    settings: usize,
+    /// Characters of files read, and whether work went to Claude, or would have.
+    read: usize,
+    handed: bool,
+    /// A request with a screenshot in it went through: the model does take images.
+    seen: bool,
+    /// Our own tools have run. Not the same as a round after the first: a provider search
+    /// that ran out of steps (`paused`) starts another round with nothing of ours run, and a
+    /// turn like that can still be started over put shorter.
+    ran: bool,
+    /// The round it is at.
+    round: usize,
+    /// What this round said before it broke off: it stays on the screen, and the model goes on
+    /// from there (`go_on`).
+    half: String,
+    /// What it said may come from outside, where nothing else here would tell: the provider
+    /// searched before it broke off, or (gone on from what it said alone) how it got there
+    /// isn't known.
+    outside: bool,
+    /// All the turn said, as the front end has it.
+    said: String,
+}
+
+impl Going {
+    /// A turn about to start with the chat as `msgs`; or, with `half`, one to go on from what
+    /// it had said, with nothing else left of how it got there.
+    fn new(msgs: Vec<Value>, half: &str) -> Self {
+        let pictured = msgs.iter().any(|m| m["content"].is_array());
+        let outside = !half.trim().is_empty();
+        Self { chat_len: msgs.len(), pictured, msgs, half: half.to_owned(), said: half.to_owned(), outside, ..Self::default() }
+    }
+
+    /// Whether there is anything to go on from.
+    fn started(&self) -> bool {
+        self.ran || !self.half.trim().is_empty()
+    }
+}
+
+/// The latest turn that went wrong after it had started: the chat it was in, the model it went
+/// to (`Target::key`; another may not take its messages), and how far it got.
+static HALF: Mutex<Option<(u64, String, Going)>> = Mutex::new(None);
+
+/// What a reply said before it broke off, as the chat's next two messages: its own, and the
+/// word to go on from there. Not the reply alone for the model to add to: many turn down a
+/// request that ends with their own message.
+fn go_on(half: &str) -> Vec<Value> {
+    // Broken off between paragraphs, it goes on with a new one.
+    let half = half.trim_start();
+    if half.trim_end().is_empty() {
+        return Vec::new();
+    }
+    vec![json!({ "role": "assistant", "content": half }), json!({ "role": "user", "content": inner("carryOn") })]
+}
+
 /// `send` for a round of the chat's turn, again by itself while what goes wrong may pass. A
-/// round that said nothing at all and called no tool counts as gone wrong. Only the round starts over: what
-/// tools ran before it stays done.
+/// round that said nothing at all and called no tool counts as gone wrong. Only the round goes
+/// out again: what tools ran before it stays done, and what it had said goes into `half`, for
+/// the model to go on from.
 #[allow(clippy::too_many_arguments)]
 async fn send_again(
     app: &AppHandle,
@@ -346,22 +429,46 @@ async fn send_again(
     kit: Kit,
     last: bool,
     out: &mut Speaker<'_>,
+    half: &mut String,
 ) -> Result<Round, Fail> {
     let mut again = Again::new(app, out.id, retries);
     loop {
-        let sent = send(t, system, msgs, kit, last, out).await;
-        // What this round said, not the turn: "let me look" before a tool, then nothing.
-        let said = out.said.len() > out.mark.0;
-        let why = match &sent {
-            Err(f) if passing(f) => describe(f.clone()),
-            Ok(r) if r.calls.is_empty() && !said && !r.refused && !r.paused => "模型什么都没回".into(),
-            _ => return sent,
+        let started = Instant::now();
+        let more = go_on(half);
+        let sent = if more.is_empty() {
+            send(t, system, msgs, kit, last, out).await
+        } else {
+            send(t, system, &[msgs, &more].concat(), kit, last, out).await
         };
-        if !again.left() {
-            return sent;
+        if out.thinks_aloud {
+            remember(&THINKS_ALOUD, t.key());
         }
+        // What was kept of it went back with the thinking found in it (`Speaker::say`).
+        if std::mem::take(&mut out.dropped) {
+            half.clear();
+        }
+        // What this round said, not the turn: "let me look" before a tool, then nothing. Asked
+        // to go on from where it broke off, a model with no more to say was done.
+        let said = out.said.len() > out.mark.0 || !more.is_empty();
+        let why = match &sent {
+            Err(f) if passing(f) => Some(describe(f.clone())),
+            Ok(r) if r.calls.is_empty() && !said && !r.refused && !r.paused => Some("模型什么都没回".into()),
+            Ok(_) => return sent,
+            Err(_) => None,
+        };
+        let aloud = knows(&THINKS_ALOUD, &t.key());
+        if !aloud && sent.as_ref().is_err_and(|f| !too_long(f)) {
+            half.push_str(out.keep());
+        }
+        let Some(why) = why.filter(|_| again.left()) else {
+            // What may be thinking doesn't stay as what it said.
+            if aloud {
+                out.unsay();
+            }
+            return sent;
+        };
         out.over();
-        if !again.wait(&why).await {
+        if !again.wait(&why, started.elapsed()).await {
             return Err(Fail::Stopped);
         }
     }
@@ -382,6 +489,8 @@ struct Ended {
 /// `links`: the provider may open links this turn (see `Kit::links`).
 /// `memory`: it gets the tool for reading what it remembers. `basic`: see `Kit::basic`.
 /// `retries`: how many times in a row a request is sent again (`send_again`).
+/// `going`: how far it got before it went wrong, and from then on how far it gets; from the
+/// start with none, after what it said already (`carry`), if anything. `out` has said that.
 #[allow(clippy::too_many_arguments)]
 async fn converse(
     app: &AppHandle,
@@ -398,38 +507,39 @@ async fn converse(
     memory: bool,
     basic: bool,
     retries: u32,
+    going: &mut Option<Going>,
+    carry: &str,
+    out: &mut Speaker<'_>,
 ) -> Result<Ended, Fail> {
     let mut sees = !knows(&NO_IMAGES, &t.key());
     if !sees {
         recognise(history).await;
     }
-    let mut msgs = chat_messages(t.wire, history, sees);
-    let chat_len = msgs.len();
-    // The user's own messages have pictures in them.
-    let mut pictured = msgs.iter().any(|m| m["content"].is_array());
-    let mut slots: Vec<Slot> = Vec::new();
-    let mut shots = 0;
-    // The web tools this turn: searches and pages read together, deep searches, pages,
-    // and the characters they gave the model.
-    let mut calls = 0;
-    let mut deeps = 0;
-    let mut pages = 0;
-    let mut used = 0;
+    let Going {
+        msgs,
+        chat_len,
+        pictured,
+        slots,
+        shots,
+        calls,
+        deeps,
+        pages,
+        used,
+        settings,
+        read,
+        handed,
+        seen,
+        ran,
+        round: at,
+        half,
+        outside: earlier,
+        ..
+    } = going.get_or_insert_with(|| Going::new(chat_messages(t.wire, history, sees), carry));
+    let chat_len = *chat_len;
     let max_calls = if exa.is_some_and(str::is_empty) { EXA_CALLS_FREE } else { EXA_CALLS_KEY };
-    let mut settings = 0;
-    // Characters of files read this turn, and whether work went to Claude, or would have.
-    let mut read = 0;
-    let mut handed = false;
-    // A request with a screenshot in it went through: the model does take images.
-    let mut seen = false;
-    // Our own tools have run this turn. Not the same as a round after the first: a
-    // provider search that ran out of steps (`paused`) starts another round with nothing
-    // of ours run, and a turn like that can still be started over put shorter.
-    let mut ran = false;
     // The chat's first request, as its usage is counted: nothing of this chat is cached yet.
     let first = !history.iter().any(|h| h.role == "assistant");
-    let kind = if first { usage::Kind::First } else { usage::Kind::Chat };
-    let mut out = Speaker { app: Some(app), id, kind, ..Default::default() };
+    out.kind = if first && *at == 0 { usage::Kind::First } else { usage::Kind::Chat };
     let deep = exa.is_some_and(|k| !k.is_empty());
     let mut kit = Kit { shot: eye.is_some(), exa: exa.is_some(), deep, search, links: search && links, basic, memory };
     // A model that turns tools down turns the provider's search down too where that is
@@ -440,31 +550,36 @@ async fn converse(
     // open one carrying what a screenshot showed, so it goes for the rest of the turn
     // once the model has looked.
     let search_opens_pages = opens_pages(t.search);
-    for n in 0..MAX_ROUNDS {
+    if *shots > 0 {
+        kit.links = false;
+        kit.search &= !search_opens_pages;
+    }
+    for n in *at..MAX_ROUNDS {
+        *at = n;
         // Closed while a tool ran: nothing more goes out, a screenshot least of all.
         if stopped(id) {
             return Err(Fail::Stopped);
         }
         let last = n + 1 == MAX_ROUNDS;
-        let mut sent = send_again(app, retries, t, system, &msgs, kit, last, &mut out).await;
+        let mut sent = send_again(app, retries, t, system, msgs, kit, last, out, half).await;
         // Too much for the model with what its tools gave it: less of that. The chat itself
         // being too long is up to `start`.
         while sent.as_ref().is_err_and(too_long) && halve_results(&mut msgs[chat_len..]) {
             out.unsay();
-            sent = send_again(app, retries, t, system, &msgs, kit, last, &mut out).await;
+            sent = send_again(app, retries, t, system, msgs, kit, last, out, half).await;
         }
         // Still too long after tools ran: starting the turn over with the chat put shorter
         // (`start`) would run them again (another screenshot, the same settings again, the
         // searches counted afresh), and wouldn't help a gateway that turns the request down
         // for its size. So it ends here: without the screenshots, and no more tools.
-        if ran && sent.as_ref().is_err_and(too_long) {
+        if *ran && sent.as_ref().is_err_and(too_long) {
             out.unsay();
             if !slots.is_empty() {
-                drop_shots(&mut slots, &mut msgs, TOO_BIG);
+                drop_shots(slots, msgs, TOO_BIG);
                 // No more of them this turn.
-                shots = MAX_SHOTS;
+                *shots = MAX_SHOTS;
             }
-            sent = send_again(app, retries, t, system, &msgs, kit, true, &mut out).await.map_err(no_restart);
+            sent = send_again(app, retries, t, system, msgs, kit, true, out, half).await.map_err(no_restart);
         }
         let round = match sent {
             // Turned down with the search on: that goes first, the screenshot tool after.
@@ -489,7 +604,7 @@ async fn converse(
                     && refuses_tools(&f, &t.model) =>
             {
                 let without = Kit { search: false, links: false, ..kit };
-                match send_again(app, retries, t, system, &msgs, without, last, &mut out).await {
+                match send_again(app, retries, t, system, msgs, without, last, out, half).await {
                     Ok(round) => {
                         remember(&NO_SEARCH, t.key());
                         kit = without;
@@ -501,20 +616,20 @@ async fn converse(
             }
             Err(f) if kit.own() && n == 0 && refuses_tools(&f, &t.model) => return Err(Fail::NoTools),
             // A model that doesn't take images, by what it says: tell it so and try again.
-            Err(f) if (pictured || !slots.is_empty()) && !seen && rejects_images(&f) => {
-                if std::mem::take(&mut pictured) {
+            Err(f) if (*pictured || !slots.is_empty()) && !*seen && rejects_images(&f) => {
+                if std::mem::take(pictured) {
                     recognise(history).await;
                     msgs.splice(..chat_len, chat_messages(t.wire, history, false));
                 }
                 if !slots.is_empty() {
-                    drop_shots(&mut slots, &mut msgs, BLIND);
+                    drop_shots(slots, msgs, BLIND);
                     emit(app, id, "blind", "");
                 }
                 // Once tools have run, not to be started over.
                 let round =
-                    send_again(app, retries, t, system, &msgs, kit, last, &mut out)
+                    send_again(app, retries, t, system, msgs, kit, last, out, half)
                         .await
-                        .map_err(|f| if ran { no_restart(f) } else { f })?;
+                        .map_err(|f| if *ran { no_restart(f) } else { f })?;
                 // That was it: no more pictures for this model.
                 remember(&NO_IMAGES, t.key());
                 sees = false;
@@ -522,9 +637,12 @@ async fn converse(
             }
             r => r?,
         };
+        // Gone on from where it broke off, that is part of the turn now.
+        msgs.extend(go_on(&std::mem::take(half)));
+        out.kept = None;
         // Any round after this one has this one's request to go by.
         out.kind = usage::Kind::Chat;
-        seen |= pictured || !slots.is_empty();
+        *seen |= *pictured || !slots.is_empty();
         // The provider's search, that is: Exa's searches are the pet's own, and say
         // nothing about what the model's provider takes.
         if search && out.online {
@@ -540,7 +658,7 @@ async fn converse(
             if round.refused && !round.wrote {
                 out.say("这个我不太方便聊～");
             }
-            let outside = out.online || shots > 0 || calls > 0 || gave_files(history);
+            let outside = out.online || *earlier || *shots > 0 || *calls > 0 || *read > 0 || gave_files(history);
             return Ok(Ended { refused: round.refused, outside });
         }
         msgs.push(round.assistant);
@@ -551,9 +669,9 @@ async fn converse(
             }
             let r = match (call.name.as_str(), eye, exa) {
                 (TOOL, Some(_), _) if !sees => Err(BLIND.into()),
-                (TOOL, _, _) if shots >= MAX_SHOTS => Err("这一轮已经看过屏幕了，直接回答吧".into()),
+                (TOOL, _, _) if *shots >= MAX_SHOTS => Err("这一轮已经看过屏幕了，直接回答吧".into()),
                 (TOOL, Some(eye), _) => {
-                    shots += 1;
+                    *shots += 1;
                     // Nothing opens a link after this in the turn.
                     kit.links = false;
                     if search_opens_pages && kit.search {
@@ -578,23 +696,25 @@ async fn converse(
                     let ask = Ask::from(&call.input, kit.deep);
                     if ask.query.is_empty() {
                         Err("搜索词是空的，写上要搜什么再搜".into())
-                    } else if calls >= max_calls {
+                    } else if *calls >= max_calls {
                         Err("这一轮已经查了好几次了，用查到的回答吧".into())
-                    } else if ask.deep() && deeps >= MAX_DEEP {
+                    } else if ask.deep() && *deeps >= MAX_DEEP {
                         Err(format!("这一轮已经用了 {MAX_DEEP} 次 deep 了，换 auto 搜，或者用查到的回答吧"))
-                    } else if TURN_CHARS.saturating_sub(used) < TURN_FLOOR {
+                    } else if TURN_CHARS.saturating_sub(*used) < TURN_FLOOR {
                         Err(ENOUGH.into())
                     } else {
                         out.going_online("search", &[&ask.query]);
-                        let r = exa_search(key, &ask, SEARCH_CHARS.min(TURN_CHARS.saturating_sub(used))).await;
-                        out.web(if r.is_ok() { "web-done" } else { "web-fail" }, "search");
+                        let started = Instant::now();
+                        let r = exa_search(key, chat, &ask, SEARCH_CHARS.min(TURN_CHARS.saturating_sub(*used))).await;
+                        web_over(out, "search", started, r.as_ref().err());
                         // Only a search that came back counts toward the limits.
-                        r.map(|(text, urls, sure)| {
-                            calls += 1;
-                            deeps += u32::from(ask.deep());
-                            used += text.chars().count();
-                            seen_add(chat, urls, sure);
-                            Output::Text(text)
+                        r.map_err(|f| f.said).map(|found| {
+                            *calls += 1;
+                            *deeps += u32::from(ask.deep());
+                            *used += found.text.chars().count();
+                            seen_add(chat, found.urls, found.sure);
+                            out.web("sources", found.sources);
+                            Output::Text(found.text)
                         })
                     }
                 }
@@ -605,7 +725,7 @@ async fn converse(
                         _ => Vec::new(),
                     };
                     // Earlier in the chat, or in this turn.
-                    let looked = looked || shots > 0;
+                    let looked = looked || *shots > 0;
                     let mut open: Vec<String> = Vec::new();
                     let mut shut: Vec<&str> = Vec::new();
                     for u in asked {
@@ -615,8 +735,8 @@ async fn converse(
                             None => shut.push(u),
                         }
                     }
-                    let pages_left = MAX_PAGES.saturating_sub(pages);
-                    let room = pages_left.min(max_calls.saturating_sub(calls)) as usize;
+                    let pages_left = MAX_PAGES.saturating_sub(*pages);
+                    let room = pages_left.min(max_calls.saturating_sub(*calls)) as usize;
                     // Which limit it is, for saying so.
                     let full = if pages_left as usize == room { "能读的页数" } else { "能查的次数" };
                     let refused = match shut.is_empty() {
@@ -628,56 +748,58 @@ async fn converse(
                         Err(if refused.is_empty() { "没给要读的网址".into() } else { refused })
                     } else if room == 0 {
                         Err(format!("{refused}这一轮{full}用完了，用查到的回答吧"))
-                    } else if TURN_CHARS.saturating_sub(used) < TURN_FLOOR {
+                    } else if TURN_CHARS.saturating_sub(*used) < TURN_FLOOR {
                         Err(format!("{refused}{ENOUGH}"))
                     } else {
                         let (take, left) = open.split_at(open.len().min(room));
                         out.going_online("read", take);
-                        let each = PAGE_CHARS.min((TURN_CHARS.saturating_sub(used)) / take.len());
-                        let r = exa_fetch(key, take, each).await;
-                        out.web(if r.is_ok() { "web-done" } else { "web-fail" }, "read");
+                        let each = PAGE_CHARS.min((TURN_CHARS.saturating_sub(*used)) / take.len());
+                        let started = Instant::now();
+                        let r = exa_fetch(key, chat, take, each).await;
+                        web_over(out, "read", started, r.as_ref().err());
                         match r {
                             // Only the pages that came through count.
                             Ok((text, urls, read)) => {
-                                let n = read as u32;
-                                pages += n;
-                                calls += n;
-                                used += text.chars().count();
+                                let n = read.len() as u32;
+                                *pages += n;
+                                *calls += n;
+                                *used += text.chars().count();
                                 seen_add(chat, urls, false);
+                                out.web("sources", read);
                                 let mut note = refused;
                                 if !left.is_empty() {
                                     note += &format!("这一轮{full}到上限了，没读：{}。", left.join("、"));
                                 }
                                 Ok(Output::Text(if note.is_empty() { text } else { format!("（{note}）\n{text}") }))
                             }
-                            Err(e) => Err(format!("{refused}{e}")),
+                            Err(f) => Err(format!("{refused}{}", f.said)),
                         }
                     }
                 }
                 (SEARCH_TOOL | FETCH_TOOL, _, None) => Err("现在上不了网".into()),
                 (SETTING_TOOL | FILE_TOOL | CLAUDE_TOOL, _, _) if !basic => Err("现在用不了这个工具".into()),
-                (FILE_TOOL, _, _) if read + files::PICTURE_CHARS > files::TURN_CHARS => Err("这一轮读得够多了，用读到的回答吧".into()),
+                (FILE_TOOL, _, _) if *read + files::PICTURE_CHARS > files::TURN_CHARS => Err("这一轮读得够多了，用读到的回答吧".into()),
                 (FILE_TOOL, _, _) => {
                     let r = read_file(app, id, chat, history, &call.input, sees).await;
-                    read += match &r {
+                    *read += match &r {
                         Ok(Output::Text(s)) => s.chars().count(),
                         Ok(Output::Pictures(_, jpegs)) => jpegs.len() * files::PICTURE_CHARS,
                         _ => 0,
                     };
                     r
                 }
-                (CLAUDE_TOOL, _, _) if handed => Err("这一轮已经交给过 Claude 一次了".into()),
+                (CLAUDE_TOOL, _, _) if *handed => Err("这一轮已经交给过 Claude 一次了".into()),
                 (CLAUDE_TOOL, _, _) => {
                     // What it read may have put the task in its mouth: the user looks first.
-                    let wary = looked || shots > 0 || calls > 0 || read > 0 || out.online;
+                    let wary = looked || *shots > 0 || *calls > 0 || *read > 0 || out.online || *earlier;
                     let r = hand_over(app, id, &call.input, wary).await;
-                    handed = r.is_ok();
+                    *handed = r.is_ok();
                     r.map(Output::Text)
                 }
-                (SETTING_TOOL, _, _) if settings >= MAX_SETTINGS => Err("这一轮已经改了好几项了，接着回复吧".into()),
+                (SETTING_TOOL, _, _) if *settings >= MAX_SETTINGS => Err("这一轮已经改了好几项了，接着回复吧".into()),
                 (SETTING_TOOL, _, _) => match crate::change_setting(app, call.input["key"].as_str().unwrap_or(""), &call.input["value"]) {
                     Ok(Some(said)) => {
-                        settings += 1;
+                        *settings += 1;
                         emit(app, id, "setting", &said);
                         Ok(Output::Text(format!("改好了：{said}。之后按新的设置来。")))
                     }
@@ -704,12 +826,23 @@ async fn converse(
             };
             results.push((call.id, r));
         }
-        slots.extend(push_results(t.wire, &mut msgs, results));
-        ran = true;
+        slots.extend(push_results(t.wire, msgs, results));
+        *ran = true;
+        *at = n + 1;
         out.newline = out.wrote;
         emit(app, id, "round", "");
     }
     Ok(Ended { refused: false, outside: true })
+}
+
+/// One of Exa's tools came back, or (`failed`) didn't: how long it took goes into the log with
+/// what kind of thing went wrong, to tell a slow search from a slow model. Only the kind: what
+/// Exa said may carry the address or the search words.
+fn web_over(out: &Speaker<'_>, how: &str, started: Instant, failed: Option<&WebFail>) {
+    if let Some(f) = failed {
+        crate::log::error(format_args!("exa {how} after {} s: {}", started.elapsed().as_secs(), f.kind));
+    }
+    out.web(if failed.is_none() { "web-done" } else { "web-fail" }, how);
 }
 
 /// What `FILE_TOOL` gives back, of the files that went with the messages in `history`. `sees`:
@@ -848,10 +981,28 @@ pub struct Last {
 /// `Last` by chat number: the latest few.
 static LAST: Mutex<BTreeMap<u64, Last>> = Mutex::new(BTreeMap::new());
 
+/// Chats a turn that broke off brought something from outside into, with no `Last` yet to say
+/// so: the next one that has an answer goes by it too. The latest few.
+static WENT_OUT: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
 fn keep_last(chat: u64, last: Last) {
     let mut all = LAST.locked();
-    let outside = all.get(&chat).is_some_and(|l| l.outside);
+    let outside = all.get(&chat).is_some_and(|l| l.outside) || WENT_OUT.locked().remove(&chat);
     all.insert(chat, Last { outside: outside || last.outside, ..last });
+    while all.len() > 4 {
+        all.pop_first();
+    }
+}
+
+/// A turn of chat `chat` that broke off had looked at the screen, gone online or read files: it
+/// stays in the chat as far as it got, so going over the chat (memory.rs) knows of that.
+fn went_out(chat: u64) {
+    if let Some(last) = LAST.locked().get_mut(&chat) {
+        last.outside = true;
+        return;
+    }
+    let mut all = WENT_OUT.locked();
+    all.insert(chat);
     while all.len() > 4 {
         all.pop_first();
     }
@@ -920,11 +1071,15 @@ fn opens_links(t: &Target, history: &[Turn], looked: bool) -> bool {
 
 /// Starts answering the conversation `history` (ending with the user's message) as
 /// answer `id`. Any chat still answering is dropped. `looked`: the chat has looked at the
-/// screen in an earlier turn.
-pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Turn>, eye: Option<Eye>, looked: bool) {
+/// screen in an earlier turn. `carry`: the answer went wrong halfway, with this said of it so
+/// far, and goes on from there.
+#[allow(clippy::too_many_arguments)]
+pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Turn>, eye: Option<Eye>, looked: bool, carry: Option<String>) {
     let chat = talk.chat;
     let looked = looked || gave_files(&history);
+    // First: a turn still going that breaks off after this is stopped, and leaves no `HALF`.
     CURRENT.store(id, Ordering::SeqCst);
+    let half = HALF.locked().take();
     seen_open(chat);
     files::open(chat);
     // The links of one put shorter were taken when it was sent; the model may have added some.
@@ -958,6 +1113,11 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                 let mut basic = !knows(&NO_TOOLS, &model);
                 let mut history = history;
                 let mut shortened = 0;
+                // From where it got to, if that is this answer and the model is still the one it
+                // was; otherwise from what it said, and nothing else.
+                let mut going =
+                    half.filter(|(of, to, g)| *of == chat && *to == model && carry.as_ref() == Some(&g.said)).map(|(.., going)| going);
+                let mut carry = carry.unwrap_or_default();
                 loop {
                     let tool_eye = if let Sight::Tool = sight { eye.as_ref() } else { None };
                     let exa = matches!(web, Web::Exa { .. }).then_some(exa_key.as_str());
@@ -973,9 +1133,19 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                         opener: &talk.opener,
                     };
                     let system = system_prompt(&ai, &persona, &facts, basic, sight, web);
-                    match converse(&app, id, chat, &t, &system, &history, tool_eye, looked, exa, search, links, memory, basic, ai.retries)
-                        .await
-                    {
+                    let mut out = Speaker { app: Some(&app), id, said: carry.clone(), wrote: !carry.is_empty(), ..Default::default() };
+                    // What it had said when it broke off, in case that turns out to be thinking.
+                    out.kept = going
+                        .as_ref()
+                        .filter(|g| !g.half.is_empty() && carry.ends_with(&g.half))
+                        .map(|g| (carry.len() - g.half.len(), false));
+                    // Tools ran since it last said anything: what it says from here on is about those.
+                    out.newline = out.wrote && going.as_ref().is_some_and(|g| g.half.trim().is_empty());
+                    let turn = converse(
+                        &app, id, chat, &t, &system, &history, tool_eye, looked, exa, search, links, memory, basic, ai.retries, &mut going,
+                        &carry, &mut out,
+                    );
+                    match turn.await {
                         // Turned down for the search, or for offering the screenshot tool:
                         // once more without it. Each goes once, so this ends.
                         Err(Fail::NoSearch) => {
@@ -1006,17 +1176,20 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                         // that is too long after): from the start of the turn with less of it,
                         // first of the files in it.
                         Err(f) if too_long(&f) && files::less(&history.iter().map(|h| h.files.as_slice()).collect::<Vec<_>>()) => {
+                            carry.clear();
                             emit(&app, id, "unsay", "");
                         }
                         Err(f) if too_long(&f) && shortened < MAX_SHORTENED => {
                             shortened += 1;
+                            carry.clear();
                             emit(&app, id, "unsay", "");
                             emit(&app, id, "shorten", "");
                             let mut again = Again::new(&app, id, ai.retries);
                             let short = loop {
+                                let started = Instant::now();
                                 match shorten(&t, &history).await {
                                     Err(f) if passing(&f) && again.left() => {
-                                        if !again.wait(&describe(f)).await {
+                                        if !again.wait(&describe(f), started.elapsed()).await {
                                             break Err(Fail::Stopped);
                                         }
                                     }
@@ -1041,8 +1214,29 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                             keep_last(chat, Last { system, kit, model: model.clone(), outside: end.outside });
                             break Ok(end.refused);
                         }
-                        Err(f) => break Err(explain(f, &t)),
+                        Err(f) => {
+                            // What it said so far stays in the chat: where that may have come from
+                            // goes with it, and with it going on from there.
+                            if let Some(g) = going.as_mut() {
+                                g.outside |= out.online;
+                            }
+                            let far = going.as_ref().is_some_and(|g| g.outside || g.shots > 0 || g.calls > 0 || g.read > 0);
+                            if far || out.online || search || gave_files(&history) {
+                                went_out(chat);
+                            }
+                            if let Some(mut g) = going.take().filter(Going::started) {
+                                g.said = std::mem::take(&mut out.said);
+                                // Looked at with the lock held: `start` takes it after it moves on.
+                                let mut half = HALF.locked();
+                                if !stopped(id) {
+                                    *half = Some((chat, model, g));
+                                }
+                            }
+                            break Err(explain(f, &t));
+                        }
                     }
+                    // Started over, with what there is of the chat and the tools by now.
+                    going = None;
                 }
             }
             Err(e) => Err(e),
@@ -1064,6 +1258,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
 /// Drops the chat that is answering, if any.
 pub fn stop() {
     CURRENT.store(0, Ordering::SeqCst);
+    HALF.locked().take();
     if let Some(old) = TASK.lock().ok().and_then(|mut t| t.take()) {
         old.abort();
     }
@@ -1358,13 +1553,18 @@ data: [DONE]
 
     #[cfg(windows)]
     fn turn_alone(app: &AppHandle, ai: AiConfig, id: u64, history: Vec<Turn>, memory: String) -> Vec<Value> {
+        turn_carrying(app, ai, id, history, memory, None)
+    }
+
+    #[cfg(windows)]
+    fn turn_carrying(app: &AppHandle, ai: AiConfig, id: u64, history: Vec<Turn>, memory: String, carry: Option<&str>) -> Vec<Value> {
         use tauri::Listener;
         let (tx, rx) = std::sync::mpsc::channel();
         let heard = app.listen_any("ai", move |e| tx.send(serde_json::from_str::<Value>(e.payload()).unwrap()).unwrap());
         let none = String::new;
         let (known, today, memory_whole) = (None, none(), memory.clone());
         let talk = Talk { chat: id, nickname: none(), birthday: none(), now: none(), opener: none(), memory, memory_whole, known, today };
-        start(app.clone(), ai, id, talk, history, None, false);
+        start(app.clone(), ai, id, talk, history, None, false, carry.map(str::to_owned));
         let mut events: Vec<Value> = Vec::new();
         while !events.last().is_some_and(|e| e["kind"] == "done" || e["kind"] == "error") {
             events.push(rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap());
@@ -1563,8 +1763,8 @@ data: [DONE]
         let of = |told: &[&str], n: usize| (told.iter().map(|s| s.to_string()).collect::<Vec<_>>(), n);
 
         assert_eq!(chat(11, 3, |n| if n < 2 { busy() } else { says("在呢") }), of(&["retry 1/3", "retry 2/3", "text 在呢", "done"], 3));
-        // What it had said of the answer goes.
-        let told = ["text 我觉", "unsay ", "retry 1/3", "text 在呢", "done"];
+        // What it had said of the answer stays, and it goes on from there.
+        let told = ["text 我觉", "retry 1/3", "text 在呢", "done"];
         assert_eq!(chat(12, 3, |n| if n < 1 { breaks() } else { says("在呢") }), of(&told, 2));
         // A reply with nothing in it counts as gone wrong.
         assert_eq!(chat(13, 3, |n| if n < 1 { says("") } else { says("在呢") }), of(&["retry 1/3", "text 在呢", "done"], 2));
@@ -1595,6 +1795,168 @@ data: [DONE]
             _ => says("在呢"),
         };
         assert_eq!(chat(18, 3, reply), of(&told, 3));
+        // Found to think aloud only after it broke off: what was kept of that goes too.
+        let told = ["text 我觉", "retry 1/3", "unsay ", "text 在呢", "done"];
+        assert_eq!(chat(19, 3, |n| if n < 1 { breaks() } else { says("得是这样</think>在呢") }), of(&told, 2));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_turn_gone_wrong_halfway_goes_on_from_there() {
+        let _alone = ONE_AT_A_TIME.locked();
+        let mut context = crate::context();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = app.handle();
+        let said =
+            |events: &[Value]| -> String { events.iter().filter(|e| e["kind"] == "text").filter_map(|e| e["text"].as_str()).collect() };
+        // The chat as it was asked each time: every message's role and text.
+        type Sent = Vec<(String, String)>;
+        fn sent(rx: &std::sync::mpsc::Receiver<String>) -> Vec<Sent> {
+            let read = |got: String| {
+                let body: Value = serde_json::from_str(got.split_once("\r\n\r\n").unwrap().1).unwrap();
+                let message = |m: &Value| (m["role"].as_str().unwrap().to_owned(), m["content"].as_str().unwrap_or("").to_owned());
+                body["messages"].as_array().unwrap()[1..].iter().map(message).collect()
+            };
+            std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(200)).ok()).map(read).collect()
+        }
+        let m = |role: &str, text: &str| (role.to_owned(), text.to_owned());
+        // Looks a note up, then breaks off in the middle of the answer until the line is back.
+        let up = std::sync::Arc::new(AtomicUsize::new(0));
+        let line = up.clone();
+        let (port, rx) = answer(move |got| {
+            if got.contains("养猫") && !got.contains(r#""role":"tool""#) {
+                let function = json!({ "name": MEMORY_TOOL, "arguments": r#"{"names":["习惯/作息"]}"# });
+                let call = json!({ "index": 0, "id": "c1", "type": "function", "function": function });
+                let delta =
+                    json!({ "choices": [{ "delta": { "content": "我看看", "tool_calls": [call] }, "finish_reason": "tool_calls" }] });
+                http("200 OK", &format!("data: {delta}\n\ndata: [DONE]\n\n"))
+            } else if line.load(Ordering::SeqCst) == 0 {
+                let delta = json!({ "choices": [{ "delta": { "content": "你平时" } }] });
+                let error = json!({ "error": { "message": "The operation was aborted" } });
+                http("200 OK", &format!("data: {delta}\n\ndata: {error}\n\n"))
+            } else {
+                says("十一点睡。")
+            }
+        });
+        let ai = || AiConfig { retries: 1, ..at(port, "") };
+        let asking = || turns(&["我几点睡"]);
+
+        // Broken off twice, going on from what there was; none of it is taken back.
+        let events = turn_alone(app, ai(), 41, asking(), "- 养猫".into());
+        assert_eq!(events.last().unwrap()["kind"], "error");
+        assert!(events.iter().all(|e| e["kind"] != "unsay"), "{events:?}");
+        assert_eq!(said(&events), "我看看\n你平时你平时");
+        let asked = sent(&rx);
+        assert_eq!(asked.len(), 3);
+        assert_eq!(asked[2][3..], [m("assistant", "你平时"), m("user", inner("carryOn"))]);
+
+        // The user has it go on: from the same place, the note still looked up.
+        up.store(1, Ordering::SeqCst);
+        let events = turn_carrying(app, ai(), 41, asking(), "- 养猫".into(), Some("我看看\n你平时你平时"));
+        assert_eq!((said(&events).as_str(), events.len()), ("十一点睡。", 2));
+        let asked = sent(&rx);
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["user", "assistant", "tool", "assistant", "user"]);
+        assert_eq!(asked[0][3].1, "你平时你平时");
+
+        // With nothing kept of how it got there, from what it had said.
+        let events = turn_carrying(app, ai(), 42, asking(), String::new(), Some("你平时"));
+        assert_eq!(said(&events), "十一点睡。");
+        assert_eq!(sent(&rx), [[m("user", "我几点睡"), m("assistant", "你平时"), m("user", inner("carryOn"))]]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn where_what_broke_off_came_from_is_kept() {
+        use std::sync::Arc;
+        let _alone = ONE_AT_A_TIME.locked();
+        let mut context = crate::context();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = app.handle();
+        // Searches on the provider's side as it says a word, and breaks off; or answers.
+        let up = Arc::new(AtomicUsize::new(0));
+        let line = up.clone();
+        let (port, _) = answer(move |_| {
+            if line.load(Ordering::SeqCst) == 0 {
+                let delta = json!({ "choices": [{ "delta": { "content": "查到了，", "annotations": [{ "type": "url_citation" }] } }] });
+                let error = json!({ "error": { "message": "The operation was aborted" } });
+                http("200 OK", &format!("data: {delta}\n\ndata: {error}\n\n"))
+            } else {
+                says("明天晴。")
+            }
+        });
+        let ai = |model: &str| {
+            let mut ai = AiConfig { retries: 0, ..at(port, "") };
+            ai.profiles.get_mut("test-local").unwrap().model = model.into();
+            ai
+        };
+        let asking = || turns(&["明天天气"]);
+
+        // It went online before it broke off: kept with how far it got, and going over the chat
+        // knows of it, with nothing of the chat gone over before.
+        let events = turn_alone(app, ai("m"), 51, asking(), String::new());
+        assert_eq!(events.last().unwrap()["kind"], "error");
+        assert!(HALF.locked().as_ref().is_some_and(|(chat, _, g)| *chat == 51 && g.outside && g.half == "查到了，"));
+        up.store(1, Ordering::SeqCst);
+        let events = turn_alone(app, ai("m"), 51, asking(), String::new());
+        assert_eq!(events.last().unwrap()["kind"], "done");
+        assert!(last_of(51).unwrap().outside);
+        // Kept by the latest chats, which other tests here look up as well.
+        let forget = |chat| LAST.locked().remove(&chat);
+        forget(51);
+
+        // Gone on from what it said alone (another model, here), nothing tells where that came
+        // from: as if from outside.
+        let events = turn_carrying(app, ai("m2"), 52, asking(), String::new(), Some("查到了，"));
+        assert_eq!(events.last().unwrap()["kind"], "done");
+        assert!(last_of(52).unwrap().outside);
+        forget(52);
+        let events = turn_alone(app, ai("m2"), 53, asking(), String::new());
+        assert_eq!(events.last().unwrap()["kind"], "done");
+        assert!(!last_of(53).unwrap().outside);
+        forget(53);
+
+        // Another model doesn't go on from where the first got to; stopped, nothing is kept.
+        up.store(0, Ordering::SeqCst);
+        turn_alone(app, ai("m"), 54, asking(), String::new());
+        assert!(HALF.locked().is_some());
+        up.store(1, Ordering::SeqCst);
+        let events = turn_carrying(app, ai("m2"), 54, asking(), String::new(), Some("查到了，"));
+        let said: String = events.iter().filter(|e| e["kind"] == "text").filter_map(|e| e["text"].as_str()).collect();
+        assert_eq!(said, "明天晴。");
+        forget(54);
+        up.store(0, Ordering::SeqCst);
+        turn_alone(app, ai("m"), 55, asking(), String::new());
+        assert!(HALF.locked().is_some());
+        stop();
+        assert!(HALF.locked().is_none());
+    }
+
+    #[test]
+    fn a_turn_that_broke_off_counts_when_the_chat_is_gone_over() {
+        let _alone = ONE_AT_A_TIME.locked();
+        let last = || Last { system: System::plain("s"), kit: Kit::default(), model: "m".into(), outside: false };
+        // None kept for the chat yet: the next one goes by it.
+        went_out(61);
+        keep_last(61, last());
+        assert!(last_of(61).unwrap().outside);
+        // One kept already: that one says so from now on.
+        keep_last(62, last());
+        went_out(62);
+        keep_last(62, last());
+        assert!(last_of(62).unwrap().outside);
+        // Others here look up chats of their own.
+        LAST.locked().retain(|chat, _| ![61, 62].contains(chat));
+    }
+
+    #[test]
+    fn broken_off_between_paragraphs_it_goes_on_with_a_new_one() {
+        assert!(go_on(" \n ").is_empty());
+        let more = go_on("\n第一段。\n\n");
+        assert_eq!(more[0]["content"], "第一段。\n\n");
+        assert_eq!(more[1]["content"], inner("carryOn"));
     }
 
     #[cfg(windows)]

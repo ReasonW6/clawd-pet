@@ -1335,9 +1335,9 @@ body.tight #quota-card {
 }
 
 .msg.ai .body {
-  /* Room left within the column for the card's border, a scrollbar, and the copy button
-     beside it (chat.js `ACTS_ROOM`). */
-  max-width: min(252px, calc(var(--chat-w, 300px) - 44px));
+  /* Room left within the column for the card's border, a scrollbar, and the buttons beside
+     it (chat.js `ACTS_ROOM`), which may go a little past it. */
+  max-width: min(240px, calc(var(--chat-w, 300px) - 56px));
   min-width: 46px;
   padding: 8px 14px 9px;
   user-select: text;
@@ -1642,6 +1642,55 @@ body.tight #quota-card {
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+}
+
+/* The pages a reply points at: a label with the site's name, and how many more there are.
+   What they are comes up in a card (peek.js). */
+.md .cite {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 11em;
+  height: 16px;
+  margin: 0 1px 0 4px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: #f7e2d2;
+  color: #8f5433;
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: nowrap;
+  vertical-align: 1.5px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+.md .cite + .cite {
+  margin-left: 2px;
+}
+
+.md .cite span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.md .cite small {
+  flex: none;
+  font-size: 9.5px;
+  opacity: 0.75;
+}
+
+.md .cite:hover,
+.md .cite:focus-visible {
+  background: var(--clawd-deep);
+  color: #fff;
+  outline: none;
 }
 
 /* Wide tables and formulas scroll sideways inside the bubble, and only sideways. */
@@ -1952,11 +2001,30 @@ body.tight #quota-card {
   transform: scale(0.9) rotate(90deg);
 }
 
-/* ---- copy and edit: a little pill beside the bubble, on the side there is room on (right of a
-   reply, left of a message), level with its last line, with the cursor on the bubble */
+/* ---- copy, edit, again: a little pill beside the bubble, on the side there is room on (right of
+   a reply, left of a message), level with its last line, with the cursor on the bubble */
 
 .msg.hover {
   z-index: 1;
+}
+
+/* The way over to it from where the cursor is on the bubble, which chat.js gives its height
+   (aimAt): under the bubble and the pill, so that only what is between them counts. */
+.msg .aim {
+  display: none;
+  position: absolute;
+  right: -60px;
+  left: 50%;
+  z-index: -1;
+}
+
+.msg.me .aim {
+  right: 50%;
+  left: -60px;
+}
+
+.msg.hover:not(.gone, .noacts, .standby, .compose) .aim {
+  display: block;
 }
 
 /* With the gap to the bubble, for the cursor to come across. Only the pill in it moves: the
@@ -2010,8 +2078,9 @@ body.tight #quota-card {
   transform: none;
 }
 
-/* Edit is on the user's own messages only, and a box has neither. */
+/* Edit is on the user's own messages only, again on the latest reply, and a box has none. */
 .msg:not(.me) .acts .edit,
+.msg.noredo .acts .redo,
 .msg.compose .acts {
   display: none;
 }
@@ -2033,13 +2102,27 @@ body.tight #quota-card {
     transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-.msg .acts button:hover {
+.msg .acts button:enabled:hover {
   background: var(--clawd);
   color: #fff;
 }
 
-.msg .acts button:active {
+.msg .acts button:enabled:active {
   transform: scale(0.85);
+}
+
+/* Nothing to copy yet. */
+.msg .acts button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.msg .acts .redo svg {
+  transition: transform 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.msg .acts .redo:hover svg {
+  transform: rotate(180deg);
 }
 
 .msg .acts svg {
@@ -2066,6 +2149,55 @@ body.tight #quota-card {
 .msg .acts .done:hover {
   background: #5a9e62;
   color: #fff;
+}
+
+/* With what came before folded away, the wheel pulls at the bubbles first (chat.js pulled):
+   this note over them fills up meanwhile, to `--full` (0..1). */
+.older {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 9px 0 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--clawd) calc(var(--full, 0) * 100%), rgba(43, 43, 43, 0.82) 0);
+  color: #fff;
+  font-size: 11px;
+  white-space: nowrap;
+  opacity: 0;
+  translate: -50% 8px;
+  scale: 0.8;
+  transition:
+    opacity 0.18s,
+    translate 0.28s cubic-bezier(0.34, 1.56, 0.64, 1),
+    scale 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+#chat.below .older {
+  translate: -50% -8px;
+}
+
+.older.on,
+#chat.below .older.on {
+  opacity: 1;
+  translate: -50% 0;
+  scale: 1;
+}
+
+.older .chev {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transform: rotate(180deg);
+}
+
+#chat.below .older .chev {
+  transform: none;
 }
 
 /* ---- looking back: all of the chat in one long strip (chat.js), the bubbles at the ends of
@@ -2389,7 +2521,7 @@ body.tight #quota-card {
 
 .msg .head ~ .text,
 .msg .work > * {
-  margin-top: 5px;
+  margin-top: 6px;
 }
 
 .msg .work > .step + .step {
@@ -2408,21 +2540,16 @@ body.tight #quota-card {
   border-top: 1px dashed #d9c6b4;
 }
 
-/* A step: its drawing, what it is, and in fainter words what it is about. */
+/* A step: its drawing, what it is, and in fainter words what it is about. Several in a row
+   are one, with how many there are, and open up to show each. */
 .msg .step {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   width: max-content;
   max-width: 100%;
   box-sizing: border-box;
-  padding: 3px 9px 3px 5px;
   border-radius: 9px;
   background: #f8ebdd;
   font-size: 12px;
   line-height: 18px;
-  white-space: nowrap;
-  cursor: default;
   user-select: none;
   -webkit-user-select: none;
   animation: step-in 0.3s cubic-bezier(0.22, 0.8, 0.36, 1) backwards;
@@ -2436,21 +2563,236 @@ body.tight #quota-card {
   }
 }
 
+.msg .step .line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 3px 9px 3px 6px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  transition: background 0.15s;
+}
+
+/* Nothing more to it (not a button): the cursor is on the step, for its tooltip. */
+.msg .step .line:not([role="button"]) {
+  pointer-events: none;
+}
+
+.msg .step .line[role="button"] {
+  cursor: pointer;
+}
+
+.msg .step .line[role="button"]:hover,
+.msg .step .line:focus-visible {
+  background: rgba(225, 127, 80, 0.16);
+  outline: none;
+}
+
+/* A little smaller than the one on the line over the reply, which speaks for all of it. */
+.msg .step :is(.ico, .art) {
+  width: 15px;
+  height: 15px;
+}
+
 .msg .step b {
+  position: relative;
   flex: none;
   font-weight: normal;
 }
 
 .msg .step .about {
+  position: relative;
+  flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
   color: #94826f;
   font-size: 11px;
-  text-overflow: ellipsis;
 }
 
 .msg .step .about:empty {
   display: none;
+}
+
+.msg .step .about .now {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* What was there before gives way to what is there now (peek.js swapWords). */
+.msg .step .now,
+.peek .now {
+  animation: head-in 0.34s cubic-bezier(0.22, 0.8, 0.36, 1) backwards;
+}
+
+.msg .step .now.first,
+.peek .now.first {
+  animation: none;
+}
+
+.msg .step .now.was,
+.peek .now.was {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: 100%;
+  animation: head-out 0.32s ease-in forwards;
+}
+
+.msg .step b .now {
+  display: inline-block;
+}
+
+/* Under way: a light runs along the words. */
+.msg .step.busy b .now:not(.was) {
+  --dim: #8a6a55;
+  --lit: #e2571b;
+  background: linear-gradient(100deg, var(--dim) 36%, var(--lit) 47% 53%, var(--dim) 64%) 100% 0 / 280% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation:
+    head-in 0.34s cubic-bezier(0.22, 0.8, 0.36, 1) backwards,
+    glint 1.4s linear infinite;
+}
+
+/* And sweeps over all of it. */
+.msg .step.busy .line {
+  position: relative;
+  overflow: hidden;
+}
+
+.msg .step.busy .line::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 35%, rgba(255, 255, 255, 0.6) 50%, transparent 65%);
+  transform: translateX(-100%);
+  animation: sweep 1.9s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes sweep {
+  60%,
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.msg .step .count {
+  display: none;
+  flex: none;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(176, 80, 37, 0.13);
+  color: var(--clawd-deep);
+  font-size: 10.5px;
+  line-height: 15px;
+}
+
+.msg .step.many .count {
+  display: block;
+  animation: dot-in 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* There is only room for what they are about, closed. */
+.msg .step:not(.open) .lost {
+  display: none;
+}
+
+.msg .step .chev {
+  display: none;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  margin: 0 -3px 0 -3px;
+  fill: none;
+  stroke: #94826f;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transform: rotate(-90deg);
+  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.msg .step.many .chev {
+  display: block;
+}
+
+.msg .step.open .chev {
+  transform: none;
+}
+
+.msg .step.open .about {
+  display: none;
+}
+
+/* Each of them, by a line down from the drawing. */
+.msg .step .each {
+  overflow: hidden;
+}
+
+.msg .step .each[hidden] {
+  display: none;
+}
+
+.msg .step .one {
+  position: relative;
+  margin-left: 13px;
+  padding: 1px 10px 2px 14px;
+  border-left: 1px solid #e3c3ad;
+  color: #7d6a59;
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.msg .step .one:last-child {
+  margin-bottom: 6px;
+}
+
+.msg .step .one::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  left: -3px;
+  width: 5px;
+  height: 5px;
+  background: #d9a98c;
+}
+
+.msg .step .one.busy {
+  color: var(--ink);
+}
+
+.msg .step .one.busy::before {
+  background: var(--clawd);
+  animation: quota-blink 0.9s step-end infinite;
+}
+
+.msg .step .one.fail {
+  color: #a89a8c;
+  text-decoration: line-through;
+}
+
+.msg .step.open .one {
+  animation: step-in 0.28s cubic-bezier(0.22, 0.8, 0.36, 1) backwards;
+}
+
+.msg .step.open .one:nth-child(2) {
+  animation-delay: 0.04s;
+}
+
+.msg .step.open .one:nth-child(n + 3) {
+  animation-delay: 0.08s;
 }
 
 .msg .step.busy {
@@ -2470,16 +2812,26 @@ body.tight #quota-card {
   .msg .head .now,
   .msg .head .art,
   .msg .step,
+  .msg .step *,
+  .msg .step.busy .line::after,
+  .msg .step .one.busy::before,
+  .peek,
+  .peek *,
   .files .chip,
   .art g {
     animation: none !important;
   }
 
-  .msg .head .now.was {
+  .msg .head .now.was,
+  .msg .step .now.was,
+  .peek .now.was,
+  /* Not sliding off, the page before would lie over the new one until it is taken away. */
+  .peek .page.off {
     display: none;
   }
 
-  .msg .head.live .now {
+  .msg .head.live .now,
+  .msg .step.busy b .now:not(.was) {
     background: none;
     color: inherit;
   }
@@ -2487,6 +2839,34 @@ body.tight #quota-card {
 
 .msg .err {
   color: var(--bad);
+}
+
+/* Under what there is of a reply that broke off. */
+.msg .head ~ .err {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed #e3b9a0;
+}
+
+/* What went wrong: the rest is in a card (peek.js), and a click copies it. */
+.msg .err button.why {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline dotted 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.msg .err button.why:hover,
+.msg .err button.why:focus-visible {
+  text-decoration-style: solid;
+  outline: none;
 }
 
 /* Stopped for an edit before it said anything. */
@@ -2547,4 +2927,337 @@ body.tight #quota-card {
 .msg .more:focus-visible {
   color: var(--clawd-deep);
   opacity: 1;
+}
+
+/* ---- the card that says more (peek.js): over what it is about, or under it (`.under`), with
+   the gap between them in its box, for the cursor to come across */
+.peek {
+  position: fixed;
+  z-index: 5;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(250px, calc(100vw - 12px));
+  padding-bottom: var(--gap, 7px);
+  pointer-events: auto;
+  transform-origin: var(--at, 50%) 100%;
+  animation: peek-in 0.24s cubic-bezier(0.34, 1.4, 0.64, 1) backwards;
+}
+
+.peek.under {
+  padding: var(--gap, 7px) 0 0;
+  transform-origin: var(--at, 50%) 0;
+}
+
+.peek.gone {
+  pointer-events: none;
+  opacity: 0;
+  scale: 0.96;
+  transition:
+    opacity 0.14s,
+    scale 0.14s;
+}
+
+@keyframes peek-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+}
+
+.peek .paper {
+  position: relative;
+  box-sizing: border-box;
+  padding: 8px 10px 8px;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  background: linear-gradient(#fffdf9, #fff6ea);
+  box-shadow:
+    2px 3px 0 rgba(0, 0, 0, 0.16),
+    inset 0 1px 0 #fff;
+  font-size: 12px;
+  line-height: 1.5;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* The corner that points at what it is about. */
+.peek .paper::after {
+  content: "";
+  position: absolute;
+  bottom: -6px;
+  left: calc(var(--at, 50%) - 7px);
+  width: 8px;
+  height: 8px;
+  border: solid var(--ink);
+  border-width: 0 2px 2px 0;
+  background: #fff6ea;
+  transform: rotate(45deg);
+}
+
+.peek.under .paper::after {
+  top: -6px;
+  bottom: auto;
+  border-width: 2px 0 0 2px;
+  background: #fffdf9;
+}
+
+.peek .top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.peek button {
+  font: inherit;
+  cursor: pointer;
+}
+
+/* The pages, one at a time. */
+.peek .sources {
+  width: 232px;
+}
+
+.peek .tile {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: #fff;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: bold;
+  line-height: 16px;
+  text-align: center;
+  transition: background 0.25s;
+}
+
+.peek .site {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.peek .site .now {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.peek .pager {
+  flex: none;
+  display: flex;
+  align-items: center;
+  margin: -2px -4px -2px 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.peek .count {
+  min-width: 22px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.peek .pager button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+.peek .pager button:hover {
+  background: var(--clawd);
+  color: #fff;
+}
+
+.peek .pager button:active {
+  transform: scale(0.85);
+}
+
+.peek .pager svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.peek .pager .back svg {
+  transform: scaleX(-1);
+}
+
+.peek .stage {
+  position: relative;
+  overflow: hidden;
+  margin: 4px -4px -3px;
+  transition: height 0.22s cubic-bezier(0.22, 0.8, 0.36, 1);
+}
+
+.peek .page {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 2px 4px 3px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+}
+
+.peek .page:hover b {
+  color: var(--clawd-deep);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.peek .page.in {
+  animation: page-in 0.26s cubic-bezier(0.22, 0.8, 0.36, 1) backwards;
+}
+
+.peek .page.off {
+  position: absolute;
+  top: 0;
+  left: 0;
+  animation: page-off 0.2s ease-in forwards;
+}
+
+@keyframes page-in {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+    transform: translateX(var(--way, 0));
+  }
+}
+
+@keyframes page-off {
+  to {
+    opacity: 0;
+    filter: blur(3px);
+    transform: translateX(var(--way, 0));
+  }
+}
+
+.peek .page :is(b, .about) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.peek .page .about {
+  -webkit-line-clamp: 3;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.peek .page small {
+  display: block;
+  margin-top: 3px;
+  color: #94826f;
+  font-size: 10.5px;
+}
+
+/* What went wrong. */
+.peek .trouble {
+  cursor: pointer;
+}
+
+.peek .ico {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.peek .trouble b {
+  flex: 1;
+  color: var(--bad);
+}
+
+.peek .trouble .code {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(192, 57, 43, 0.12);
+  color: var(--bad);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+.peek .trouble p {
+  margin: 3px 0 0;
+}
+
+.peek .trouble .said {
+  display: block;
+  margin-top: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: #2b2b2b;
+  color: #f3e9dc;
+  font: 11px/1.45 "Cascadia Mono", Consolas, monospace;
+  overflow-wrap: anywhere;
+  /* A long one scrolls, so that the card stays on the screen. */
+  max-height: 7.25em;
+  overflow-y: auto;
+}
+
+.peek .tries {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.peek .tries li {
+  display: flex;
+  gap: 6px;
+}
+
+.peek .tries span:first-child {
+  flex: none;
+}
+
+.peek .tries span + span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.peek .tries small {
+  flex: none;
+  font-size: 10.5px;
+}
+
+.peek .hint {
+  position: relative;
+  display: block;
+  margin-top: 6px;
+  color: #94826f;
+  font-size: 10.5px;
+}
+
+.peek .hint .now {
+  display: inline-block;
+}
+
+.peek .hint.done {
+  color: #4c8a54;
 }

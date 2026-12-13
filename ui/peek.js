@@ -1,0 +1,275 @@
+// The little card that comes up over the chat with the cursor (or the keyboard's focus) on
+// something that has more to it: the pages a reply points at, and what went wrong with it. One
+// at a time, by what it is about, inside the part of the window on screen.
+
+import { el, clamp } from "./util.js";
+import { art } from "./steps.js";
+import { hostOf, siteOf } from "./cites.js";
+import { tell } from "./trouble.js";
+
+/** The cursor rests on a thing this long before its card comes, and may be off both for this
+ *  long on its way over. */
+const SHOW_MS = 130;
+const HIDE_MS = 180;
+/** Room left round the card, and between it and what it is about (part of the card's box, so
+ *  that the cursor gets across). */
+const MARGIN = 6;
+const GAP = 7;
+/** How long what was there before takes to go (style.css `head-out`). */
+const SWAP_MS = 320;
+
+let host = null;
+let edges = () => ({ left: 0, top: 0, right: 0, bottom: 0 });
+let moved = () => {};
+/** { el, about, above } while it is up. */
+let card = null;
+let timer = 0;
+
+/** `box`: what the card goes in; `around`: how much of each side of the window is off the
+ *  screen; `onMove`: called when the card comes, goes or moves. */
+export function startPeek(box, around, onMove) {
+  [host, edges, moved] = [box, around, onMove];
+}
+
+/** The card for `about` in a moment, filled by `draw(box)`; right away with `now`. */
+export function peek(about, draw, now = false) {
+  clearTimeout(timer);
+  if (card?.about === about) return;
+  timer = setTimeout(() => show(about, draw), now || card ? 0 : SHOW_MS);
+}
+
+/** The cursor went off it: so does the card, unless it comes back in time. */
+export function unpeek(now = false) {
+  clearTimeout(timer);
+  if (now) drop();
+  else timer = setTimeout(drop, HIDE_MS);
+}
+
+/** The cursor is on the card: it stays. */
+export const stayPeeking = () => clearTimeout(timer);
+
+/** Where the card takes clicks, if it is up. */
+export const peekRect = () => card?.el.getBoundingClientRect();
+
+/** Whether the card is about `node`. */
+export const peeksAt = (node) => card?.about === node;
+
+/** The card for `about`, if it is up, drawn afresh by `draw(box)`. */
+export function repeek(about, draw) {
+  if (card?.about !== about) return;
+  const paper = card.el.firstChild;
+  paper.replaceChildren();
+  paper.className = "paper";
+  paper.onclick = null;
+  draw(paper);
+  placePeek();
+  moved();
+}
+
+function drop() {
+  if (!card) return;
+  const { el: gone } = card;
+  card = null;
+  gone.classList.add("gone");
+  setTimeout(() => gone.remove(), 160);
+  moved();
+}
+
+function show(about, draw) {
+  drop();
+  if (!about.isConnected) return;
+  const box = el("div", "peek");
+  const paper = el("div", "paper");
+  box.append(paper);
+  draw(paper);
+  host.append(box);
+  card = { el: box, about };
+  placePeek();
+  moved();
+}
+
+/** Puts the card by what it is about, which may have moved; drops it with that gone. `same`
+ *  finds what took its place, when the words around it were drawn again. */
+export function placePeek(same = () => null) {
+  if (!card) return;
+  if (!card.about.isConnected) card.about = same(card.about);
+  const at = card.about?.getBoundingClientRect();
+  if (!at?.width) return drop();
+  const { offsetWidth: w, offsetHeight: h } = card.el;
+  const size = { width: innerWidth, height: innerHeight };
+  const spot = cardSpot({ at, seen: shown(card.about), off: edges(), w, h, ...size });
+  if (!spot) return drop();
+  const { x, above, edge, arrow } = spot;
+  card.el.classList.toggle("under", !above);
+  card.el.style.left = `${x}px`;
+  card.el.style.top = above ? "" : `${edge}px`;
+  card.el.style.bottom = above ? `${innerHeight - edge}px` : "";
+  card.el.style.setProperty("--at", `${arrow}px`);
+  card.el.style.setProperty("--gap", `${GAP}px`);
+}
+
+/** Where a card `w` by `h` goes for a thing at `at` (a rect), seen only between `seen.top` and
+ *  `seen.bottom`, in a window `width` by `height` with `off` of each side off the screen: `x`
+ *  its left; `above` it or under it; `edge`, the side next to the thing, from the top; `arrow`,
+ *  where it points, from the card's left. Nothing when the thing is out of sight. */
+export function cardSpot({ at, seen, off, w, h, width, height }) {
+  const [top, bottom] = [off.top + MARGIN, height - off.bottom - MARGIN];
+  // Scrolled out of what it is in, or off the screen: nothing to point at.
+  if (at.bottom <= Math.max(seen.top, off.top) || at.top >= Math.min(seen.bottom, height - off.bottom)) return null;
+  // Over it, where there is room: under it the hand is in the way.
+  const above = at.top - h >= top || at.top - top > bottom - at.bottom;
+  const left = off.left + MARGIN;
+  const mid = at.left + Math.min(at.width, 120) / 2;
+  const x = clamp(mid - w / 2, left, Math.max(left, width - off.right - MARGIN - w));
+  // By the edge next to it, so that what changes in the card moves the other one; on the
+  // screen all the same.
+  const edge = above ? clamp(at.top, top + h, bottom) : clamp(at.bottom, top, Math.max(top, bottom - h));
+  return { x, above, edge, arrow: clamp(mid - x, 16, w - 16) };
+}
+
+/** The part of the window `node` can be seen in: inside every box round it that cuts off what
+ *  goes past it. */
+function shown(node) {
+  const boxes = [];
+  for (let up = node.parentElement; up; up = up.parentElement) {
+    if (getComputedStyle(up).overflowY !== "visible") boxes.push(up.getBoundingClientRect());
+  }
+  return within(boxes);
+}
+
+/** What is inside all of `boxes` (rects), top to bottom. */
+export function within(boxes) {
+  let [top, bottom] = [-Infinity, Infinity];
+  for (const r of boxes) [top, bottom] = [Math.max(top, r.top), Math.min(bottom, r.bottom)];
+  return { top, bottom };
+}
+
+/** Words in `box` give way to `text`: those there blur away upwards as the new ones come into
+ *  focus from below. The first ones are just there. */
+export function swapWords(box, text) {
+  const was = box.lastElementChild;
+  if (was && !was.classList.contains("was") && was.textContent === text) return;
+  for (const old of box.children) {
+    if (old.classList.contains("was")) continue;
+    old.classList.add("was");
+    setTimeout(() => old.remove(), SWAP_MS);
+  }
+  if (text) box.append(el("span", was ? "now" : "now first", text));
+}
+
+// ---- the pages a reply points at
+
+const TILES = ["#b05025", "#3f6f78", "#6fab74", "#8a6fae", "#c4862b", "#5b7fb5"];
+
+/** Draws pages `list` (`{ url, title, date, about }`) into the card one at a time, with a way
+ *  to go through them. `open` opens one. */
+export function drawSources(box, list, open) {
+  let i = 0;
+  box.classList.add("sources");
+  const top = el("div", "top");
+  const tile = el("i", "tile");
+  const site = el("span", "site");
+  top.append(tile, site);
+  const stage = el("div", "stage");
+  const count = el("span", "count");
+  const go = (way) => {
+    i = (i + way + list.length) % list.length;
+    draw(way);
+  };
+  if (list.length > 1) {
+    const pager = el("div", "pager");
+    for (const [cls, title, way] of [
+      ["back", "上一个来源", -1],
+      ["next", "下一个来源", 1],
+    ]) {
+      const b = el("button", cls);
+      b.title = title;
+      b.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>';
+      b.onclick = () => go(way);
+      pager.append(b);
+    }
+    pager.firstChild.after(count);
+    top.append(pager);
+  }
+  box.append(top, stage);
+
+  function draw(way = 0) {
+    const s = list[i];
+    const name = siteOf(s.url);
+    tile.textContent = name[0].toUpperCase();
+    tile.style.background = TILES[[...name].reduce((n, c) => n + c.charCodeAt(0), 0) % TILES.length];
+    swapWords(site, hostOf(s.url));
+    count.textContent = `${i + 1}/${list.length}`;
+    const page = el("button", "page");
+    page.title = s.url;
+    page.append(el("b", "", s.title || s.url));
+    if (s.about) page.append(el("span", "about", s.about));
+    page.append(el("small", "", [s.date, "点开看原文 ↗"].filter(Boolean).join(" · ")));
+    page.onclick = () => open(s.url);
+    const was = stage.lastElementChild;
+    stage.append(page);
+    if (!was) return;
+    // The one before slides off the way it is left, the stage going over to the new one's
+    // height.
+    const from = was.offsetHeight;
+    page.style.setProperty("--way", `${way * 14}px`);
+    page.classList.add("in");
+    was.style.setProperty("--way", `${way * -14}px`);
+    was.classList.remove("in");
+    was.classList.add("off");
+    stage.style.height = `${from}px`;
+    void stage.offsetHeight;
+    stage.style.height = `${page.offsetHeight}px`;
+    setTimeout(() => {
+      was.remove();
+      if (stage.lastElementChild !== page) return;
+      stage.style.height = "";
+      moved();
+    }, 240);
+  }
+  draw();
+  return { current: () => list[i], go };
+}
+
+// ---- what went wrong
+
+/** Draws what went wrong into the card, the latest of `tries` (trouble.js `report`) explained
+ *  and the others under it; a click copies them all (`copy`, whether it did). */
+export function drawTrouble(box, tries, copy) {
+  box.classList.add("trouble");
+  const last = tries.at(-1);
+  const { title, what, said, code } = tell(last.why);
+  const top = el("div", "top");
+  top.innerHTML = `<span class="ico">${art("trouble")}</span>`;
+  top.append(el("b", "", title));
+  if (code) top.append(el("span", "code", code));
+  box.append(top);
+  if (what) box.append(el("p", "", what));
+  if (said) box.append(el("code", "said", said));
+  if (tries.length > 1 || last.secs) {
+    const all = el("ol", "tries");
+    for (const t of tries) {
+      const row = el("li");
+      row.append(el("span", "", t.n ? `第 ${t.n} 次` : "最后"), el("span", "", tell(t.why).title));
+      if (t.secs) row.append(el("small", "", `等了 ${t.secs} 秒`));
+      all.append(row);
+    }
+    box.append(all);
+  }
+  const hint = el("small", "hint");
+  swapWords(hint, "单击复制出错信息");
+  box.append(hint);
+  box.onclick = () => copied(copy(), hint);
+  return { copied: (done) => copied(done, hint) };
+}
+
+async function copied(done, hint) {
+  if (!(await done)) return;
+  hint.classList.add("done");
+  swapWords(hint, "已复制 ✓");
+  clearTimeout(hint.timer);
+  hint.timer = setTimeout(() => {
+    hint.classList.remove("done");
+    swapWords(hint, "单击复制出错信息");
+  }, 1400);
+}

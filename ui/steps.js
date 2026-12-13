@@ -52,6 +52,19 @@ export function detailOf({ how, what = [], note }) {
   return how === "read" || how === "link" ? sites(what) : what.join("、");
 }
 
+/** How steps taken together (thread.js `grouped`) stand: at it while one is, come to nothing
+ *  only if they all did. */
+export function stateOf(steps) {
+  if (steps.some((s) => s.state === "busy")) return "busy";
+  return steps.every((s) => s.state === "fail") ? "fail" : "done";
+}
+
+/** How many of them there were, and how many of those came to nothing, if only some did. */
+export function countOf(steps) {
+  const lost = steps.filter((s) => s.state === "fail").length;
+  return [`${steps.length} 次`, lost && lost < steps.length ? `，${lost} 次没成` : ""];
+}
+
 /** How long a reply took: "12 秒", "1 分 5 秒". */
 export function took(ms) {
   const s = Math.max(1, Math.round(ms / 1000));
@@ -175,6 +188,7 @@ const ART = {
   picture: [["KKKKKKKKK", "KBBBBBBBK", "KBYYBBBBK", "KBYYBBBBK", "KBBBBBGBK", "KBGBBGGGK", "KGGGGGGGK", "KGGGGGGGK", "KKKKKKKKK"]],
   folder: [[BLANK, "FFFF.....", "FFFFFFFFF", "FYYYYYYYF", "FYYYYYYYF", "FYYYYYYYF", "FYYYYYYYF", "FFFFFFFFF", BLANK]],
   broken: [redrawn(PAGE, { 2: ".KWWWWWK.", 3: ".KRWWWRK.", 4: ".KWRWRWK.", 5: ".KWWRWWK.", 6: ".KWRWRWK.", 7: ".KRWWWRK." })],
+  trouble: [["...KKK...", "...KYK...", "..KYYYK..", "..KYKYK..", ".KYYKYYK.", ".KYYKYYK.", "KYYYYYYYK", "KYYYKYYYK", "KKKKKKKKK"]],
   done: [[BLANK, ".......GG", "......GGG", "GG...GGG.", "GGG.GGG..", ".GGGGG...", "..GGG....", "...G.....", BLANK]],
   stopped: [[BLANK, "..MMMMM..", ".MMMMMMM.", ".MMMMMMM.", ".MMMMMMM.", ".MMMMMMM.", ".MMMMMMM.", "..MMMMM..", BLANK]],
 };

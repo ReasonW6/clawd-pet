@@ -12,16 +12,20 @@
 // The conversation lives here only until the chat is closed.
 //
 // A reply has a line on top saying what it is at, and shows what it did on the way (a
-// search, a look at the screen) in among its words. Once it is done, all but the answer
-// folds up under that line, which opens it again.
+// search, a look at the screen) in among its words, those of one kind in a row as one. Once
+// it is done, all but the answer folds up under that line, which opens it again. One that
+// breaks off keeps what there is of it, and can go on from there.
 //
 // Every bubble moves on springs rather than CSS transitions, so that a bubble pushed
 // again mid-flight carries on smoothly from wherever it is.
 
 import { MIN, now, pick, el, clamp } from "./util.js";
-import { cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, answerIn } from "./thread.js";
-import { art, headWords, rowWords, detailOf, took, triedLast } from "./steps.js";
+import { cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn } from "./thread.js";
+import { art, headWords, rowWords, detailOf, stateOf, countOf, took, triedLast } from "./steps.js";
 import { chips, mayNameFile, nameOf } from "./files.js";
+import { labels, withLinks, spotIn, atSpot } from "./cites.js";
+import { tell, report } from "./trouble.js";
+import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, swapWords, drawSources, drawTrouble } from "./peek.js";
 
 const { invoke } = window.__TAURI__.core;
 const chatEl = document.getElementById("chat");
@@ -57,9 +61,13 @@ const VIEW_FADE_SHARE = 0.14;
  *  further than this, and what is beside it (its buttons) no further than SIDE_ROOM. */
 const CUT_ROOM = 24;
 const SIDE_ROOM = 60;
-/** What the buttons beside a bubble take: copy on the right of a reply, edit and copy on the
- *  left of a message (style.css `.acts`, and the bubbles' max-width). */
-const ACTS_ROOM = { ai: 32, me: 52 };
+/** What the buttons beside a bubble take: again and copy on the right of a reply, edit and
+ *  copy on the left of a message (style.css `.acts`, and the bubbles' max-width). */
+const ACTS_ROOM = { ai: 52, me: 52 };
+/** On its way from a bubble to its buttons (aimAt), the cursor may stray this far, and stop
+ *  getting nearer for this long. */
+const AIM_SLACK = 14;
+const AIM_MS = 450;
 /** The scrollbar in the card of a long reply (style.css). */
 const SCROLLBAR = 8;
 /** One turn of the wheel goes no further than this much of the view, so that the eye keeps
@@ -75,9 +83,16 @@ const TUG_REACH = 30;
 const TUG_MS = 260;
 const GESTURE_GAP_MS = 120;
 const TUG_KEPT_MS = 1200;
+/** With what came before folded away, the wheel pulls at the bubbles on show first, up to
+ *  PULL_REACH px; turned by PULL_FULL, some three notches, the rest of the chat comes. */
+const PULL_REACH = 24;
+const PULL_FULL = 220;
+/** The bubbles that come then do so one after the other, the nearest first (seconds). */
+const COME_EVERY = 0.07;
+const COME_LAST = 0.35;
 /** The close button, looking back, is on the furthest reply with this much of it in view. */
 const CLOSE_MIN = 40;
-/** Scrolled on to the newest end, the chat is followed as it goes again once the wheel has
+/** Scrolled back on to the newest end, the chat is followed as it goes again once the wheel has
  *  rested this long. */
 const LAND_MS = 1000;
 /** Bubbles a chat keeps to look back through; the oldest turns go past this. */
@@ -133,6 +148,8 @@ const FADE = [300, 34, 0.002]; // 0.98: no overshoot
 const FOLD = [260, 32, 0.4]; // 0.99
 const SCROLL = [700, 53, 0.3]; // 1.0: there in about 0.2 s
 const PULL = [300, 24, 0.3]; // 0.69: the tug, and back
+const COME = [170, 19, 0.2]; // 0.73: what was folded away, in its own time
+const COME_FADE = [110, 20, 0.002]; // 0.95
 const GLIDE = [420, 38, 0.3]; // 0.93
 
 // Tails lean in towards the pet: the reply's, near its left end, bends right; the
@@ -146,6 +163,7 @@ const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.
 const COPY_ICON =
   '<svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.2A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7"/></svg><svg class="i-ok" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>';
 const FOLD_ICON = '<svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>';
+const REDO_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7"/><path d="M13.4 1.8v3h-3"/></svg>';
 const EDIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.2 2.8a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L6 13H3v-3z"/><path d="M9 4l3 3"/></svg>';
 
 /** `opener`: what the pet said to start the chat, when it brought something up. */
@@ -159,6 +177,10 @@ export function openChat(opener = "") {
   // it started, which stays what the model is told.
   const started = { today: pet.todayText(), day: pet.memDay(), saidAt: 0 };
   const thread = { items: [], stack: [], browse: null, editing: null, folded: -1, letGo: null, hadBox: false, held: [], reading: false };
+  // sources: the pages its searches found, by the number replies point at them with.
+  const sources = new Map();
+  const at = (url) => [...sources.values()].find((s) => s.url === url) ?? keepSource(sources, { n: 1000 + sources.size, url, title: "", date: "", about: "" });
+  Object.assign(thread, { sources, cites: labels((n) => sources.get(n), at), pull: null });
   chat = { seq: ++chatSeq, req: 0, history: [], ...thread, phase: "idle", reply: null, quietSince: now(), looked: false, opener, log: [], searched: false, ...started };
   if (opener) {
     const m = addMsg("ai");
@@ -166,6 +188,13 @@ export function openChat(opener = "") {
     m.body.append(el("div", "text", opener));
   }
   openCompose();
+}
+
+/** Keeps page `s` by its number; one read without having been searched for has no title, and
+ *  is no better than what is there already. */
+function keepSource(sources, s) {
+  if (s.title || !sources.has(s.n)) sources.set(s.n, s);
+  return sources.get(s.n);
 }
 
 /** A click on the pet while the chat is open. */
@@ -233,6 +262,8 @@ export function closeChat() {
   invoke("ai_files_gone", { chat: chat.seq });
   for (const m of msgs) if (!m.gone) leave(m, "down");
   typing.clear();
+  unpeek(true);
+  letPull(false);
   chat = null;
   chatEl.classList.remove("looking");
   pet.render();
@@ -248,12 +279,17 @@ function addMsg(kind, standby = false) {
   node.insertAdjacentHTML("beforeend", kind === "ai" ? TAIL_RIGHT : TAIL_LEFT);
   const m = { kind, el: node, card, body, sp: null, gone: false };
   if (kind !== "me") node.append(closeButton());
-  node.append(actions(m));
+  m.aim = el("div", "aim");
+  m.acts = actions(m);
+  node.append(m.aim, m.acts);
   // The copy and edit buttons show with the cursor on the bubble, and take clicks only
   // then. Not by :hover, which stays on when a quick flick away turns the window
   // click-through before the page sees the cursor leave (cursorOut).
   node.addEventListener("pointerenter", () => hover(m, true));
-  node.addEventListener("pointermove", () => hover(m, true));
+  node.addEventListener("pointermove", (e) => {
+    hover(m, true);
+    aimAt(m, e);
+  });
   node.addEventListener("pointerleave", () => hover(m, false));
   chatEl.append(node);
   msgs.add(m);
@@ -280,8 +316,34 @@ function closeButton() {
   return x;
 }
 
+/**
+ * The cursor on its way over bubble `m` may be going to its buttons, which are beside its last
+ * line: seldom straight across. So from its edge at about where the cursor is all the way to
+ * the buttons still counts as the bubble, for as long as the cursor gets nearer to them.
+ */
+function aimAt(m, e) {
+  const { aim, acts } = m;
+  const box = acts.getBoundingClientRect();
+  if (e.target === aim) {
+    const far = Math.hypot(e.clientX - (box.left + box.right) / 2, e.clientY - (box.top + box.bottom) / 2);
+    if (far > m.aimed - 1) return;
+    m.aimed = far;
+    clearTimeout(m.aiming);
+    m.aiming = setTimeout(() => hover(m, false), AIM_MS);
+    return;
+  }
+  clearTimeout(m.aiming);
+  m.aimed = Infinity;
+  if (acts.contains(e.target)) return;
+  const at = m.el.getBoundingClientRect();
+  const top = Math.min(e.clientY, box.top) - AIM_SLACK;
+  aim.style.top = `${top - at.top}px`;
+  aim.style.height = `${Math.max(e.clientY, box.bottom) + AIM_SLACK - top}px`;
+}
+
 /** The cursor came onto bubble `m`, or went off it. */
 function hover(m, on) {
+  if (!on) clearTimeout(m.aiming);
   if (m.el.classList.contains("hover") === on) return;
   m.el.classList.toggle("hover", on);
   pet.queueHitRects();
@@ -293,13 +355,14 @@ export function cursorOut() {
   let any = Boolean(chat?.browse?.wheeled);
   if (any) chat.browse.wheeled = false;
   for (const m of msgs) any = m.el.classList.contains("hover") || any;
+  unpeek(true);
   if (!any) return;
   for (const m of msgs) m.el.classList.remove("hover");
   pet.queueHitRects();
 }
 
-/** The copy and edit buttons beside a bubble; edit is on the user's own only. What is around
- *  them takes the cursor across from the bubble. */
+/** The buttons beside a bubble: copy, with edit before it on the user's own, and again on the
+ *  latest reply. What is around them takes the cursor across from the bubble. */
 function actions(m) {
   const box = el("div", "acts");
   const pill = el("div", "pill");
@@ -313,6 +376,14 @@ function actions(m) {
     e.stopPropagation();
     copyMsg(m, copy);
   };
+  const redo = el("button", "redo");
+  redo.title = "重新生成";
+  redo.innerHTML = REDO_ICON;
+  redo.onclick = (e) => {
+    e.stopPropagation();
+    askAgain(m);
+  };
+  m.copy = copy;
   const edit = el("button", "edit");
   edit.title = "编辑后重新发送";
   edit.innerHTML = EDIT_ICON;
@@ -320,34 +391,31 @@ function actions(m) {
     e.stopPropagation();
     editMsg(m);
   };
-  pill.append(edit, copy);
+  pill.append(edit, redo, copy);
   box.append(pill);
   return box;
 }
 
 /** What the copy button copies: the message, or the reply's Markdown as it came, without
- *  what it said on its way there. */
+ *  what it said on its way there, and with links for the numbers of pages in it. */
 function copyText(m) {
   if (m.kind === "me") return m.words;
-  if (m.kind !== "ai" || m.error || !m.full) return "";
+  if (m.kind !== "ai" || (m.error && !m.broke) || !m.full) return "";
   const parts = partsOf(m.full, m.steps || []);
   return parts[answerIn(parts, true)]?.text.trim() || "";
 }
 
+/** Whether `m` is the reply that can be asked for again: the latest, under way or done. One
+ *  that came to nothing has "重试" for that. */
+const canRedo = (m) => m === chat.reply && (!m.failed || m.broke) && chat.items.at(-2)?.kind === "me";
+
 async function copyMsg(m, button) {
-  await copyWith(copyText(m), button, "复制");
+  await copyWith(withLinks(copyText(m), (n) => chat?.sources.get(n)), button, "复制");
 }
 
 /** Copies `text`, the button showing it did for a moment; `title` is its own tooltip. */
 async function copyWith(text, button, title) {
-  if (!text) return;
-  // The clipboard is only for the page in front.
-  await invoke("chat_focus");
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    if (!copyByHand(text)) return;
-  }
+  if (!text || !(await copyOut(text))) return;
   button.classList.add("done");
   button.title = "已复制";
   clearTimeout(button.doneTimer);
@@ -355,6 +423,18 @@ async function copyWith(text, button, title) {
     button.classList.remove("done");
     button.title = title;
   }, 1200);
+}
+
+/** Copies `text`; whether it did. */
+async function copyOut(text) {
+  // The clipboard is only for the page in front.
+  await invoke("chat_focus");
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return copyByHand(text);
+  }
 }
 
 /** The old way, for a page the clipboard API turns down: through a selected text box. */
@@ -562,14 +642,7 @@ function editMsg(m) {
   // A box for the next message on show comes back if the edit is let go.
   chat.hadBox = chat.stack.some((x) => x.kind === "compose");
   stopReply();
-  // One box at a time: the one for the next message goes, its files kept for the next one.
-  for (const box of [chat.standby, ...chat.stack.filter((x) => x.kind === "compose")]) {
-    if (!box) continue;
-    chat.held.push(...box.files);
-    leave(box, "down");
-  }
-  chat.standby = null;
-  chat.stack = chat.stack.filter((x) => x.kind !== "compose");
+  stow(); // one box at a time
   m.kind = "compose";
   m.el.classList.replace("me", "compose");
   // Those its words named stay, to be taken out like any other; words changed are looked
@@ -580,6 +653,21 @@ function editMsg(m) {
   reveal(m);
   focusCompose(m).then(() => m.input?.setSelectionRange(m.words.length, m.words.length));
   pet.render();
+}
+
+/** The box for the next message goes, its files kept for the next one. Gives back what was
+ *  typed in it. */
+function stow() {
+  let typed = "";
+  for (const box of [chat.standby, ...chat.stack.filter((x) => x.kind === "compose")]) {
+    if (!box) continue;
+    typed ||= box.input.value;
+    chat.held.push(...box.files);
+    leave(box, "down");
+  }
+  chat.standby = null;
+  chat.stack = chat.stack.filter((x) => x.kind !== "compose");
+  return typed.trim() ? typed : "";
 }
 
 /** Esc in a message being edited: it goes back to what it said. */
@@ -704,7 +792,8 @@ function sendChat(m) {
     chat.items.splice(0, n);
     chat.folded = Math.max(-1, chat.folded - n);
   }
-  // A reply that went wrong is asked again by this message, or not at all: no more "重试" under it.
+  // A reply that went wrong is asked again by this message, or not at all: no more "重试" (or
+  // "重试，接着写完") under it.
   if (chat.reply?.again) {
     const acts = chat.reply.again.parentElement;
     chat.reply.again.remove();
@@ -760,8 +849,9 @@ async function lookNamed(m, text) {
   if (!fresh.length && m.input.value.trim() === text) sendChat(m);
 }
 
-/** Message `m` goes to the model, as `asked` in the chat's history. */
-async function ask(m, asked) {
+/** Message `m` goes to the model, as `asked` in the chat's history. `carry`: what its reply
+ *  said before it broke off, to go on from there. */
+async function ask(m, asked, carry = null) {
   const id = chat.req;
   chat.reading = asked.files.length > 0;
   // What is in them may be in any reply from here on, also once this message has gone from
@@ -775,9 +865,10 @@ async function ask(m, asked) {
     history: chat.history,
     now: chat.today,
     day: chat.day,
-    clock: clock(),
+    clock: carry === null ? clock() : null,
     looked: chat.looked,
     opener: chat.opener || null,
+    carry,
   });
   asked.tail ??= tail || "";
 }
@@ -798,6 +889,7 @@ function startReply(r) {
     e.stopPropagation();
     fold(r, !r.open);
   };
+  r.cites = chat.cites;
   r.work = el("div", "work");
   r.work.hidden = true;
   r.open = true;
@@ -861,9 +953,6 @@ function addStep(r, how, what = [], at = r.full.length) {
 function passSteps(r) {
   for (const s of r.steps) if (s.state === "busy" && ["look", "recall", "setting", "file", "retry"].includes(s.how)) s.state = "done";
 }
-
-/** The try under way, when what went wrong is being asked again. */
-const trying = (r) => r.steps.find((s) => s.how === "retry" && s.state === "busy");
 
 /** A step changed: how it stands, or what it is about. */
 function stepChanged(r) {
@@ -942,6 +1031,8 @@ export function onAi({ id, kind, text }) {
     if (s) s.state = kind === "web-done" ? "done" : "fail";
     stepChanged(r);
     pet.render();
+  } else if (kind === "sources") {
+    for (const s of text) keepSource(chat.sources, s);
   } else if (kind === "asked-tail") {
     // The reminder sent with the question, changed on the way (its search turned down).
     const asked = chat.history.findLast((h) => h.role === "user");
@@ -971,10 +1062,19 @@ export function onAi({ id, kind, text }) {
     stepChanged(r);
     if (kind === "claude") pet.playOnce(ANIMS.claudeHandoff[0], { force: true, minMs: 0 });
   } else if (kind === "retry") {
-    // Went wrong again before anything came of it: still the one step, as many tries on.
-    if (!trying(r)) addStep(r, "retry");
-    Object.assign(trying(r), { n: text.n, of: text.of, what: [text.why.replace("。服务商说：", "：")] });
+    // The same request gone wrong again, some words on or none: still the one step. What was
+    // being said goes on from where it broke off, so the step goes before that.
+    let s = r.steps.at(-1);
+    if (s?.how !== "retry" || s.n >= text.n) {
+      addStep(r, "retry", [], s?.at ?? 0);
+      s = r.steps.at(-1);
+    }
+    s.state = "busy";
+    (s.tries ??= []).push({ n: text.n, why: text.why, secs: text.secs });
+    Object.assign(s, { n: text.n, of: text.of, what: [tell(text.why).title] });
     stepChanged(r);
+    // Its card is up: with this one in it too.
+    for (const line of r.body.querySelectorAll(".step .line")) if (line.tries === s.tries) relook(line);
   } else if (kind === "round") {
     addStep(r, "round");
   } else if (kind === "shorten") {
@@ -994,7 +1094,7 @@ export function onAi({ id, kind, text }) {
     const short = shortening(r);
     if (short) short.kept = true;
   } else if (kind === "done" || kind === "error") {
-    r.tried = triedLast(r.steps); // and it still went wrong, if it did
+    r.tried = triedLast(r.steps.slice(r.stepsFrom ?? 0)); // and it still went wrong, if it did
     endReply(r);
     r.error = kind === "error" ? text : null;
     r.refused = kind === "done" && text === "refused";
@@ -1053,16 +1153,16 @@ function showReply(r) {
     drawAgain(r);
     layoutChat();
   };
-  const parts = partsOf(r.shown, r.steps);
-  const answer = answerIn(parts, r.finished);
+  const parts = grouped(partsOf(r.shown, r.steps));
+  const answer = answerIn(parts, r.finished && !r.broke);
   const els = new Map();
   const nodes = parts.map((p, i) => {
-    const key = p.step || p.key;
-    const node = r.els.get(key) || el("div", p.step ? "step" : "text md");
+    const key = p.steps?.[0] || p.key;
+    const node = r.els.get(key) || el("div", p.steps ? "step" : "text md");
     els.set(key, node);
     // While it is still coming, a link or "**" half there waits to show until it closes.
-    if (p.step) drawStep(node, p.step);
-    else drawText(node, i === parts.length - 1 ? replyText(r, p.text) : p.text, r.redraw);
+    if (p.steps) drawStep(node, p.steps, r);
+    else drawText(node, i === parts.length - 1 ? replyText(r, p.text) : p.text, r);
     return node;
   });
   r.els = els;
@@ -1070,6 +1170,7 @@ function showReply(r) {
   r.work.hidden = !r.work.childNodes.length || (!r.open && !r.fold);
   for (const old of r.body.querySelectorAll(":scope > .text")) if (old !== nodes[answer]) old.remove();
   if (answer >= 0 && r.work.nextSibling !== nodes[answer]) r.work.after(nodes[answer]);
+  placePeek(sameCite);
 }
 
 /** Draws the reply again from its Markdown, the same as it is. */
@@ -1085,33 +1186,112 @@ function place(box, nodes) {
   nodes.forEach((n, i) => box.childNodes[i] !== n && box.insertBefore(n, box.childNodes[i] || null));
 }
 
-function drawText(box, text, redraw) {
+function drawText(box, text, r) {
   if (box.src === text) return;
   box.src = text;
   try {
-    drawBlocks(box, renderMarkdown(text, redraw));
+    drawBlocks(box, renderMarkdown(text, r.redraw, r.cites));
   } catch {
     box.textContent = text; // whatever trips the renderer, the reply still shows
   }
 }
 
-/** A step among the words: its drawing, which moves while it is under way, what it is, and
- *  what it is about. */
-function drawStep(row, step) {
-  const words = rowWords(step);
-  const detail = detailOf(step);
-  const src = [step.state, words, detail].join("\n");
+/**
+ * A step among the words of reply `m`: its drawing, which moves while it is under way, what it
+ * is, and what it is about. Several of a kind in a row are one, about the one it is at, with
+ * how many there are, and open up to show each. A try of what went wrong says more of that in
+ * a card (look), and copies it when clicked.
+ */
+function drawStep(row, steps, m) {
+  const state = stateOf(steps);
+  const at = steps.findLast((s) => s.state === "busy") ?? steps.at(-1);
+  const many = steps.length > 1;
+  const about = detailOf(at);
+  const src = JSON.stringify([state, steps.map((s) => [s.state, rowWords(s), detailOf(s)])]);
   if (row.src === src) return;
   row.src = src;
-  if (!row.firstChild) {
-    row.innerHTML = `<span class="ico">${art(step.how)}</span>`;
-    row.append(el("b"), el("span", "about"));
+  if (!row.firstChild) buildStep(row, at.how, m);
+  const { line, words, what, count, each } = row.bits;
+  for (const s of ["busy", "fail"]) row.classList.toggle(s, state === s);
+  row.classList.toggle("many", many);
+  swapWords(words, rowWords({ ...at, state }));
+  swapWords(what, about);
+  row.title = many || at.tries ? "" : about;
+  line.tries = at.tries;
+  // Only a row with something to it is a button: one alone is read out as what it says.
+  if (many || at.tries) {
+    line.setAttribute("role", "button");
+    line.tabIndex = 0;
+  } else {
+    line.removeAttribute("role");
+    line.removeAttribute("tabindex");
   }
-  row.classList.toggle("busy", step.state === "busy");
-  row.classList.toggle("fail", step.state === "fail");
-  row.children[1].textContent = words;
-  row.children[2].textContent = detail;
-  row.title = detail;
+  if (!many) return;
+  const [times, lost] = countOf(steps);
+  if (count.textContent !== times + lost) {
+    row.bits.count = el("small", "count", times); // afresh, so that it pops
+    row.bits.count.append(el("span", "lost", lost));
+    count.replaceWith(row.bits.count);
+  }
+  line.setAttribute("aria-expanded", Boolean(row.open));
+  steps.forEach((s, i) => {
+    const one = each.children[i] ?? each.appendChild(el("div"));
+    one.className = `one ${s.state}`;
+    one.textContent = detailOf(s) || rowWords(s);
+  });
+}
+
+function buildStep(row, how, m) {
+  row.dataset.how = how;
+  const line = el("div", "line");
+  const [words, what, count] = [el("b"), el("span", "about"), el("small", "count")];
+  line.innerHTML = `<span class="ico">${art(how)}</span>`;
+  line.append(words, what, count);
+  line.insertAdjacentHTML("beforeend", FOLD_ICON);
+  const each = el("div", "each");
+  each.hidden = true;
+  row.append(line, each);
+  row.bits = { line, words, what, count, each };
+  line.onkeydown = (e) => {
+    if ((e.key === "Enter" || e.key === " ") && line.role === "button") {
+      e.preventDefault();
+      line.click();
+    }
+  };
+  line.onclick = (e) => {
+    e.stopPropagation();
+    if (line.role !== "button") return;
+    if (line.tries) return copyTrouble(line);
+    row.open = !row.open;
+    row.classList.toggle("open", row.open);
+    line.setAttribute("aria-expanded", row.open);
+    holdStill(m);
+    slide(m, each, row.open);
+  };
+}
+
+/** What is being looked at in bubble `m` stays where it is while something opens up in it: the
+ *  newest words of a reply that doesn't fit, under way, or of the chat being looked back
+ *  through, aren't followed any more, until the wheel is turned back to them. */
+function holdStill(m) {
+  if (!chat.browse && (m.finished || !m.card.classList.contains("scroll") || !lookBack(1))) return;
+  const b = chat.browse;
+  if (!atNewest(b)) return;
+  clearTimeout(chat.landing);
+  b.back.to = clamp(b.back.to + (trailing(b.spans, b.back.to) ? -2 : 2), 0, b.max);
+  b.back.v = b.back.to;
+}
+
+/** Opens up or closes `box` in bubble `m`, the bubble keeping to its size (stepFolds). */
+function slide(m, box, open) {
+  const from = box.hidden ? 0 : box.offsetHeight;
+  box.hidden = false;
+  box.style.height = "";
+  const height = new Spring(from, FOLD);
+  height.to = open ? box.offsetHeight : 0;
+  box.style.height = `${from}px`;
+  (m.slides ??= new Map()).set(box, height);
+  animate();
 }
 
 /** Folds away how the reply got to its answer, or opens it up again. `end`: the end of a
@@ -1174,24 +1354,18 @@ function finishReply(r) {
   if (!r.ended || r.buffer || r.finished || chat?.reply !== r) return;
   r.finished = true;
   clearTimeout(r.headTimer);
-  if (r.error || !r.full.trim()) {
+  // Gone wrong with something to show for it, it stays as it is, to go on from there.
+  const did = r.steps.some((s) => s.state === "done" && !["round", "retry", "shorten"].includes(s.how));
+  r.broke = Boolean(r.error) && (Boolean(r.full.trim()) || did);
+  if (r.broke) {
+    breakOff(r);
+  } else if (r.error || !r.full.trim()) {
     chat.history.pop(); // the question goes unanswered
     chat.log.pop(); // nor is it gone over for memory
     chat.saidAt = 0; // and the time may have gone with it
-    const err = el("div", r.stopped ? "err stopped" : "err", r.error || (r.stopped ? "停下了" : "唔…一时不知道说啥了"));
-    // Not answered: the question stays up, to be asked again as it was; the settings are
-    // offered only when they are what's wrong.
+    // Not answered: the question stays up, to be asked again as it was.
     r.failed = !r.stopped;
-    if (r.failed) {
-      if (r.tried) err.append(el("small", "tried", `自己重试了 ${r.tried} 次，还是不行`));
-      const acts = el("div", "err-acts");
-      r.again = linkButton("重试", () => retry(r));
-      acts.append(r.again);
-      if (fixInSettings(r.error)) acts.append(linkButton("去设置看看", () => invoke("open_settings")));
-      err.append(acts);
-    }
-    if (r.error) pet.playOnce(pick(ANIMS.toolError), { force: true, minMs: 1500 });
-    r.body.replaceChildren(err);
+    r.body.replaceChildren(r.stopped ? el("div", "err stopped", "停下了") : sayTrouble(r, "重试", askAgain));
     r.work = null;
   } else if (!replyKept(r)) {
     // Declined, or stopped halfway (cut off, it may have been the model still thinking):
@@ -1204,7 +1378,8 @@ function finishReply(r) {
     chat.history.push(r.said);
     r.logged = logChat("assistant", r.full.trim());
   }
-  if (r.work) {
+  if (r.error) pet.playOnce(pick(ANIMS.toolError), { force: true, minMs: 1500 });
+  if (r.work && !r.broke) {
     // Typed out before it ended, its last line was drawn settled: now it is drawn whole,
     // with the answer told from how it got there.
     showReply(r);
@@ -1239,6 +1414,57 @@ function finishReply(r) {
   pet.render();
 }
 
+/** A reply went wrong halfway: what there is of it stays, as far as it got, in the chat as
+ *  well, so that the next message has it to go by; under it, a way to have it go on. */
+function breakOff(r) {
+  r.failed = true; // the question stays up
+  r.brokeAt = now();
+  if (r.full.trim()) {
+    r.said = { role: "assistant", text: r.full.trim() };
+    chat.history.push(r.said);
+    r.logged = logChat("assistant", r.full.trim());
+  } else {
+    // Nothing said to answer the question with.
+    chat.history.pop();
+    chat.log.pop();
+    chat.saidAt = 0;
+  }
+  showReply(r);
+  setHead(r, "stopped", r.full.trim() ? "说到一半断了" : "做到一半断了");
+  r.head.classList.remove("live");
+  r.trouble = sayTrouble(r, "重试，接着写完", carryOn);
+  r.body.append(r.trouble);
+  r.toEnd = true; // where that is
+}
+
+/** What went wrong with reply `r`, in a line that says more in a card (look) and copies it all
+ *  when clicked, over a button `again` that does `act`; the settings are offered only when
+ *  they are what's wrong. */
+function sayTrouble(r, again, act) {
+  const err = el("div", "err");
+  if (r.error) {
+    const { say, said } = tell(r.error);
+    const tries = (r.tried && r.steps.at(-1).tries) || [];
+    const more = said || tries.length;
+    const why = el(more ? "button" : "div", "why", say);
+    if (more) {
+      why.tries = [...tries, { n: 0, why: r.error }]; // the last, after the tries
+      why.onclick = (e) => {
+        e.stopPropagation();
+        copyTrouble(why);
+      };
+    }
+    err.append(why);
+  } else err.append("唔…一时不知道说啥了");
+  if (r.tried) err.append(el("small", "tried", `自己重试了 ${r.tried} 次，还是不行`));
+  const acts = el("div", "err-acts");
+  r.again = linkButton(again, () => act(r));
+  acts.append(r.again);
+  if (fixInSettings(r.error)) acts.append(linkButton("去设置看看", () => invoke("open_settings")));
+  err.append(acts);
+  return err;
+}
+
 /** A button that reads as a link, in a reply that went wrong. */
 function linkButton(text, onClick) {
   const b = el("button", "link", text);
@@ -1249,12 +1475,48 @@ function linkButton(text, onClick) {
   return b;
 }
 
-/** Asks again what went unanswered: the message is sent again as it was, as an edit of it
- *  would be, the error going with what came after it. */
-function retry(r) {
-  if (!chat || chat.reply !== r || chat.phase !== "idle" || chat.editing || chatEl.classList.contains("away")) return;
+/** The message reply `r` is to, if something can be done about that reply now. */
+function askedFor(r) {
+  if (!chat || chat.reply !== r || chat.editing || chatEl.classList.contains("away")) return null;
   const asked = chat.items[chat.items.indexOf(r) - 1];
-  if (asked?.kind !== "me") return;
+  return asked?.kind === "me" ? asked : null;
+}
+
+/** Has a reply that broke off go on from there, with what its tools gave it. */
+function carryOn(r) {
+  const asked = askedFor(r);
+  if (!asked || chat.phase !== "idle") return;
+  chat.draft = stow() || chat.draft;
+  follow();
+  chat.stack = [asked, r];
+  chat.attended = true;
+  // The chat is as it was then, ending with the question.
+  if (r.said) {
+    chat.history = cutAt(chat.history, [r], 0, "said");
+    chat.log = cutAt(chat.log, [r], 0, "logged");
+    r.said = r.logged = null;
+  } else {
+    chat.history.push(asked.said);
+    chat.log.push(asked.logged);
+  }
+  r.trouble.remove();
+  Object.assign(r, { trouble: null, again: null, ended: false, finished: false, broke: false, toEnd: false, failed: false, error: null, tried: undefined });
+  r.stepsFrom = r.steps.length; // what goes wrong from here on is told of afresh
+  r.since += now() - r.brokeAt;
+  r.head.classList.add("live");
+  sayHead(r, { how: "think" });
+  chat.phase = "waiting";
+  chat.req = ++chatReq;
+  ask(asked, asked.said, r.full);
+  layoutChat();
+  pet.render();
+}
+
+/** Asks again what reply `r` is to, which goes, under way or not: the message is sent again as
+ *  it was, as an edit of it would be. */
+function askAgain(r) {
+  const asked = askedFor(r);
+  if (!asked) return;
   // Whatever is typed in the box for the next message waits for the answer, and comes back.
   const draft = [...chat.stack, chat.standby].find((x) => x?.kind === "compose")?.input?.value;
   editMsg(asked);
@@ -1407,7 +1669,10 @@ function scrollChat(dist) {
   // A turn of its own, not one more step of the last one.
   const fresh = t - (chat.wheelAt ?? -Infinity) > GESTURE_GAP_MS;
   chat.wheelAt = chat.quietSince = t;
+  if (chat.reply) chat.reply.toEnd = false;
   clearTimeout(chat.landing);
+  unpeek(true);
+  if (!chat.browse && !pulled(dist, t)) return;
   if (!chat.browse && !lookBack(dist)) return nudge(dist);
   const b = chat.browse;
   const way = Math.sign(dist);
@@ -1425,7 +1690,50 @@ function scrollChat(dist) {
     scrollTo(stop);
   } else tug(b, stop, dist, fresh);
   // Back at the newest end: the chat is followed from there once the wheel rests.
-  landSoon();
+  landSoon(way < 0);
+}
+
+/** Following the chat, with what came before folded away: the wheel turned back by `dist`
+ *  pulls at the bubbles on show first, which give less and less, as a note over them fills up.
+ *  Turned far enough before they spring back or soon after, the rest of the chat comes.
+ *  Whether the wheel is to go on as ever. */
+function pulled(dist, t) {
+  const folded = !chat.stack.some((m) => m.card.classList.contains("scroll")) && chat.items.some((m) => !chat.stack.includes(m));
+  if (dist < 0 || !folded) {
+    letPull();
+    return true;
+  }
+  const p = (chat.pull ??= { sum: 0, out: 0, last: t, timer: 0 });
+  if (t - p.last > TUG_KEPT_MS) p.sum = 0;
+  p.sum += dist;
+  p.last = t;
+  clearTimeout(p.timer);
+  if (p.sum > PULL_FULL) {
+    letPull();
+    return true;
+  }
+  p.out = PULL_REACH * (1 - Math.exp(-p.sum / TUG));
+  moreEl.style.setProperty("--full", p.sum / PULL_FULL);
+  moreEl.classList.add("on");
+  p.timer = setTimeout(() => {
+    if (chat?.pull !== p) return;
+    p.out = 0;
+    moreEl.classList.remove("on");
+    layoutChat();
+  }, TUG_MS * 2);
+  layoutChat();
+  return false;
+}
+
+/** No more pull at the bubbles on show: they go back where they were, unless `back` is off
+ *  (the chat being laid out anyway). */
+function letPull(back = true) {
+  const p = chat?.pull;
+  if (!p) return;
+  clearTimeout(p.timer);
+  chat.pull = null;
+  moreEl.classList.remove("on");
+  if (back && p.out) layoutChat();
 }
 
 /** The wheel turned on at the end of a long reply, `at`: the rest of the chat shows a little,
@@ -1452,7 +1760,7 @@ function tug(b, at, dist, fresh) {
   p.timer = setTimeout(() => {
     if (chat?.browse !== b || b.pull !== p) return;
     scrollTo(p.at, PULL);
-    landSoon();
+    landSoon(p.way < 0);
   }, TUG_MS);
 }
 
@@ -1484,9 +1792,12 @@ function trailing(spans, at) {
   return writing && chatEl.classList.contains("below") && Math.abs(at - s.extra) < 1;
 }
 
-function landSoon() {
+/** The chat is followed as it goes again soon, if the view is where following it has it.
+ *  `home`: it was on its way there. Turned back with all of the chat in view, it is there as
+ *  well, and stays, or what just came would go again. */
+function landSoon(home = true) {
   const b = chat.browse;
-  if (!atNewest(b)) return;
+  if (!atNewest(b) || (!home && b.back.to < 1)) return;
   clearTimeout(chat.landing);
   chat.landing = setTimeout(() => {
     if (!chat || chat.browse !== b || !atNewest(b)) return;
@@ -1540,6 +1851,7 @@ export function layoutChat() {
   // further down it.
   const staying = new Set(list.filter((m) => m.sp && m.el.isConnected && !m.gone));
   const top = Math.min(...[...staying].map(order).filter(Number.isFinite));
+  if (b) letPull(false);
   for (const m of list) {
     if (m.gone) {
       // Back before it was quite gone: on from wherever it got to.
@@ -1551,6 +1863,7 @@ export function layoutChat() {
     msgs.add(m);
     m.sp = null;
     m.enter = Number.isFinite(top) && order(m) < top ? "far" : "near";
+    m.wait = b && m.enter === "far" ? Math.min(COME_LAST, (top - order(m) - 1) * COME_EVERY) : 0;
     if (m.stale) drawAgain(m); // a formula's script loaded while it was away
   }
   for (const m of list) {
@@ -1570,7 +1883,10 @@ export function layoutChat() {
   for (const m of list) {
     m.el.classList.toggle("nox", m !== closer);
     m.el.classList.toggle("tailless", m !== last);
-    m.el.classList.toggle("noacts", !copyText(m));
+    const [copies, redoes] = [Boolean(copyText(m)), canRedo(m)];
+    m.el.classList.toggle("noacts", !copies && !redoes);
+    m.el.classList.toggle("noredo", !redoes);
+    m.copy.disabled = !copies;
   }
   if (back && closer) {
     // It is where the view's own was until now, so it doesn't pop up.
@@ -1592,7 +1908,7 @@ export function layoutChat() {
       // nothing left to scroll at rest, and setting it here would jump to the top.
       m.card.scrollLeft = 0;
       const landed = m === chat.landed && staying.has(m);
-      settle(m, { y, w: m.nw + (scroll ? SCROLLBAR : 0), h, s: 1, o: 1 }, landed);
+      settle(m, { y: y - (chat.pull?.out ?? 0), w: m.nw + (scroll ? SCROLLBAR : 0), h, s: 1, o: 1 }, landed);
       if (landed) {
         m.el.style.height = `${m.sp.h.v}px`;
         m.card.scrollTop = chatEl.classList.contains("below") ? 0 : m.card.scrollHeight;
@@ -1600,6 +1916,14 @@ export function layoutChat() {
       y += h + CHAT_GAP;
     }
     chat.landed = null;
+    if (chat.pull) {
+      // The note goes past the furthest bubble, over its middle.
+      const far = `${Math.min(y - 2, height - 20)}px`;
+      const below = chatEl.classList.contains("below");
+      moreEl.style.top = below ? far : "";
+      moreEl.style.bottom = below ? "" : far;
+      moreEl.style.left = `${placeX(list[0], list[0].nw)[0] + list[0].nw / 2}px`;
+    }
   }
   animate();
 }
@@ -1712,8 +2036,12 @@ function settle(m, to, along = false, lag = 0, grow = false) {
   if (!m.sp) {
     // A new bubble pops up from just below where it belongs; one back on show slides in
     // from the side it comes from.
-    const from = { far: 22, near: -22 }[m.enter] ?? -18;
-    m.sp = { y: new Spring(to.y + from, MOVE), w: new Spring(to.w, SIZE), h: new Spring(to.h, SIZE), s: new Spring(m.enter ? 0.96 : 0.5, POP), o: new Spring(0, FADE) };
+    // What was folded away comes from further off, and takes its time.
+    const from = { far: 44, near: -22 }[m.enter] ?? -18;
+    m.slow = m.enter === "far";
+    const [move, pop, fade] = m.slow ? [COME, [...COME.slice(0, 2), POP[2]], COME_FADE] : [MOVE, POP, FADE];
+    const small = { far: 0.88, near: 0.96 }[m.enter] ?? 0.5;
+    m.sp = { y: new Spring(to.y + from, move), w: new Spring(to.w, SIZE), h: new Spring(to.h, SIZE), s: new Spring(small, pop), o: new Spring(0, fade) };
     m.enter = null;
   } else if (along) {
     m.sp.y.v += to.y - m.sp.y.to - lag;
@@ -1850,8 +2178,18 @@ function placeClose(b, below, dt) {
 export function chatRects() {
   if (chatEl.classList.contains("away")) return [];
   const rects = (parts) => [...chatEl.querySelectorAll(parts)].map((e) => e.getBoundingClientRect());
-  const acts = rects(".msg:is(.hover, :has(:focus-visible)):not(.gone, .noacts, .standby, .out) > .acts");
   const b = chat?.browse;
+  const acts = [...chatEl.querySelectorAll(".msg:is(.hover, :has(:focus-visible)):not(.gone, .noacts, .standby, .out) > .acts")].map((e) => {
+    const r = e.getBoundingClientRect();
+    // With the cursor on the bubble, all the way along its side: it may be on its way over
+    // from anywhere on it (aimAt).
+    const side = e.parentElement.classList.contains("hover") && e.parentElement.querySelector(":scope > .card").getBoundingClientRect();
+    if (!side) return r;
+    const top = Math.min(r.top, b ? Math.max(side.top, viewEl.getBoundingClientRect().top) : side.top);
+    return new DOMRect(r.x, top, r.width, Math.max(r.bottom, b ? 0 : side.bottom) - top);
+  });
+  const card = peekRect();
+  if (card) acts.push(card);
   if (!b) return [...rects(".msg:not(.gone, .standby) > .card, .msg:not(.gone, .standby, .nox) > .x"), ...acts];
   const around = [...rects(".view > .x, .view > .bar:not([hidden])"), ...acts];
   if (b.box) around.push(b.box.card.getBoundingClientRect());
@@ -1913,7 +2251,18 @@ function frame(t) {
   const fade = b && fades(b);
   for (const m of msgs) {
     if (!m.sp) continue; // not laid out yet
-    for (const s of Object.values(m.sp)) if (s.run(dt)) moving = true;
+    if (m.wait > 0 && !m.gone) {
+      m.wait -= dt; // after the one before it (layoutChat)
+      moving = true;
+    } else {
+      const still = Object.values(m.sp).filter((s) => s.run(dt)).length === 0;
+      if (!still) moving = true;
+      else if (m.slow) {
+        // It is there: from here on it moves like any other.
+        m.slow = false;
+        for (const [k, spring] of [["y", MOVE], ["s", POP], ["o", FADE]]) [m.sp[k].k, m.sp[k].c] = spring;
+      }
+    }
     if (m.gone && m.sp.o.v < 0.03) {
       m.el.remove();
       msgs.delete(m);
@@ -1943,10 +2292,11 @@ function frame(t) {
     const held = b && !m.gone && b.spans.find((s) => s.m === m && s.extra);
     if (held) scrollCard(held, below);
     // Followed as it is written, its last words are what shows.
-    else if (m.fold ? m.foldEnd : chat && m === chat.reply && !m.finished) m.card.scrollTop = m.card.scrollHeight;
+    else if (m.fold ? m.foldEnd : chat && m === chat.reply && (!m.finished || m.toEnd)) m.card.scrollTop = m.card.scrollHeight;
     else if (m.fold) m.card.scrollTop = 0;
   }
   if (b && placeClose(b, below, dt)) moving = true;
+  placePeek(sameCite);
   if (t - lastHits > 120 || !moving) {
     lastHits = t;
     pet.queueHitRects();
@@ -1958,19 +2308,85 @@ function frame(t) {
 /** What is folding up or opening moves on by `dt`, its bubble keeping to its size all the
  *  way, so that the answer under it stays where it is. Whether anything still is. */
 function stepFolds(dt) {
-  const folding = [...msgs].filter((m) => m.fold);
+  const folding = [...msgs].filter((m) => m.fold || m.slides?.size);
   if (!folding.length || !chat) return false;
   for (const m of folding) {
-    if (!m.fold.run(dt)) foldDone(m);
-    else m.work.style.height = `${Math.max(0, m.fold.v)}px`;
+    if (m.fold && !m.fold.run(dt)) foldDone(m);
+    else if (m.fold) m.work.style.height = `${Math.max(0, m.fold.v)}px`;
+    for (const [box, height] of m.slides ?? []) {
+      const moving = height.run(dt);
+      box.style.height = moving ? `${Math.max(0, height.v)}px` : "";
+      if (moving) continue;
+      box.hidden = !height.to;
+      m.slides.delete(box);
+    }
   }
   layoutChat();
+  // It may only now have got too big to fit.
+  for (const m of folding) if (!chat.browse && [...(m.slides?.values() ?? [])].some((s) => s.to)) holdStill(m);
   for (const m of folding) {
     if (!m.sp) continue;
     m.sp.h.v = m.sp.h.to;
     m.sp.h.vel = 0;
   }
-  return folding.some((m) => m.fold);
+  return folding.some((m) => m.fold || m.slides?.size);
+}
+
+// ---- the card that says more (peek.js)
+
+/** What has one: the pages a reply points at, and what went wrong. */
+const PEEKS = '.cite, .step[data-how="retry"] .line, .err button.why';
+
+/** What draws the card for `at`, one of PEEKS, if it has one. */
+function drawerOf(at) {
+  if (at.tries) return (box) => (at.card = drawTrouble(box, at.tries, () => copyOut(report(at.tries))));
+  if (at.dataset.cites) return (box) => (at.card = drawSources(box, pagesOf(at), (url) => invoke("open_link", { url })));
+  return null;
+}
+
+/** The card for `at`, one of PEEKS; right away with `now`. */
+function look(at, now = false) {
+  const draw = chat && drawerOf(at);
+  if (!draw) return;
+  if (at.dataset.cites) at.spot = spotOf(at);
+  peek(at, draw, now);
+}
+
+/** Where label `at` is, to find it again once its words are drawn again: its reply, and which
+ *  of the labels there for the same pages it is (the numbers are the chat's, so a page may be
+ *  pointed at more than once). */
+function spotOf(at) {
+  const msg = at.closest(".msg");
+  return { msg, i: msg ? spotIn([...msg.querySelectorAll(".cite")], at) : -1 };
+}
+
+/** The card for `at` drawn again, if it is up: there is more to it now. */
+function relook(at) {
+  const draw = chat && drawerOf(at);
+  if (draw) repeek(at, draw);
+}
+
+/** The card for `at`, if it is the one up: its pages as they are gone through there. */
+const cardOf = (at) => (peeksAt(at) ? at.card : null);
+
+/** The pages label `at` stands for. */
+const pagesOf = (at) => at.dataset.cites.split(" ").map((n) => chat.sources.get(Number(n))).filter(Boolean);
+
+/** The label that took the place of `was`, its words drawn again: in the same reply, the same
+ *  one of those for its pages. */
+function sameCite(was) {
+  const { msg, i } = was.spot ?? {};
+  if (!msg?.isConnected) return null;
+  const now = atSpot([...msg.querySelectorAll(".cite")], was.dataset.cites, i);
+  if (now) Object.assign(now, { card: was.card, spot: was.spot });
+  return now;
+}
+
+/** A click on what went wrong copies it, the card saying so. */
+function copyTrouble(at) {
+  look(at, true);
+  const done = copyOut(report(at.tries));
+  setTimeout(() => at.card?.copied(done));
 }
 
 /** What the pet does while chatting, all at one desk. */
@@ -2003,6 +2419,10 @@ export function tidyChat(t) {
   else if (t - chat.quietSince >= CHAT_IDLE_MS) closeChat();
 }
 
+/** Over the bubbles on show while the wheel pulls at them (pulled). */
+const moreEl = el("div", "older");
+moreEl.innerHTML = `${FOLD_ICON}<span>再滚一下，看前面聊的</span>`;
+
 /** Looking back, the part of the chat's column the strip shows in: it takes the wheel in the
  *  gaps between the bubbles, and has the close button, which goes by the bubbles (placeClose),
  *  and the bar for where in the chat it is. */
@@ -2015,7 +2435,8 @@ viewEl.append(closeEl, barEl);
 /** `p`: what the chat does things with (pet.js, `pet`). */
 export function startChat(p) {
   pet = p;
-  chatEl.prepend(viewEl);
+  chatEl.prepend(viewEl, moreEl);
+  startPeek(chatEl, () => pet.edges, pet.queueHitRects);
   barEl.addEventListener("pointerdown", dragBar);
   // As on the copy button: the focus stays in the box.
   viewEl.addEventListener("mousedown", (e) => e.preventDefault());
@@ -2034,7 +2455,7 @@ export function startChat(p) {
   // an input method composes in the box from the first key. Not while text is selected.
   chatEl.addEventListener("pointerup", (e) => {
     if (!chat || chat.phase !== "idle" || chatEl.classList.contains("away") || !document.hasFocus()) return;
-    if (composing() || e.target.closest("button, a") || !getSelection().isCollapsed) return;
+    if (composing() || e.target.closest("button, a, .peek") || !getSelection().isCollapsed) return;
     chat.attended = true; // clicked on, so being looked at
     focusStandby();
   });
@@ -2043,6 +2464,10 @@ export function startChat(p) {
     "wheel",
     (e) => {
       if (!chat || chatEl.classList.contains("away")) return;
+      // What the provider said, when there is more of it than shows, scrolls itself.
+      const said = e.target.closest(".peek .said");
+      if (said && said.scrollHeight > said.clientHeight + 1) return;
+      if (e.target.closest(".peek")) return e.preventDefault();
       const dy = e.deltaY * ([1, 40, 400][e.deltaMode] ?? 1);
       if (!dy || Math.abs(e.deltaX) > Math.abs(dy)) return; // across a table or a formula
       // More typed than the box shows, or more files: the wheel over it is the box's own.
@@ -2056,6 +2481,8 @@ export function startChat(p) {
     { passive: false },
   );
   chatEl.addEventListener("scroll", onCardScroll, true); // it doesn't bubble
+  // Its scrollbar, maybe, or a fold in it: where it is from here on is the user's doing.
+  chatEl.addEventListener("pointerdown", () => chat?.reply && (chat.reply.toEnd = false));
   // Links in a reply open in the browser, not in the pet's page; a code block's button
   // copies the code.
   chatEl.addEventListener("click", (e) => {
@@ -2065,10 +2492,47 @@ export function startChat(p) {
       copyWith(copy.parentElement.querySelector("pre")?.textContent, copy, "复制代码");
       return;
     }
+    const cite = e.target.closest(".cite");
+    if (cite) {
+      // The one its card shows, if it is up.
+      const page = cardOf(cite)?.current() ?? pagesOf(cite)[0];
+      if (page) invoke("open_link", { url: page.url });
+      return;
+    }
     const a = e.target.closest("a[href]");
     if (!a) return;
     e.preventDefault();
     invoke("open_link", { url: a.getAttribute("href") });
+  });
+  chatEl.addEventListener("pointerover", (e) => {
+    const at = e.target.closest(PEEKS);
+    if (at) look(at);
+    else if (e.target.closest(".peek")) stayPeeking();
+    else unpeek();
+  });
+  chatEl.addEventListener("pointerout", (e) => {
+    if (!e.relatedTarget?.closest?.(`.peek, ${PEEKS}`)) unpeek();
+  });
+  chatEl.addEventListener("focusin", (e) => {
+    const at = e.target.closest(PEEKS);
+    if (at?.matches(":focus-visible")) look(at, true);
+  });
+  chatEl.addEventListener("focusout", (e) => {
+    if (e.target.closest(PEEKS) && !e.relatedTarget?.closest?.(".peek")) unpeek();
+  });
+  // The arrows go through the pages of a label with the focus on it.
+  chatEl.addEventListener("keydown", (e) => {
+    const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    const cite = way && e.target.closest(".cite");
+    const card = cite && cardOf(cite);
+    if (!card || pagesOf(cite).length < 2) return;
+    e.preventDefault();
+    card.go(way);
+  });
+  // As on the copy button: the focus stays where it was, so that keys typed next go on into
+  // the chat.
+  chatEl.addEventListener("mousedown", (e) => {
+    if (e.target.closest(`.peek, .step .line, ${PEEKS}`)) e.preventDefault();
   });
   window.addEventListener("blur", dropStandby);
   window.addEventListener("resize", fitChat);
