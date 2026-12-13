@@ -189,5 +189,39 @@ function settle(line, bare) {
 export const fixInSettings = (error) => /设置|密钥|API 地址|找不到这个模型/.test((error || "").split("。服务商说：")[0]);
 
 /** What of a reply to draw: all of it once it has ended and is typed out, and until then
- *  what is typed out so far, with its last line settled (`settledText`). */
-export const replyText = (r) => (r.buffer || !r.ended ? settledText(r.shown) : r.shown);
+ *  what is typed out so far, with its last line settled (`settledText`). `text`: only the
+ *  end of it, from its last step on. */
+export const replyText = (r, text = r.shown) => (r.buffer || !r.ended ? settledText(text) : text);
+
+/**
+ * The first `text.length` characters of a reply, in order, as what it said (`{ text, key }`)
+ * and the steps it took in between (`{ step }`). Each of `steps` has how far into the reply
+ * it came (`at`); one further on than `text` goes isn't there yet. A "round" has nothing to
+ * show: it only parts what was said before tools ran from what was said after. `key` tells
+ * a piece of text from the others, staying the same as more comes in.
+ */
+export function partsOf(text, steps) {
+  const parts = [];
+  let from = 0;
+  let key = 0;
+  const say = (to) => {
+    const said = text.slice(from, to);
+    if (said.trim()) parts.push({ text: said.replace(/^\s*\n/, ""), key });
+    from = to;
+  };
+  for (const step of steps) {
+    if (step.at > text.length) break;
+    say(Math.max(from, step.at));
+    key++;
+    if (step.how !== "round") parts.push({ step });
+  }
+  say(text.length);
+  return parts;
+}
+
+/** Which of `parts` is the answer, -1 when none is: the last thing said, all else being
+ *  how it got there. Until the reply has `ended`, only with no step after it yet. */
+export function answerIn(parts, ended) {
+  const i = parts.findLastIndex((p) => p.text);
+  return ended || i === parts.length - 1 ? i : -1;
+}

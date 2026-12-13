@@ -149,6 +149,9 @@ pub struct AiConfig {
     /// turns `search` off as this goes on and the other way round (unless the provider has
     /// no search of its own); with both on, the chat uses Exa.
     pub exa: bool,
+    /// How many times in a row a request that went wrong in passing (the network, the
+    /// provider's side: `ai::fail::passing`) is sent again by itself; 0 for never.
+    pub retries: u32,
     /// What the user wants of the chat in their own words, sent before everything else
     /// (ai/prompts.rs); empty for nothing.
     pub instructions: String,
@@ -178,6 +181,7 @@ impl Default for AiConfig {
             screen: false,
             search: false,
             exa: false,
+            retries: 3,
             instructions: String::new(),
             identity: String::new(),
             persona: "default".into(),

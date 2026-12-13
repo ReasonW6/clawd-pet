@@ -372,6 +372,13 @@
           </div>
           <div class="error clash-warn" hidden></div>
         </div>
+
+        <div class="card">
+          <label class="row">
+            <span class="text"><b>出错自动重试</b><small>断网、服务商出错或太忙时，隔几秒自己再试；填 0 就不试。密钥不对、余额不足这类要你来改的，直接告诉你</small></span>
+            <span class="unit">最多 <input type="number" data-key="ai.retries" min="0" max="10" /> 次</span>
+          </label>
+        </div>
         <p class="hint" id="ai-usage"></p>
       </section>
 

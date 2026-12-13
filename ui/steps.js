@@ -1,0 +1,178 @@
+// What a reply does on its way (chat.js): looking things up, reading pages, a look at the
+// screen... in words, and as little pixel drawings that move while it is at it. No page
+// state in here.
+
+/** `head`: the line over the reply while it is at it; `row`: the step among its words;
+ *  `failed`: the same once it came to nothing. */
+const WORDS = {
+  think: { head: "正在思考" },
+  write: { head: "正在回复" },
+  search: { head: "正在搜索网页", row: "搜索网页", failed: "没搜成" },
+  link: { head: "正在打开链接", row: "打开链接", failed: "没打开链接" },
+  read: { head: "正在阅读网页", row: "阅读网页", failed: "没读成网页" },
+  look: { head: "正在看屏幕", row: "看一眼屏幕", failed: "没看成屏幕" },
+  recall: { head: "正在翻笔记", row: "翻翻笔记", failed: "没翻成笔记" },
+  setting: { head: "正在改设置", row: "改设置", failed: "没改成设置" },
+  shorten: { head: "聊得太长，正在压缩", row: "压缩太长的内容", failed: "没压缩成" },
+  retry: { head: "出错了，正在重试", row: "重试", failed: "重试没成" },
+};
+
+/** Which try it is at, for a step that tries again (`n` of `of`). */
+const tries = ({ n, of }) => (n ? ` ${n}/${of}` : "");
+export const headWords = (step) => WORDS[step.how].head + tries(step);
+export const rowWords = (step) => WORDS[step.how][step.state === "fail" ? "failed" : "row"] + tries(step);
+
+/** How many times the request that went wrong last was tried again, if it was: its tries are
+ *  the last step, whether or not some of its words came before it went wrong. A step after
+ *  them (the round's tools, the next round) means they came to something. */
+export function triedLast(steps) {
+  const last = steps.at(-1);
+  return last?.how === "retry" ? last.n : undefined;
+}
+
+/** Where pages are, for a step that opens them: their sites, each once. */
+function sites(urls) {
+  const hosts = urls.map((u) => {
+    try {
+      return new URL(u).hostname.replace(/^www\./, "");
+    } catch {
+      return u;
+    }
+  });
+  return [...new Set(hosts)].join("、");
+}
+
+/** What a step was about: what it searched for, the sites it read, the notes it looked up,
+ *  the setting it changed (`what`, as the backend tells it). */
+export function detailOf({ how, what = [], note }) {
+  if (note) return note;
+  return how === "read" || how === "link" ? sites(what) : what.join("、");
+}
+
+/** How long a reply took: "12 秒", "1 分 5 秒". */
+export function took(ms) {
+  const s = Math.max(1, Math.round(ms / 1000));
+  if (s < 60) return `${s} 秒`;
+  return s % 60 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${s / 60} 分钟`;
+}
+
+// ---- the drawings: 9×9 pixels, like the pet's, each a few frames. The first is how it
+// stands still.
+
+const INK = {
+  K: "#2b2b2b", // outlines
+  O: "#e17f50", // Clawd's orange, and its shadow
+  D: "#b05025",
+  P: "#ffd3ba", // bare wood
+  W: "#fffdf9",
+  L: "#d8c3b0", // lines of writing
+  B: "#a5d3e2", // glass, sea
+  G: "#6fab74",
+  T: "#3f6f78", // a screen
+  C: "#8fc5c4", // what's on it
+  M: "#a79a8c",
+};
+
+const SIZE = 9;
+const BLANK = ".".repeat(SIZE);
+
+/** `rows` moved `x` right and `y` down. */
+const moved = (rows, x, y) =>
+  Array.from({ length: SIZE }, (_, i) => (rows[i - y] ?? BLANK)).map((r) => (".".repeat(x) + r).slice(0, SIZE));
+/** `rows` with others in place of some of them, by number. */
+const redrawn = (rows, some) => rows.map((r, i) => some[i] ?? r);
+
+const LENS = ["..KKK....", ".KBWBK...", "KBWBBBK..", "KBBBBBK..", ".KBBBK...", "..KKKO...", ".....DO..", "......DO.", BLANK];
+const PAGE = [".KKKKKK..", ".KWWWWKK.", ".KLLLWWK.", ".KWWWWWK.", ".KLLLLWK.", ".KWWWWWK.", ".KLLLWWK.", ".KWWWWWK.", ".KKKKKKK."];
+const SCREEN = ["KKKKKKKKK", "KTTTTTTTK", "KTCCCTTTK", "KTTTTTTTK", "KTCCCCCTK", "KTTTTTTTK", "KKKKKKKKK", "...KKK...", "..KKKKK.."];
+const BOOK = [BLANK, "KKKK.KKKK", "KWWWKWWWK", "KWLLKLLWK", "KWWWKWWWK", "KWLLKLLWK", "KWWWKWWWK", "KOOOKOOOK", ".KKK.KKK."];
+const PENCIL = [".....KK..", "....KOOK.", "...KOODK.", "..KOODK..", ".KPODK...", ".KPPK....", ".KKK.....", BLANK, BLANK];
+
+/** A globe with the land gone `turn` pixels round. */
+function globe(turn) {
+  const land = ["BBBGGBBBBBBB", "BBGGGGBBBGGB", "BGGGGBBBGGGG", "BBGGBBBBGGGB", "BBBGGBBBBGBB", "BBBGBBBBBBBG", "BBBBBBBGGBBB"];
+  return [
+    "..KKKKK..",
+    ...land.map((row, y) => {
+      const inset = y === 0 || y === 6 ? 2 : 1;
+      const wide = SIZE - 2 * inset;
+      const sea = (row + row).slice(turn + inset, turn + inset + wide);
+      return ".".repeat(inset - 1) + "K" + sea + "K" + ".".repeat(inset - 1);
+    }),
+    "..KKKKK..",
+  ];
+}
+
+/** Two arrows after each other round a ring. */
+const TURN = ["..OOOO.O.", ".OO..OOO.", "OO...OOO.", "O........", BLANK, "........D", ".DDD...DD", ".DDD..DD.", ".D.DDDD.."];
+/** `rows` a quarter of a turn round. */
+const turned = (rows) => rows.map((_, y) => rows.map((_, x) => rows[SIZE - 1 - x][y]).join(""));
+
+/** Two sliders, their knobs `a` and `b` along. */
+function sliders(a, b) {
+  const knob = (x, mid) => (".".repeat(x) + (mid ? "KOK" : "KKK")).padEnd(SIZE, ".").replace(/\./g, mid ? "M" : ".");
+  return [BLANK, knob(a), knob(a, true), knob(a), BLANK, knob(b), knob(b, true), knob(b), BLANK];
+}
+
+const SPARK = [
+  [BLANK, BLANK, BLANK, "....O....", "...OOO...", "....O....", BLANK, BLANK, BLANK],
+  [BLANK, "....O....", "....O....", "...OOO...", ".OOOOOOO.", "...OOO...", "....O....", "....O....", BLANK],
+  ["....O....", ".O..O..O.", "..O.O.O..", "...OOO...", "OOOODOOOO", "...OOO...", "..O.O.O..", ".O..O..O.", "....O...."],
+  ["....O....", ".OO.O.OO.", ".OOOOOOO.", "..OODOO..", "OOODDDOOO", "..OODOO..", ".OOOOOOO.", ".OO.O.OO.", "....O...."],
+];
+
+const ART = {
+  think: [SPARK[2], SPARK[3], SPARK[2], SPARK[1], SPARK[0], SPARK[1]],
+  write: [
+    redrawn(PENCIL, { 8: "LL......." }),
+    redrawn(moved(PENCIL, 1, 1), { 8: "LLL......" }),
+    redrawn(moved(PENCIL, 2, 0), { 8: "LLLLL...." }),
+    redrawn(moved(PENCIL, 1, 1), { 8: "LLLLLL..." }),
+  ],
+  search: [LENS, moved(LENS, 1, 0), moved(LENS, 1, 1), moved(LENS, 0, 1)],
+  read: [redrawn(PAGE, { 2: ".KOOOWWK." }), redrawn(PAGE, { 4: ".KOOOOWK." }), redrawn(PAGE, { 6: ".KOOOWWK." })],
+  link: [globe(0), globe(3), globe(6), globe(9)],
+  look: [
+    SCREEN,
+    redrawn(SCREEN, { 1: "KWWWWWWWK" }),
+    redrawn(SCREEN, { 2: "KWWWWWWWK" }),
+    redrawn(SCREEN, { 3: "KWWWWWWWK" }),
+    redrawn(SCREEN, { 4: "KWWWWWWWK" }),
+    redrawn(SCREEN, { 5: "KWWWWWWWK" }),
+  ],
+  recall: [
+    BOOK,
+    redrawn(BOOK, { 0: "......KK.", 1: "KKKK.KWK.", 2: "KWWWKWWK." }),
+    redrawn(BOOK, { 0: "....KK...", 1: "KKKKKWKKK", 2: "KWWWKWKWK", 3: "KWLLKWKWK" }),
+    redrawn(BOOK, { 0: ".KK......", 1: ".KWK.KKKK", 2: ".KWWKWWWK" }),
+  ],
+  setting: [sliders(1, 5), sliders(3, 3), sliders(5, 1), sliders(3, 3)],
+  shorten: [
+    ["..OOOOO..", "...OOO...", "....O....", "KKKKKKKKK", BLANK, "KKKKKKKKK", "....O....", "...OOO...", "..OOOOO.."],
+    [BLANK, "..OOOOO..", "...OOO...", "....O....", "KKKKKKKKK", "....O....", "...OOO...", "..OOOOO..", BLANK],
+  ],
+  retry: [TURN, turned(TURN)],
+  done: [[BLANK, ".......GG", "......GGG", "GG...GGG.", "GGG.GGG..", ".GGGGG...", "..GGG....", "...G.....", BLANK]],
+  stopped: [[BLANK, "..MMMMM..", ".MMMMMMM.", ".MMMMMMM.", ".MMMMMMM.", ".MMMMMMM.", ".MMMMMMM.", "..MMMMM..", BLANK]],
+};
+
+/** One frame as rects, a run of the same colour in a row as one. */
+function rects(rows) {
+  let out = "";
+  rows.forEach((row, y) => {
+    for (const m of row.matchAll(/([A-Z])\1*/g)) out += `<rect x="${m.index}" y="${y}" width="${m[0].length}" height="1" fill="${INK[m[1]]}"/>`;
+  });
+  return out;
+}
+
+/** One of the drawings as an inline SVG, its frames laid over each other; style.css shows
+ *  them in turn while it moves (`.art` there, by how many there are). */
+export function art(name) {
+  const frames = ART[name];
+  const n = frames.length;
+  const groups = frames.map((rows, i) => `<g style="--at:${(i / n).toFixed(3)}">${rects(rows)}</g>`);
+  return `<svg class="art f${n}" viewBox="0 0 ${SIZE} ${SIZE}" aria-hidden="true">${groups.join("")}</svg>`;
+}
+
+/** Every drawing's frames, for the tests. */
+export const drawings = ART;

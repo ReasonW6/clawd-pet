@@ -3,6 +3,7 @@
 use super::target::Target;
 use serde_json::Value;
 
+#[derive(Clone, Debug)]
 pub enum Fail {
     /// The chat was closed meanwhile.
     Stopped,
@@ -14,17 +15,34 @@ pub enum Fail {
     /// left no room for it.
     Cut(bool),
     Status(u16, String),
+    /// The network, or an error in the middle of the stream.
+    Midway(String),
     Other(String),
 }
 
 pub fn net(e: reqwest::Error) -> Fail {
-    Fail::Other(if e.is_timeout() {
+    // A request that couldn't even be put together (an address that isn't one) stays so.
+    if e.is_builder() {
+        return Fail::Other(format!("请求没发出去，看看设置里的地址对不对：{e}"));
+    }
+    Fail::Midway(if e.is_timeout() {
         "等了半天没回音，网络可能不太好".into()
     } else if e.is_connect() {
         "连不上服务器，看看网络或代理？".into()
     } else {
         format!("网络出错了：{e}")
     })
+}
+
+/// An error in the middle of the stream, with what the provider said: its message, and its
+/// code and type where the message doesn't say them (some say `content_filter` only there).
+pub fn in_stream(e: &Value) -> Fail {
+    let msg = e["message"].as_str().map_or_else(|| e.to_string(), str::to_owned);
+    let mut said = clip(&msg, 160);
+    for w in [&e["code"], &e["type"]].iter().filter_map(|w| w.as_str()).filter(|w| !w.is_empty() && !msg.contains(w)) {
+        said.push_str(&format!("（{}）", clip(w, 40)));
+    }
+    Fail::Midway(format!("出错了{THEY_SAID}{said}"))
 }
 
 /// Where what an error says in the pet's own words ends and what the provider said, in
@@ -38,7 +56,7 @@ pub fn describe(f: Fail) -> String {
         Fail::NoSearch => "这个模型用不了联网搜索".into(),
         Fail::Cut(false) => TRUNCATED.into(),
         Fail::Cut(true) => "聊天太长，没给回复留下地方".into(),
-        Fail::Other(m) => m,
+        Fail::Midway(m) | Fail::Other(m) => m,
         // Where it points (`status` says it so), or what the provider said if it didn't say.
         Fail::Status(code @ 300..=399, to) => {
             let hint = "这个地址跳转到了别处，为了不把密钥带过去没有跟着走";
@@ -75,7 +93,7 @@ pub fn describe(f: Fail) -> String {
 }
 
 /// A request turned down for asking for a model the provider doesn't have.
-fn no_such_model(msg: &str) -> bool {
+pub fn no_such_model(msg: &str) -> bool {
     let m = msg.to_lowercase();
     m.contains("model_not_found")
         || m.contains("模型不存在")
@@ -191,9 +209,63 @@ pub fn too_long(f: &Fail) -> bool {
         Fail::Cut(full) => *full,
         Fail::Status(413, _) => true,
         Fail::Status(code, msg) => turned_down(*code) && says(msg),
-        Fail::Other(msg) => says(msg),
+        Fail::Midway(msg) | Fail::Other(msg) => says(msg),
         _ => false,
     }
+}
+
+/// What may well go through when asked again a moment later: the network, the provider's
+/// side having trouble, too many requests at once. Not what stays wrong until the user does
+/// something about it: the key, the model, the balance, a chat too long.
+pub fn passing(f: &Fail) -> bool {
+    // The balance or the plan's quota used up also comes as a 429, or in the stream.
+    const SPENT: &[&str] = &["insufficient", "billing", "current quota", "余额", "欠费", "充值"];
+    let spent = |msg: &str| {
+        let m = msg.to_lowercase();
+        SPENT.iter().any(|w| m.contains(w))
+    };
+    match f {
+        Fail::Status(408 | 425 | 500..=599, _) => true,
+        Fail::Status(429, msg) => !spent(msg),
+        Fail::Midway(msg) => !spent(msg) && !too_long(f) && !msg.split_once(THEY_SAID).is_some_and(|(_, said)| stays(said)),
+        _ => false,
+    }
+}
+
+/// What a provider says in the stream (some relays and OpenAI-compatible services send
+/// these there rather than as a status) that asking again won't change: a model it doesn't
+/// have, the key or what it may do, or the content turned down, which would only be made
+/// again to be turned down again.
+fn stays(said: &str) -> bool {
+    const SIGNS: &[&str] = &[
+        // The key, or what it may do.
+        "api key",
+        "api_key",
+        "apikey",
+        "unauthorized",
+        "authentication",
+        "permission",
+        "forbidden",
+        "密钥",
+        "鉴权",
+        "认证",
+        "权限",
+        // The content turned down.
+        "content_filter",
+        "content filter",
+        "content_policy",
+        "content policy",
+        "content management", // Azure OpenAI
+        "was filtered",
+        "moderation",
+        "safety",
+        "sensitive",
+        "敏感",
+        "审核",
+        "违规",
+    ];
+    let m = said.to_lowercase();
+    no_such_model(said) || SIGNS.iter().any(|w| m.contains(w))
 }
 
 /// A request turned down over thinking: the reasoning setting asks for what the model
@@ -269,6 +341,7 @@ pub fn rejects_images(f: &Fail) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_redirect_says_where_to_and_no_more() {
@@ -344,6 +417,60 @@ mod tests {
         // Waiting helps, not a shorter chat.
         for (code, msg) in [(429, "context length"), (503, "the queue is too long"), (504, "the request took too long")] {
             assert!(!too_long(&Fail::Status(code, msg.into())), "{msg}");
+        }
+    }
+
+    #[test]
+    fn an_error_in_the_stream_says_its_code_once() {
+        let said = |e: Value| describe(in_stream(&e));
+        assert_eq!(said(json!({ "message": "Blocked", "code": "content_filter" })), format!("出错了{THEY_SAID}Blocked（content_filter）"));
+        assert_eq!(
+            said(json!({ "message": "content_filter: blocked", "code": "content_filter" })),
+            format!("出错了{THEY_SAID}content_filter: blocked")
+        );
+        assert_eq!(said(json!("oops")), format!("出错了{THEY_SAID}\"oops\""));
+    }
+
+    #[test]
+    fn only_what_may_pass_is_tried_again() {
+        let midway = |m: &str| Fail::Midway(format!("出错了{THEY_SAID}{m}"));
+        for f in [
+            Fail::Midway("连不上服务器，看看网络或代理？".into()),
+            midway("Stream ended before a terminal response event"),
+            midway("Overloaded"),
+            in_stream(&json!({ "message": "Overloaded", "type": "overloaded_error" })),
+            Fail::Status(429, "Rate limit reached for requests".into()),
+            Fail::Status(503, String::new()),
+            Fail::Status(529, "overloaded_error".into()),
+        ] {
+            assert!(passing(&f), "{f:?}");
+        }
+        for f in [
+            Fail::Status(401, "invalid api key".into()),
+            Fail::Status(402, "Insufficient Balance".into()),
+            Fail::Status(404, String::new()),
+            status("Invalid effort level"),
+            Fail::Status(429, "You exceeded your current quota, please check your plan and billing details.".into()),
+            Fail::Status(429, "账户余额不足，请充值".into()),
+            midway("prompt is too long: 208310 tokens > 200000 maximum"),
+            // In the stream too: a model it doesn't have, the key, the content turned down.
+            midway("The model `gpt-9` does not exist"),
+            midway("model_not_found"),
+            midway("Incorrect API key provided"),
+            midway("当前分组无权限访问该模型，权限不足"),
+            midway("Output blocked by content_filter"),
+            midway("The response was filtered due to the prompt triggering our safety system"),
+            midway("内容涉及敏感信息，未通过审核"),
+            midway("The response was filtered due to the prompt triggering Azure OpenAI's content management policy."),
+            // Saying so only in its code.
+            in_stream(&json!({ "message": "Request blocked", "code": "content_filter" })),
+            // An address that isn't one: the request never went out.
+            net(reqwest::Client::new().get("not an address").build().unwrap_err()),
+            Fail::Cut(false),
+            Fail::Stopped,
+            Fail::Other("聊天太长了，模型又没压缩出来".into()),
+        ] {
+            assert!(!passing(&f), "{f:?}");
         }
     }
 

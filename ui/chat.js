@@ -9,11 +9,16 @@
 // drops what came after the message. The conversation lives here only until the chat
 // is closed.
 //
+// A reply has a line on top saying what it is at, and shows what it did on the way (a
+// search, a look at the screen) in among its words. Once it is done, all but the answer
+// folds up under that line, which opens it again.
+//
 // Every bubble moves on springs rather than CSS transitions, so that a bubble pushed
 // again mid-flight carries on smoothly from wherever it is.
 
 import { MIN, now, pick, el, clamp } from "./util.js";
-import { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds, replyText, fixInSettings } from "./thread.js";
+import { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds, replyText, fixInSettings, partsOf, answerIn } from "./thread.js";
+import { art, headWords, rowWords, detailOf, took, triedLast } from "./steps.js";
 
 const { invoke } = window.__TAURI__.core;
 const chatEl = document.getElementById("chat");
@@ -58,6 +63,13 @@ const WHEEL_LATCH_MS = 250;
 const WHEEL_FLICK_MS = 1000;
 /** Bubbles a chat keeps to look back through; the oldest turns go past this. */
 const CHAT_ITEMS_MAX = 80;
+/** The line over a reply keeps saying a thing at least this long, so that steps over in no
+ *  time don't flicker past. */
+const HEAD_MS = 700;
+/** With nothing new to type for this long, a reply is being thought about again. */
+const WRITE_MS = 900;
+/** How long the words the line said before take to go (style.css `head-out`). */
+const HEAD_OUT_MS = 320;
 let pet = null;
 // items: every bubble of the chat, oldest first; stack: those up while following the chat,
 // top to bottom; browse: the turn on show while looking back, null while following;
@@ -92,6 +104,7 @@ const MOVE = [380, 26, 0.2]; // 0.67: overshoots a little
 const SIZE = [520, 34, 0.2]; // 0.75
 const POP = [560, 21, 0.002]; // 0.44: bouncy
 const FADE = [300, 34, 0.002]; // 0.98: no overshoot
+const FOLD = [260, 32, 0.4]; // 0.99
 
 // Tails lean in towards the pet: the reply's, near its left end, bends right; the
 // user's, near its right end, bends left (the same drawing, mirrored by CSS). Each
@@ -103,6 +116,7 @@ const TAIL_RIGHT = tailSvg("right", -2);
 const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg>';
 const COPY_ICON =
   '<svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.2A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7"/></svg><svg class="i-ok" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>';
+const FOLD_ICON = '<svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>';
 const EDIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.2 2.8a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L6 13H3v-3z"/><path d="M9 4l3 3"/></svg>';
 
 /** `opener`: what the pet said to start the chat, when it brought something up. */
@@ -278,10 +292,13 @@ function actions(m) {
   return box;
 }
 
-/** What the copy button copies: the message, or the reply's Markdown as it came. */
+/** What the copy button copies: the message, or the reply's Markdown as it came, without
+ *  what it said on its way there. */
 function copyText(m) {
   if (m.kind === "me") return m.words;
-  return (m.kind === "ai" && !m.error && m.full?.trim()) || "";
+  if (m.kind !== "ai" || m.error || !m.full) return "";
+  const parts = partsOf(m.full, m.steps || []);
+  return parts[answerIn(parts, true)]?.text.trim() || "";
 }
 
 async function copyMsg(m, button) {
@@ -465,8 +482,8 @@ function selectReply() {
   if (!r) return;
   chat.standby?.input.blur(); // so that Ctrl+C copies the reply, not the empty box
   const range = document.createRange();
-  // The reply's words, not the "继续说…" under them.
-  range.selectNodeContents(r.body.querySelector(".text, .err") || r.body);
+  // The reply's words, not how it got there, nor the "继续说…" under them.
+  range.selectNodeContents(r.body.querySelector(":scope > :is(.text, .err)") || r.body);
   getSelection().removeAllRanges();
   getSelection().addRange(range);
 }
@@ -570,8 +587,8 @@ function sendChat(m) {
   m.body.replaceChildren(el("div", "text", text));
   // ...and the reply comes up from below, pushing it up.
   const r = addMsg("ai");
-  Object.assign(r, { full: "", shown: "", buffer: "", chip: null, text: null, looked: false, blind: false, web: [], ended: false, error: null });
-  r.body.append(dots());
+  Object.assign(r, { full: "", shown: "", buffer: "", steps: [], ended: false, error: null, since: now() });
+  startReply(r);
   chat.reply = r;
   // Once a chat, even if its first question goes unanswered and out of the log.
   if (!chat.counted) pet.remember("chat");
@@ -600,123 +617,187 @@ function sendChat(m) {
   pet.render();
 }
 
-function dots() {
-  const d = el("div", "dots");
-  d.append(el("i"), el("i"), el("i"));
-  return d;
+/** What a reply under way is made of: the line on top saying what it is at, then what came
+ *  before the answer, steps included (`work`), then the answer (showReply). */
+function startReply(r) {
+  r.head = el("button", "head live");
+  r.head.disabled = true; // until there is something folded up under it
+  r.head.setAttribute("aria-expanded", true); // open while it is at it (r.open)
+  r.icon = el("span", "ico");
+  r.words = el("span", "words");
+  r.head.append(r.icon, r.words);
+  r.head.insertAdjacentHTML("beforeend", FOLD_ICON);
+  // As on the copy button: the focus stays in the unseen box.
+  r.head.addEventListener("mousedown", (e) => e.preventDefault());
+  r.head.onclick = (e) => {
+    e.stopPropagation();
+    fold(r, !r.open);
+  };
+  r.work = el("div", "work");
+  r.work.hidden = true;
+  r.open = true;
+  r.els = new Map(); // what is drawn, by piece of text and by step
+  r.body.append(r.head, r.work);
+  sayHead(r, { how: "think" });
 }
 
-/** A small note above the reply: that it looked at the screen (or couldn't), or went online. */
-function setChip(r, text) {
-  if (!r.chip) {
-    r.chip = el("div", "chip");
-    r.body.prepend(r.chip);
+/** What the reply is at: the step under way, or writing, or else thinking what to say. */
+function doing(r) {
+  const step = r.steps.findLast((s) => s.state === "busy");
+  if (step) return step;
+  return { how: r.buffer || now() - (r.typedAt || 0) < WRITE_MS ? "write" : "think" };
+}
+
+/** Brings the line over the reply up to date, once what it says has been up long enough. */
+function updateHead(r) {
+  clearTimeout(r.headTimer);
+  if (r.finished || !r.head) return;
+  const at = doing(r);
+  const wait = (ms) => (r.headTimer = setTimeout(() => chat?.reply === r && updateHead(r), ms));
+  if (headWords(at) !== r.saying) {
+    const left = r.saidAt + HEAD_MS - now();
+    if (left > 0) return wait(left);
+    sayHead(r, at);
+    layoutChat();
   }
-  r.chip.textContent = text;
+  if (at.how === "write") wait(WRITE_MS); // and then it may be thinking again
+}
+
+function sayHead(r, at) {
+  r.saying = headWords(at);
+  r.saidAt = now();
+  setHead(r, at.how, r.saying);
+}
+
+/** The line over the reply says this now: what it said blurs away upwards as this comes
+ *  into focus from below. */
+function setHead(r, icon, words, more = "") {
+  for (const was of r.words.children) {
+    if (was.classList.contains("was")) continue;
+    was.classList.add("was");
+    setTimeout(() => was.remove(), HEAD_OUT_MS);
+  }
+  const line = el("span", "now", words);
+  if (more) line.append(el("small", "", more));
+  r.words.append(line);
+  r.icon.innerHTML = art(icon);
+}
+
+/** A step of the reply: something it went and did, from here on in what it says. */
+function addStep(r, how, what = [], at = r.full.length) {
+  if (how !== "round") passSteps(r);
+  r.steps.push({ how, what, at, state: how === "round" ? "done" : "busy" });
+  showReply(r);
+  updateHead(r);
   layoutChat();
 }
 
-/** What the reply went and did on the way. The screenshot is under way until its text
- *  comes in, or it ends; going online, each time, from "web-start" to its end. */
-function chipFor(r) {
-  const done = Boolean(r.text) || r.ended;
-  const sight = r.blind ? "这个模型看不了图" : r.looked && (done ? "看了一眼屏幕" : "瞄一眼屏幕…");
-  const web = ["search", "link", "read"].map((how) => webWords(r, how));
-  const set = r.set && "改了设置";
-  const short = { busy: "聊得太长，压缩一下…", answering: "压缩好了，接着回答…", done: "压缩了太长的内容" }[r.short];
-  // Stopped halfway, it isn't kept as said (finishReply): the model won't know of it.
-  const stop = r.stopped && "停下了，这轮没记下";
-  return [short, sight, ...web, set, stop].filter(Boolean).join(" · ");
+/** Steps that don't tell when they are over are, once anything else comes. */
+function passSteps(r) {
+  for (const s of r.steps) if (s.state === "busy" && ["look", "recall", "setting", "retry"].includes(s.how)) s.state = "done";
 }
 
-/** One way of going online ("search", "link", "read") in a few words: which time it is
- *  while one is under way, then how many came back, or that none did. */
-function webWords(r, how) {
-  const all = r.web.filter((w) => w.how === how);
-  const n = all.length;
-  const got = all.filter((w) => w.state === "done").length;
-  if (!n) return "";
-  if (all.some((w) => w.state === "busy")) {
-    return { search: n > 1 ? `搜第 ${n} 次…` : "搜一下…", link: "打开链接…", read: n > 1 ? "接着读网页…" : "读网页…" }[how];
-  }
-  if (!got) return { search: "没搜成", link: "没打开链接", read: "没读成" }[how];
-  if (got === 1) return { search: "搜了一下", link: "看了链接", read: "读了网页" }[how];
-  return { search: `搜了 ${got} 次`, link: `看了 ${got} 个链接`, read: `读了 ${got} 次网页` }[how];
+/** The try under way, when what went wrong is being asked again. */
+const trying = (r) => r.steps.find((s) => s.how === "retry" && s.state === "busy");
+
+/** A step changed: how it stands, or what it is about. */
+function stepChanged(r) {
+  showReply(r);
+  updateHead(r);
+  layoutChat();
+}
+
+/** The chat being put shorter for this reply, if it was. */
+const shortening = (r) => r.steps.find((s) => s.how === "shorten");
+
+/** Put shorter, but nothing came of it: the chat is as it was. */
+function dropShortening(r) {
+  const s = shortening(r);
+  if (s && !s.kept) r.steps.splice(r.steps.indexOf(s), 1);
 }
 
 export function onAi({ id, kind, text }) {
   if (!chat || id !== chat.req) return; // from a chat closed since, or an earlier message
   const r = chat.reply;
   if (kind === "text") {
-    if (!r.text) {
-      r.text = el("div", "text md");
-      r.body.querySelector(".dots")?.remove();
-      r.body.append(r.text);
+    if (chat.phase === "waiting") {
       chat.phase = "typing";
       pet.render();
     }
-    // Put shorter, the answer is coming: no longer "shortening". Not "done" yet either:
-    // the shorter chat takes the old one's place only with "short", once the answer is in.
-    if (r.short === "busy") r.short = "answering";
-    if (r.chip) setChip(r, chipFor(r));
+    passSteps(r);
+    // Put shorter, the answer is coming. Not for good yet: the shorter chat takes the old
+    // one's place only with "short", once the answer is in.
+    const short = shortening(r);
+    if (short) short.state = "done";
     r.full += text;
     r.buffer += text;
     typing.add(r);
     typeOn();
+    updateHead(r);
   } else if (kind === "unsay") {
     // What came last was the model thinking, unmarked until it ended: back to `text`,
     // which is what came before it.
-    if (!r.text) return;
+    if (!r.full) return;
     r.full = text;
-    if (!text) {
-      // Nothing said yet after all: thinking dots again, till the answer comes.
-      r.text.remove();
-      r.text = null;
-      r.shown = r.buffer = "";
-      r.body.append(dots());
-      chat.phase = "waiting";
-      layoutChat();
-      pet.render();
-      return;
-    }
-    r.shown = r.shown.slice(0, Math.min(r.shown.length, text.length));
+    for (const s of r.steps) s.at = Math.min(s.at, text.length);
+    r.shown = r.shown.slice(0, text.length);
     r.buffer = text.slice(r.shown.length);
-    showReply(r);
+    r.typedAt = 0;
+    if (!text) chat.phase = "waiting"; // nothing said yet after all
     if (r.buffer) {
       typing.add(r);
       typeOn();
     }
-    layoutChat();
+    stepChanged(r);
+    pet.render();
   } else if (kind === "look") {
-    r.looked = true;
     chat.looked = true;
-    setChip(r, chipFor(r));
+    addStep(r, "look");
     pet.playOnce(ANIMS.chatSnap[0], { force: true, minMs: 0 });
-  } else if (kind === "blind") {
-    r.blind = true;
-    setChip(r, chipFor(r));
+  } else if (kind === "look-fail" || kind === "blind") {
+    for (const s of r.steps) {
+      if (s.how !== "look" || (kind === "look-fail" && s.state !== "busy")) continue;
+      s.state = "fail";
+      if (kind === "blind") s.note = "这个模型看不了图";
+    }
+    stepChanged(r);
   } else if (kind === "web-start") {
     // What it asked went out, whether or not anything comes back. The pet looks it up
-    // meanwhile (chatSlug).
-    r.web.push({ how: text, state: "busy" });
+    // meanwhile (chatSlug). One only told of once it was over goes before what the round
+    // has said so far, which may be about it already.
     chat.searched = true;
-    setChip(r, chipFor(r));
+    addStep(r, text.how, text.what, text.late ? (r.steps.at(-1)?.at ?? 0) : undefined);
     pet.render();
+  } else if (kind === "web-what") {
+    const s = r.steps.findLast((x) => x.how === text.how && x.state === "busy");
+    if (s) s.what = text.what;
+    stepChanged(r);
   } else if (kind === "web-done" || kind === "web-fail") {
-    const w = r.web.find((x) => x.how === text && x.state === "busy");
-    if (w) w.state = kind === "web-done" ? "done" : "fail";
-    setChip(r, chipFor(r));
+    const s = r.steps.find((x) => x.how === text && x.state === "busy");
+    if (s) s.state = kind === "web-done" ? "done" : "fail";
+    stepChanged(r);
     pet.render();
   } else if (kind === "asked-tail") {
     // The reminder sent with the question, changed on the way (its search turned down).
     const asked = chat.history.findLast((h) => h.role === "user");
     if (asked) asked.tail = text;
+  } else if (kind === "recall") {
+    addStep(r, "recall", text);
   } else if (kind === "setting") {
-    r.set = true;
-    setChip(r, chipFor(r));
+    addStep(r, "setting", [text]);
+  } else if (kind === "retry") {
+    // Went wrong again before anything came of it: still the one step, as many tries on.
+    if (!trying(r)) addStep(r, "retry");
+    Object.assign(trying(r), { n: text.n, of: text.of, what: [text.why.replace("。服务商说：", "：")] });
+    stepChanged(r);
+  } else if (kind === "round") {
+    addStep(r, "round");
   } else if (kind === "shorten") {
-    r.short = "busy";
-    setChip(r, chipFor(r));
+    // It may take a few goes: still the one step.
+    const short = shortening(r);
+    if (!short) return addStep(r, "shorten");
+    short.state = "busy";
+    stepChanged(r);
   } else if (kind === "short") {
     // What was said was too long for the model, so the chat goes on with this instead.
     chat.history = text;
@@ -725,19 +806,23 @@ export function onAi({ id, kind, text }) {
     const asked = chat.items.indexOf(r) - 1;
     chat.folded = asked - 1;
     if (chat.items[asked]) chat.items[asked].said = text.findLast((h) => h.role === "user");
-    r.short = "done";
-    setChip(r, chipFor(r));
+    const short = shortening(r);
+    if (short) short.kept = true;
   } else if (kind === "done" || kind === "error") {
-    r.ended = true;
-    // Cut off on the way: nothing came of it.
-    for (const w of r.web) if (w.state === "busy") w.state = "fail";
+    r.tried = triedLast(r.steps); // and it still went wrong, if it did
+    endReply(r);
     r.error = kind === "error" ? text : null;
     r.refused = kind === "done" && text === "refused";
-    // Shortening that came to nothing (or ended without "short"): the chat is as it was.
-    if (r.short === "busy" || r.short === "answering") r.short = null;
-    if (r.chip) setChip(r, chipFor(r));
     finishReply(r);
   }
+}
+
+/** Nothing more is coming of the reply: whatever was under way came to nothing. */
+function endReply(r) {
+  r.ended = true;
+  passSteps(r);
+  dropShortening(r);
+  for (const s of r.steps) if (s.state === "busy") s.state = "fail";
 }
 
 // The reply is typed out at a steady pace, however the text arrives: faster when it
@@ -761,28 +846,105 @@ function typeStep() {
     if (/[\uD800-\uDBFF]/.test(r.buffer[n - 1] || "")) n++; // never half an emoji
     r.shown += r.buffer.slice(0, n);
     r.buffer = r.buffer.slice(n);
+    r.typedAt = now();
     showReply(r);
   }
   layoutChat();
   if (typing.size) typeOn();
 }
 
-/** What of the reply is typed out so far, with its Markdown drawn. Formulas show as
- *  source until KaTeX has loaded, then the reply is drawn again. */
+/** What of the reply is typed out so far, with its Markdown drawn, and its steps where they
+ *  came in it: the answer, as far as that can be told yet, under all the rest (`work`).
+ *  Formulas show as source until KaTeX has loaded, then the reply is drawn again. */
 function showReply(r) {
+  if (!r.work) return; // an error took its place
   // One per reply, so that KaTeX coming in draws it once, however many frames waited.
   r.redraw ||= () => {
-    if (!r.text?.isConnected) return;
+    if (!r.work?.isConnected) return;
+    for (const e of r.els.values()) e.src = null;
     showReply(r);
     layoutChat();
   };
-  // While it is still coming, a link or "**" half there waits to show until it closes.
-  const text = replyText(r);
+  const parts = partsOf(r.shown, r.steps);
+  const answer = answerIn(parts, r.finished);
+  const els = new Map();
+  const nodes = parts.map((p, i) => {
+    const key = p.step || p.key;
+    const node = r.els.get(key) || el("div", p.step ? "step" : "text md");
+    els.set(key, node);
+    // While it is still coming, a link or "**" half there waits to show until it closes.
+    if (p.step) drawStep(node, p.step);
+    else drawText(node, i === parts.length - 1 ? replyText(r, p.text) : p.text, r.redraw);
+    return node;
+  });
+  r.els = els;
+  place(r.work, nodes.filter((_, i) => i !== answer));
+  r.work.hidden = !r.work.childNodes.length || (!r.open && !r.fold);
+  for (const old of r.body.querySelectorAll(":scope > .text")) if (old !== nodes[answer]) old.remove();
+  if (answer >= 0 && r.work.nextSibling !== nodes[answer]) r.work.after(nodes[answer]);
+}
+
+/** Puts `nodes` in `box`, those there already staying as they are. */
+function place(box, nodes) {
+  for (const old of [...box.childNodes]) if (!nodes.includes(old)) old.remove();
+  nodes.forEach((n, i) => box.childNodes[i] !== n && box.insertBefore(n, box.childNodes[i] || null));
+}
+
+function drawText(box, text, redraw) {
+  if (box.src === text) return;
+  box.src = text;
   try {
-    drawBlocks(r.text, renderMarkdown(text, r.redraw));
+    drawBlocks(box, renderMarkdown(text, redraw));
   } catch {
-    r.text.textContent = text; // whatever trips the renderer, the reply still shows
+    box.textContent = text; // whatever trips the renderer, the reply still shows
   }
+}
+
+/** A step among the words: its drawing, which moves while it is under way, what it is, and
+ *  what it is about. */
+function drawStep(row, step) {
+  const words = rowWords(step);
+  const detail = detailOf(step);
+  const src = [step.state, words, detail].join("\n");
+  if (row.src === src) return;
+  row.src = src;
+  if (!row.firstChild) {
+    row.innerHTML = `<span class="ico">${art(step.how)}</span>`;
+    row.append(el("b"), el("span", "about"));
+  }
+  row.classList.toggle("busy", step.state === "busy");
+  row.classList.toggle("fail", step.state === "fail");
+  row.children[1].textContent = words;
+  row.children[2].textContent = detail;
+  row.title = detail;
+}
+
+/** Folds away how the reply got to its answer, or opens it up again. `end`: the end of a
+ *  long reply stays in view while it folds, rather than its start. */
+function fold(m, open, end = false) {
+  if (!m.work || m.open === open) return;
+  m.open = open;
+  m.head.classList.toggle("open", open);
+  m.head.setAttribute("aria-expanded", open);
+  m.head.title = open ? "收起过程" : "看看过程";
+  const from = m.work.hidden ? 0 : m.work.offsetHeight;
+  m.work.hidden = false;
+  m.work.style.height = "";
+  const full = m.work.offsetHeight;
+  m.fold = new Spring(from, FOLD);
+  m.fold.to = open ? full : 0;
+  m.foldEnd = end;
+  m.work.classList.add("folding");
+  if (m.el.isConnected && m.sp) m.work.style.height = `${from}px`;
+  else foldDone(m); // out of sight, looking back through the chat
+  animate();
+}
+
+function foldDone(m) {
+  m.fold = null;
+  m.work.style.height = "";
+  m.work.classList.remove("folding");
+  m.work.hidden = !m.open;
 }
 
 /** Puts html into box, keeping the blocks at the start that are the same as before, so
@@ -816,8 +978,7 @@ function asDrawn(n) {
 function finishReply(r) {
   if (!r.ended || r.buffer || r.finished || chat?.reply !== r) return;
   r.finished = true;
-  // Typed out before it ended, its last line was drawn settled: now it is drawn whole.
-  if (r.text && !r.error && r.full.trim()) showReply(r);
+  clearTimeout(r.headTimer);
   if (r.error || !r.full.trim()) {
     chat.history.pop(); // the question goes unanswered
     chat.log.pop(); // nor is it gone over for memory
@@ -827,6 +988,7 @@ function finishReply(r) {
     // offered only when they are what's wrong.
     r.failed = !r.stopped;
     if (r.failed) {
+      if (r.tried) err.append(el("small", "tried", `自己重试了 ${r.tried} 次，还是不行`));
       const acts = el("div", "err-acts");
       r.again = linkButton("重试", () => retry(r));
       acts.append(r.again);
@@ -835,6 +997,7 @@ function finishReply(r) {
     }
     if (r.error) pet.playOnce(pick(ANIMS.toolError), { force: true, minMs: 1500 });
     r.body.replaceChildren(err);
+    r.work = null;
   } else if (!replyKept(r)) {
     // Declined, or stopped halfway (cut off, it may have been the model still thinking):
     // neither the question nor what it said goes on as context, nor to memory.
@@ -845,6 +1008,17 @@ function finishReply(r) {
     r.said = { role: "assistant", text: r.full.trim() };
     chat.history.push(r.said);
     r.logged = logChat("assistant", r.full.trim());
+  }
+  if (r.work) {
+    // Typed out before it ended, its last line was drawn settled: now it is drawn whole,
+    // with the answer told from how it got there.
+    showReply(r);
+    // Stopped halfway, it isn't kept as said: the model won't know of it.
+    if (r.stopped) setHead(r, "stopped", "停下了，这轮没记下");
+    else setHead(r, "done", "已完成", `用时 ${took(now() - r.since)}`);
+    r.head.classList.remove("live");
+    r.head.disabled = !r.work.childNodes.length;
+    if (!r.head.disabled) fold(r, false, true);
   }
   chat.phase = "idle";
   // Typing straight away carries on the chat, unless the focus went elsewhere at any
@@ -920,18 +1094,13 @@ function stopReply() {
   if (!r.ended) {
     invoke("ai_cancel");
     chat.req = ++chatReq; // whatever is still on its way from it is let go
-    r.ended = r.stopped = true;
-    for (const w of r.web) if (w.state === "busy") w.state = "fail";
-    if (r.short === "busy" || r.short === "answering") r.short = null;
+    endReply(r);
+    r.stopped = true;
   }
   // What has come in shows all at once.
   typing.delete(r);
-  if (r.text) {
-    r.shown = r.full;
-    r.buffer = "";
-    showReply(r);
-    if (r.stopped) setChip(r, chipFor(r));
-  }
+  r.shown = r.full;
+  r.buffer = "";
   finishReply(r);
 }
 
@@ -1044,7 +1213,7 @@ export function layoutChat() {
       msgs.add(m);
       m.sp = null;
       m.enter = staying.length ? (order(m) < top ? "far" : "near") : chat.went;
-      if (m.text) showReply(m); // a formula's script may have loaded while it was away
+      m.redraw?.(); // a formula's script may have loaded while it was away
     }
     m.peek = peek || null;
     m.nw = Math.ceil(m.body.offsetWidth) + 2 * CARD_BORDER;
@@ -1093,7 +1262,7 @@ export function layoutChat() {
       m.enter = null;
     }
     for (const k in to) m.sp[k].to = to[k];
-    if (scroll && m === chat.reply && chat.phase === "typing") m.card.scrollTop = m.card.scrollHeight;
+    if (scroll && m === chat.reply && !m.finished) m.card.scrollTop = m.card.scrollHeight;
     y += h + CHAT_GAP;
   }
   animate();
@@ -1138,7 +1307,7 @@ function animate() {
 function frame(t) {
   const dt = Math.min(0.05, (t - lastFrame) / 1000);
   lastFrame = t;
-  let moving = false;
+  let moving = stepFolds(dt);
   const below = chatEl.classList.contains("below");
   for (const m of msgs) {
     if (!m.sp) continue; // not laid out yet
@@ -1169,6 +1338,7 @@ function frame(t) {
     m.el.style.transformOrigin = below ? `${tail}px -14px` : `${tail}px ${height + 14}px`;
     m.el.style.transform = `translate(${x}px, ${below ? y.v : -y.v}px) scale(${s.v})`;
     m.el.style.opacity = clamp(o.v, 0, 1);
+    if (m.fold) m.card.scrollTop = m.foldEnd ? m.card.scrollHeight : 0;
   }
   if (t - lastHits > 120 || !moving) {
     lastHits = t;
@@ -1178,10 +1348,29 @@ function frame(t) {
   if (moving) requestAnimationFrame(frame);
 }
 
+/** What is folding up or opening moves on by `dt`, its bubble keeping to its size all the
+ *  way, so that the answer under it stays where it is. Whether anything still is. */
+function stepFolds(dt) {
+  const folding = [...msgs].filter((m) => m.fold);
+  if (!folding.length || !chat) return false;
+  for (const m of folding) {
+    for (let left = dt; left > 1e-6; left -= 1 / 240) m.fold.step(Math.min(left, 1 / 240));
+    if (m.fold.still) foldDone(m);
+    else m.work.style.height = `${Math.max(0, m.fold.v)}px`;
+  }
+  layoutChat();
+  for (const m of folding) {
+    if (!m.sp) continue;
+    m.sp.h.v = m.sp.h.to;
+    m.sp.h.vel = 0;
+  }
+  return folding.some((m) => m.fold);
+}
+
 /** What the pet does while chatting, all at one desk. */
 export function chatSlug() {
   if (composing()) return ANIMS.chatListen[0];
-  const web = chat.reply?.web.find((w) => w.state === "busy");
+  const web = chat.reply?.steps.find((s) => s.state === "busy" && ["search", "link", "read"].includes(s.how));
   if (web) return (web.how === "read" ? ANIMS.chatRead : ANIMS.chatSearch)[0];
   if (chat.phase === "waiting") return ANIMS.chatPonder[0];
   if (chat.phase === "typing") return ANIMS.chatTyping[0];

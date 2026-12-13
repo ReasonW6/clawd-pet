@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds, settledText, replyText, fixInSettings } = await import("../ui/thread.js");
+const { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds, settledText, replyText, fixInSettings, partsOf, answerIn } = await import("../ui/thread.js");
 
 const asks = (m) => m.kind === "me";
 const me = (n) => ({ kind: "me", n });
@@ -178,4 +178,48 @@ test("only the errors the settings can fix send the user there", () => {
   assert.ok(fixInSettings("找不到这个模型（400）。服务商说：The model `x` does not exist"));
   assert.ok(fixInSettings("请求被拒绝了（400）。可能是这个模型不支持这档推理：在设置的「AI 聊天 › 服务商与模型」里换一档，或者选「默认」。服务商说：bad"));
   assert.ok(!fixInSettings("出错了。服务商说：invalid api key in settings"));
+});
+
+// A reply's pieces as one line: its words, and [how] for a step.
+const laid = (text, steps) => partsOf(text, steps).map((p) => p.text?.trim() ?? `[${p.step.how}]`);
+
+test("steps show where they came among the words", () => {
+  const full = "我查一下\n再查查\n查到了";
+  const steps = [
+    { how: "search", at: 4 },
+    { how: "round", at: 4 },
+    { how: "search", at: 8 },
+    { how: "read", at: 8 },
+    { how: "round", at: 8 },
+  ];
+  assert.deepEqual(laid(full, steps), ["我查一下", "[search]", "再查查", "[search]", "[read]", "查到了"]);
+  // Typed out only so far: what comes further on isn't there yet.
+  assert.deepEqual(laid("我查", steps), ["我查"]);
+  assert.deepEqual(laid("我查一下", steps), ["我查一下", "[search]"]);
+  assert.deepEqual(laid("", [{ how: "look", at: 0 }]), ["[look]"]);
+  // Blank lines between rounds are no words.
+  assert.deepEqual(laid("好\n\n", [{ how: "search", at: 1 }]), ["好", "[search]"]);
+});
+
+test("a piece of text keeps its key as more comes in", () => {
+  const steps = [{ how: "search", at: 2 }];
+  const key = (text) => partsOf(text, steps).findLast((p) => p.text).key;
+  assert.equal(key("好的答"), key("好的答案是"));
+  assert.notEqual(key("好的"), key("好的答"));
+});
+
+test("the answer is the last thing said; until it is over, only with no step after it", () => {
+  const answer = (text, steps, ended) => {
+    const parts = partsOf(text, steps);
+    return parts[answerIn(parts, ended)]?.text;
+  };
+  const search = [{ how: "search", at: 4 }];
+  assert.equal(answer("我查一下", search, false), undefined);
+  assert.equal(answer("我查一下查到了", search, false), "查到了");
+  assert.equal(answer("我查一下查到了", search, true), "查到了");
+  // Nothing said after the step: what came before it is all there is.
+  assert.equal(answer("我查一下", search, true), "我查一下");
+  assert.equal(answer("", [{ how: "look", at: 0 }], true), undefined);
+  // Tools that ran with nothing to show for it still part what was said around them.
+  assert.equal(answer("我查一下没查到", [{ how: "round", at: 4 }], true), "没查到");
 });
