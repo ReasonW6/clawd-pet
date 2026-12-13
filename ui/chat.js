@@ -1217,8 +1217,7 @@ function onShow() {
  * at its ends; edge: how far from the pet it starts, past the box for the next message (`box`);
  * height: where it is cut off at its far end; spans: where along the chat each bubble lies (as
  * wheelStop has them), newest first, with where in the strip (`y`) and how far its words have
- * gone by (`in`); pull: the tug at the end of a long reply: where that is, which way, how much
- * so far, and since when; close: the bubble the close button is on, and how far it still has
+ * gone by (`in`); pull: the tug at the end of a long reply, as tug has it; close: the bubble the close button is on, and how far it still has
  * to go there; wheeled: the wheel turned since the cursor came onto the chat.
  */
 function lookBack(dist) {
