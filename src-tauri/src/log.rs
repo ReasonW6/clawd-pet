@@ -47,6 +47,11 @@ impl Seen {
     }
 }
 
+/// Where the log is, whether or not anything has been written to it yet.
+pub fn path() -> Option<&'static Path> {
+    PATH.get().map(PathBuf::as_path)
+}
+
 /// From startup, once the data folder is known. Errors before that only go to stderr.
 pub fn init(dir: &Path) {
     let _ = PATH.set(dir.join(FILE));

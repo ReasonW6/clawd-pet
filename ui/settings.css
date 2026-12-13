@@ -321,6 +321,13 @@ h3 {
   display: none;
 }
 
+/* Two buttons at the end of a row. */
+.row .buttons {
+  flex: none;
+  display: flex;
+  gap: 8px;
+}
+
 /* Of no use until another switch is on (data-needs in settings.js): greyed, out of reach,
    and saying which switch. */
 .off > :not(.text, .needs),

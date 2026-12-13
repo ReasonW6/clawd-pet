@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds, settledText, replyText, fixInSettings, partsOf, answerIn } = await import("../ui/thread.js");
+const { turnsOf, cutAt, trimCount, replyKept, boxHolds, keepPlace, settledText, replyText, fixInSettings, partsOf, answerIn } = await import("../ui/thread.js");
 
 const asks = (m) => m.kind === "me";
 const me = (n) => ({ kind: "me", n });
@@ -16,21 +16,55 @@ test("questions pair up with their replies, and an opener stands alone", () => {
   assert.deepEqual(turnsOf([], asks), []);
 });
 
-test("stepping back from the chat as it goes shows the last turn, unless it's all on show already", () => {
-  assert.equal(stepTurn(null, -1, 3, false), 2);
-  assert.equal(stepTurn(null, -1, 3, true), 1);
-  assert.equal(stepTurn(null, -1, 1, true), undefined);
-  assert.equal(stepTurn(null, -1, 0, false), undefined);
-  assert.equal(stepTurn(null, 1, 3, false), undefined);
+/** Bubbles `[name, height]`, newest first, as they lie along the chat, 10 px apart; with a
+ *  third, how far down the bubble the answer in it starts. */
+function strip(below, ...bubbles) {
+  let at = 0;
+  return bubbles.map(([m, h, down]) => {
+    const s = { m, near: at, far: at + h };
+    if (down !== undefined) s.seam = below ? s.near + down : s.far - down;
+    at = s.far + 10;
+    return s;
+  });
+}
+
+test("a reply still coming in doesn't move what is being read further back", () => {
+  const was = strip(false, ["reply", 200], ["asked", 40], ["older", 300]);
+  const is = strip(false, ["reply", 260], ["asked", 40], ["older", 300]);
+  // Reading the older one, or the start of the reply itself: both lie 60 px further on.
+  assert.equal(keepPlace(was, is, 260, 150, false), 320);
+  assert.equal(keepPlace(was, is, 20, 150, false), 80);
+  // Below the pet the reply grows away from it: only what comes after it moves.
+  assert.equal(keepPlace(was, is, 260, 150, true), 320);
+  assert.equal(keepPlace(was, is, 20, 150, true), 20);
 });
 
-test("stepping on past the last turn goes back to following the chat", () => {
-  assert.equal(stepTurn(0, 1, 3, false), 1);
-  assert.equal(stepTurn(2, 1, 3, false), null);
-  // The last turn is what following shows: no stop on it in between.
-  assert.equal(stepTurn(1, 1, 3, true), null);
-  assert.equal(stepTurn(0, -1, 3, false), undefined);
-  assert.equal(stepTurn(2, -1, 3, false), 1);
+test("what opens up or folds under the line at the top of the view doesn't move that", () => {
+  // The question at the top of the view, the reply under it opening up its steps.
+  const was = strip(false, ["reply", 100], ["asked", 40], ["older", 300]);
+  const is = strip(false, ["reply", 180], ["asked", 40], ["older", 300]);
+  assert.equal(keepPlace(was, is, 0, 145, false), 80);
+});
+
+test("a reply folding up over the answer being read keeps the answer in place", () => {
+  // 300 px of steps above a 400 px answer fold away, and a 20 px button comes under it.
+  for (const below of [false, true]) {
+    const was = strip(below, ["reply", 730, 320], ["asked", 40]);
+    const is = strip(below, ["reply", 450, 20], ["asked", 40]);
+    const back = below ? 400 : 180;
+    const on = (s, at) => s[0].seam - at;
+    assert.equal(on(is, keepPlace(was, is, back, 150, below, "reply")), on(was, back));
+    // With the top of the bubble in view, that is what stays.
+    const top = below ? 0 : 620;
+    const edge = (s, at) => (below ? s[0].near : s[0].far) - at;
+    assert.equal(edge(is, keepPlace(was, is, top, 150, below, "reply")), edge(was, top));
+  }
+});
+
+test("with nothing left to go by, the view stays as far back as it was", () => {
+  const was = strip(false, ["reply", 100]);
+  assert.equal(keepPlace(was, strip(false, ["other", 100]), 30, 150, false), 30);
+  assert.equal(keepPlace([], was, 30, 150, false), 30);
 });
 
 test("an edit cuts the chat back to before the message", () => {
@@ -94,20 +128,6 @@ test("a message being edited holds the chat open only once changed, or with the 
   assert.equal(boxHolds(next, null, false), false);
   assert.equal(boxHolds(box("在打字", undefined), null, false), true);
   assert.equal(boxHolds(null, null, true), false);
-});
-
-test("a touchpad's coast keeps the wheel resting, a mouse wheel or a slow slide doesn't", () => {
-  // A hard flick: big turns at first, dying away.
-  const coast = [140, 120, 96, 70, 44, 25, 12, 5, 2, 1, 1];
-  assert.ok(coast.slice(1).every((dy, i) => wheelHolds(dy, coast[i])));
-  assert.equal(wheelHolds(-30, -40), true);
-  // A mouse wheel's notches, all the same.
-  assert.equal(wheelHolds(100, 100), false);
-  // A finger sliding on slowly: a bigger turn ends it.
-  assert.equal(wheelHolds(9, 7), false);
-  // The other way, or nothing.
-  assert.equal(wheelHolds(-5, 20), false);
-  assert.equal(wheelHolds(0, 20), false);
 });
 
 test("a reply coming in doesn't show its Markdown half-written", () => {

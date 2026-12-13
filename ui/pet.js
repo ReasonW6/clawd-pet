@@ -18,7 +18,7 @@ import {
   labelLead,
   stateText,
 } from "./sessions.js";
-import { chat, msgs, openChat, chatPoke, closeChat, tidyChat, onAi, fitChat, layoutChat, chatSlug, startChat, cursorOut } from "./chat.js";
+import { chat, msgs, openChat, chatPoke, closeChat, tidyChat, onAi, fitChat, layoutChat, chatSlug, startChat, chatRects, cursorOut } from "./chat.js";
 import {
   QUOTA_STALE_MS,
   QUOTA_HIDE_MS,
@@ -1757,17 +1757,10 @@ function queueHitRects() {
   requestAnimationFrame(() => {
     hitQueued = false;
     const tellPeek = syncPeek();
-    const chatParts = chatEl.classList.contains("away")
-      ? []
-      : [
-          ...chatEl.querySelectorAll(
-            ".msg:not(.gone, .standby, .peek) > .card, .msg.peek:not(.gone), .msg:not(.gone):not(.nox):not(.standby) > .x, .msg:is(.hover, :has(:focus-visible)):not(.gone, .peek, .noacts, .standby) > .acts",
-          ),
-        ];
     const rects = [petHit, bubble, label, dot, quotaEl, menuEl]
       .filter((e) => !e.hidden)
-      .concat(chatParts)
       .map((e) => e.getBoundingClientRect())
+      .concat(chatRects())
       .filter((r) => r.width > 0)
       .map((r) => [r.x, r.y, r.width, r.height].map(Math.round));
     // Asked for on every render; told to the backend only when something moved. The

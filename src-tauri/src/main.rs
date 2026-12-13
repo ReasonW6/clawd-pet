@@ -730,27 +730,49 @@ fn ai_key_set(which: String, key: String, state: State<'_, AppState>) -> Result<
 }
 
 /// Opens a link from a chat reply in the default browser; only web and mail links.
-/// On a thread of its own: starting a browser or mail client can take a moment, and
-/// the main thread draws and drags the pet.
 #[tauri::command]
 fn open_link(url: String) {
-    let Some(url) = safe_link(&url) else { return };
+    if let Some(url) = safe_link(&url) {
+        shell_open(url);
+    }
+}
+
+/// Opens a link or a file in the program Windows has for it. On a thread of its own:
+/// starting a browser or mail client can take a moment, and the main thread draws and
+/// drags the pet.
+fn shell_open(target: String) {
+    std::thread::spawn(move || shell_execute(&target));
+}
+
+/// `shell_open` waiting for the answer: false, and logged, when Windows couldn't open it
+/// (no program for the file type, or a policy stopping it). Only the error code goes in the
+/// log, not what was being opened.
+fn shell_execute(target: &str) -> bool {
     #[cfg(not(windows))]
-    let _ = url;
+    {
+        let _ = target;
+        false
+    }
     #[cfg(windows)]
-    std::thread::spawn(move || unsafe {
+    unsafe {
         use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        // ShellExecute may hand the link to a shell extension, which wants COM.
+        // ShellExecute may hand it to a shell extension, which wants COM.
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let (verb, url) = (wide("open"), wide(&url));
-        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+        let (verb, target) = (wide("open"), wide(target));
+        // Not a real instance: a number above 32 for success, an error code otherwise.
+        let code =
+            ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) as isize;
         if com {
             CoUninitialize();
         }
-    });
+        if code <= 32 {
+            log::error(format_args!("open a link or file: ShellExecute error {code}"));
+        }
+        code > 32
+    }
 }
 
 /// Opens the pet's own folder (`~/.clawd-pet`, the log among its files) in Explorer, for the
@@ -759,6 +781,19 @@ fn open_link(url: String) {
 fn open_data_folder() {
     let Some(dir) = std::env::home_dir().map(|h| h.join(".clawd-pet")) else { return };
     std::process::Command::new("explorer.exe").arg(dir).spawn().or_log("open the pet's folder");
+}
+
+/// Opens the log itself, for the about page. `Ok(false)` when there is none: nothing has
+/// gone wrong so far. Waits for Windows' answer, off the main thread and on a thread of its
+/// own (COM), so the page can say when it couldn't be opened.
+#[tauri::command(async)]
+fn open_log() -> Result<bool, String> {
+    let Some(path) = log::path().filter(|p| p.is_file()) else { return Ok(false) };
+    let path = path.to_string_lossy().into_owned();
+    match std::thread::spawn(move || shell_execute(&path)).join() {
+        Ok(true) => Ok(true),
+        _ => Err("Windows 没能打开它，可以点「打开文件夹」自己找".into()),
+    }
 }
 
 /// A link from a reply as it may be opened: parsed and written out again, http(s)
@@ -1317,6 +1352,7 @@ fn main() {
             ai_key_set,
             open_link,
             open_data_folder,
+            open_log,
             chat_focus,
             memory_event,
             memory_reflect,

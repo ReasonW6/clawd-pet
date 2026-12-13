@@ -1751,7 +1751,7 @@ body.tight #quota-card {
 
 /* ---- close: a little badge on the corner */
 
-.msg .x {
+:is(.msg, .view) .x {
   position: absolute;
   top: -8px;
   right: -8px;
@@ -1772,7 +1772,7 @@ body.tight #quota-card {
 }
 
 /* Below the pet, on the bottom bubble's lower corner. */
-#chat.below .msg .x {
+#chat.below :is(.msg, .view) .x {
   top: auto;
   bottom: -8px;
 }
@@ -1784,8 +1784,8 @@ body.tight #quota-card {
   pointer-events: none;
 }
 
-.msg .x::before,
-.msg .x::after {
+:is(.msg, .view) .x::before,
+:is(.msg, .view) .x::after {
   content: "";
   position: absolute;
   left: 50%;
@@ -1797,17 +1797,17 @@ body.tight #quota-card {
   transform: translate(-50%, -50%) rotate(45deg);
 }
 
-.msg .x::after {
+:is(.msg, .view) .x::after {
   transform: translate(-50%, -50%) rotate(-45deg);
 }
 
-.msg .x:hover {
+:is(.msg, .view) .x:hover {
   background: #e5533d;
   color: #fff;
   transform: scale(1.12) rotate(90deg);
 }
 
-.msg .x:active {
+:is(.msg, .view) .x:active {
   transform: scale(0.9) rotate(90deg);
 }
 
@@ -1838,7 +1838,7 @@ body.tight #quota-card {
     transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-.msg:is(.hover, :has(:focus-visible)):not(.gone, .peek, .noacts, .standby) .acts {
+.msg:is(.hover, :has(:focus-visible)):not(.gone, .noacts, .standby) .acts {
   opacity: 1;
   transform: none;
   pointer-events: auto;
@@ -1902,52 +1902,69 @@ body.tight #quota-card {
   color: #fff;
 }
 
-/* ---- looking back: half of the bubble either side of the turn on show (chat.js), the
-   end towards the rest showing and the other fading out. A click steps on to it. */
+/* ---- looking back: all of the chat in one long strip (chat.js), the bubbles at the ends of
+   the view cut off there and fading out where it goes on */
 
-.msg.peek {
-  cursor: pointer;
+/* For the fade chat.js puts on a bubble: it reaches as far around it as its shadow, tail and
+   buttons do (CUT_ROOM). */
+.msg {
+  mask-position: 0 -24px;
+  mask-size: 100% calc(100% + 48px);
+  mask-repeat: repeat-x;
+  mask-clip: no-clip;
 }
 
-.msg.peek .card {
-  box-shadow: none;
-  filter: blur(0.6px);
-}
-
-.msg.peek .body {
-  user-select: none;
-  -webkit-user-select: none;
-  cursor: pointer;
-  /* Nothing in it takes a click, a link included: the click goes to the bubble. */
+.msg.out {
   pointer-events: none;
 }
 
-/* The card runs on past the cut, where the fade has hidden it, so that its rounded
-   corners don't make it look like a whole little bubble. pet.js takes the click area
-   from .msg rather than the card for these. */
-.msg.cut-top {
-  -webkit-mask-image: linear-gradient(to top, #000 30%, transparent);
-  mask-image: linear-gradient(to top, #000 30%, transparent);
+/* A message being edited keeps the focus while out of view, which it couldn't hidden. */
+.msg.out:not(.compose) {
+  visibility: hidden;
 }
 
-.msg.cut-top .card {
-  top: -24px;
-}
-
-.msg.cut-bottom {
-  -webkit-mask-image: linear-gradient(#000 30%, transparent);
-  mask-image: linear-gradient(#000 30%, transparent);
-}
-
-.msg.cut-bottom .card {
-  bottom: -24px;
-}
-
-/* Its top cut off, a bubble shows its bottom. */
-.msg.cut-top .body {
+#chat .view {
+  display: none;
   position: absolute;
   left: 0;
-  bottom: 0;
+  right: 0;
+  pointer-events: auto;
+}
+
+#chat.looking .view {
+  display: block;
+}
+
+.view .x {
+  z-index: 2;
+}
+
+/* Where in the chat the view is, down its side under the close button. */
+.view .bar {
+  position: absolute;
+  top: 16px;
+  right: -7px;
+  bottom: 2px;
+  width: 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--ink);
+  border-radius: 999px;
+  background: var(--paper);
+  cursor: pointer;
+  touch-action: none;
+}
+
+#chat.below .view .bar {
+  top: 2px;
+  bottom: 16px;
+}
+
+.view .bar i {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 999px;
+  background: var(--clawd);
 }
 
 /* ---- what goes in a reply */
