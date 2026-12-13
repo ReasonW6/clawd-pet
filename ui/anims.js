@@ -82,8 +82,9 @@ window.ANIMS = {
   clickSpam: ["emo_dizzy", "emo_tantrum", "emo_furious_stomp"],
   petted: ["emo_lovestruck", "emo_heart_pound", "cos_cat_purr", "emo_self_hug"],
   noticed: ["turn_around", "emo_wink", "dev_cursor_chase"],
-  fileHover: ["emo_awe"],
-  fileDrop: ["dev_drag_drop"],
+  fileHover: ["emo_awe"], // files held over it
+  fileDrop: ["cc_answer_catch"], // given to the AI chat
+  fileHug: ["dev_drag_drop"], // the AI chat is off: nothing to do with them
   // Resting, with the cursor close by, it follows it with its eyes. By direction, in the
   // order gaze.rs numbers them: straight at you (the cursor on it), then up, clockwise.
   gaze: ["gaze_c", "gaze_n", "gaze_ne", "gaze_e", "gaze_se", "gaze_s", "gaze_sw", "gaze_w", "gaze_nw"],
@@ -99,6 +100,9 @@ window.ANIMS = {
   chatSnap: ["chat_snap"], // the model takes a screenshot
   chatSearch: ["cc_web_search"], // a search under way, each one
   chatRead: ["cc_web_read"], // pages being read through Exa
+  chatFile: ["dev_docs_scroll"], // files the user gave it being read
+  chatAsk: ["cc_ask_hand"], // where to open Claude is up to the user
+  claudeHandoff: ["cos_mail_delivery"], // work went to Claude
 };
 
 // ------------------------------------------------------------ picked up, arriving, leaving

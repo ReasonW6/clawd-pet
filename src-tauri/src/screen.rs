@@ -1,7 +1,7 @@
 //! A screenshot of the monitor the pet is on, for the AI chat to look at. The pet's own
 //! window (the chat bubbles included) is left out of it.
 
-/// Longest edge and pixel count the shot is scaled down to: what vision models take
+/// Longest edge and pixel count a picture is scaled down to: what vision models take
 /// in without scaling it down again themselves.
 #[cfg(windows)]
 const MAX_EDGE: f64 = 1568.0;
@@ -9,6 +9,24 @@ const MAX_EDGE: f64 = 1568.0;
 const MAX_PIXELS: f64 = 1_150_000.0;
 #[cfg(windows)]
 const QUALITY: u8 = 80;
+
+/// The size (px) a picture `w` by `h` goes to the model in: scaled down to what it takes, or
+/// up to that by no more than `most` times.
+#[cfg(windows)]
+pub fn fit(w: f64, h: f64, most: f64) -> (i32, i32) {
+    let scale = (MAX_EDGE / w.max(h)).min((MAX_PIXELS / (w * h)).sqrt()).min(most);
+    (((w * scale) as i32).max(1), ((h * scale) as i32).max(1))
+}
+
+/// A JPEG of BGRA pixels, how see-through they are left aside.
+#[cfg(windows)]
+pub fn jpeg(pixels: &[u8], w: i32, h: i32) -> Result<Vec<u8>, String> {
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, QUALITY)
+        .encode(pixels, w as u16, h as u16, jpeg_encoder::ColorType::Bgra)
+        .map_err(|e| e.to_string())?;
+    Ok(jpeg)
+}
 
 /// JPEG of the monitor under the screen point (x, y); `hwnd` is the pet's window.
 #[cfg(windows)]
@@ -32,8 +50,7 @@ pub fn capture(hwnd: isize, x: i32, y: i32) -> Result<Vec<u8>, String> {
         }
         let r = info.rcMonitor;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let scale = (MAX_EDGE / w.max(h) as f64).min((MAX_PIXELS / (w as f64 * h as f64)).sqrt()).min(1.0);
-        let (dw, dh) = (((w as f64 * scale) as i32).max(1), ((h as f64 * scale) as i32).max(1));
+        let (dw, dh) = fit(w as f64, h as f64, 1.0);
 
         // Leave the pet out. The compositor applies this on its next frame.
         let pet = hwnd as *mut std::ffi::c_void;
@@ -76,12 +93,7 @@ pub fn capture(hwnd: isize, x: i32, y: i32) -> Result<Vec<u8>, String> {
         if pixels.is_empty() {
             return Err("截图失败".into());
         }
-
-        let mut jpeg = Vec::new();
-        jpeg_encoder::Encoder::new(&mut jpeg, QUALITY)
-            .encode(&pixels, dw as u16, dh as u16, jpeg_encoder::ColorType::Bgra)
-            .map_err(|e| e.to_string())?;
-        Ok(jpeg)
+        jpeg(&pixels, dw, dh)
     }
 }
 

@@ -63,7 +63,7 @@
   <h1>Clawd Pet 动画触发一览</h1>
   <p>每个动画什么时候播、怎么触发、播多久。动画列表直接取自 <code>ui/anims.js</code>，改完后运行 <code>npm run triggers</code> 重新生成本页。</p>
   <div class="stats">
-    <div class="stat"><b>190</b>个触发时机</div>
+    <div class="stat"><b>194</b>个触发时机</div>
     <div class="stat"><b>622</b>个动画有固定戏份</div>
     <div class="stat"><b>12</b>个只随机出现</div>
     <div class="stat"><b>634</b>个动画总数</div>
@@ -1407,18 +1407,27 @@
 <div class="row">
   <div class="info">
     <h4>文件拖到它上方</h4>
-    <p>从资源管理器拖着文件进入桌宠窗口。</p>
-    <p class="meta"><span class="badge force" title="立刻播放，Claude 正忙也会插进来">一次性 · 会打断</span><span class="dur">2.1 秒</span></p>
+    <p>从资源管理器拖着文件（或文件夹）进入桌宠窗口：眼睛放光地看着，直到你拖走或松手。</p>
+    <p class="meta"><span class="badge loop" title="状态持续多久就播多久">循环</span></p>
     <code>ANIMS.fileHover</code>
   </div>
   <div class="thumbs"><figure title="emo_awe · 2.1s"><img loading="lazy" src="../ui/assets/clawd/emo_awe.gif" alt=""><figcaption>惊叹</figcaption></figure></div>
 </div>
 <div class="row">
   <div class="info">
-    <h4>文件丢给它</h4>
-    <p>在它身上松手。文件本身不会被动。</p>
-    <p class="meta"><span class="badge force" title="立刻播放，Claude 正忙也会插进来">一次性 · 会打断</span><span class="dur">3.8 秒</span><span class="say">💬 接住啦～（只是抱一下，文件原封不动）</span></p>
+    <h4>文件丢给它：开了 AI 聊天</h4>
+    <p>在它身上松手：接住，文件放进聊天的输入框（聊天没开就打开），跟你的话一起发给它看。它正在回复时先替你拿着，回复完放进下一个输入框。文件本身不会被动。</p>
+    <p class="meta"><span class="badge force" title="立刻播放，Claude 正忙也会插进来">一次性 · 会打断</span><span class="dur">2.2 秒</span></p>
     <code>ANIMS.fileDrop</code>
+  </div>
+  <div class="thumbs"><figure title="cc_answer_catch · 2.2s"><img loading="lazy" src="../ui/assets/clawd/cc_answer_catch.gif" alt=""><figcaption>接住答案纸飞机</figcaption></figure></div>
+</div>
+<div class="row">
+  <div class="info">
+    <h4>文件丢给它：没开 AI 聊天</h4>
+    <p>在它身上松手：只是抱一下，文件原封不动。点这句话打开设置。</p>
+    <p class="meta"><span class="badge force" title="立刻播放，Claude 正忙也会插进来">一次性 · 会打断</span><span class="dur">3.8 秒</span><span class="say">💬 接住啦～想让我看看里面写了什么，点这里打开 AI 聊天</span></p>
+    <code>ANIMS.fileHug</code>
   </div>
   <div class="thumbs"><figure title="dev_drag_drop · 3.8s"><img loading="lazy" src="../ui/assets/clawd/dev_drag_drop.gif" alt=""><figcaption>拖进文件夹</figcaption></figure></div>
 </div>
@@ -1473,7 +1482,7 @@
 <div class="row">
   <div class="info">
     <h4>聊天：等回复</h4>
-    <p>消息发出去以后、回复的第一个字到来之前。</p>
+    <p>消息发出去以后、回复的第一个字到来之前（带着文件的消息，换成下面翻文件的样子）。</p>
     <p class="meta"><span class="badge loop" title="状态持续多久就播多久">循环</span></p>
     <code>ANIMS.chatPonder</code>
   </div>
@@ -1523,6 +1532,33 @@
     <code>ANIMS.chatRead</code>
   </div>
   <div class="thumbs"><figure title="cc_web_read · 4.4s"><img loading="lazy" src="../ui/assets/clawd/cc_web_read.gif" alt=""><figcaption>读网页</figcaption></figure></div>
+</div>
+<div class="row">
+  <div class="info">
+    <h4>聊天：看文件</h4>
+    <p>你给了它文件（拖到它身上，或者在消息里写了路径）、它还没开口的时候；回复路上它自己接着往后读、或者读你给的文件夹里的文件时，也播这个，回复里插进一步「读文件」和文件名。</p>
+    <p class="meta"><span class="badge loop" title="状态持续多久就播多久">循环</span></p>
+    <code>ANIMS.chatFile</code>
+  </div>
+  <div class="thumbs"><figure title="dev_docs_scroll · 3.5s"><img loading="lazy" src="../ui/assets/clawd/dev_docs_scroll.gif" alt=""><figcaption>翻长文档</figcaption></figure></div>
+</div>
+<div class="row">
+  <div class="info">
+    <h4>要打开 Claude，等你选</h4>
+    <p>聊天里有要动手改文件的活、Claude 没开着（或者桌面版和命令行都装了、还没记住用哪边）时，头顶弹出卡片问你，它举着手等，直到你选。右键菜单点「打开 Claude」要问开哪边时也演一遍，卡片 1 分钟没理就收起。</p>
+    <p class="meta"><span class="badge loop" title="状态持续多久就播多久">循环</span></p>
+    <code>ANIMS.chatAsk</code>
+  </div>
+  <div class="thumbs"><figure title="cc_ask_hand · 1.4s"><img loading="lazy" src="../ui/assets/clawd/cc_ask_hand.gif" alt=""><figcaption>举手提问</figcaption></figure></div>
+</div>
+<div class="row">
+  <div class="info">
+    <h4>聊天：把活交给 Claude</h4>
+    <p>任务填进 Claude 的新会话时。你在那边按发送才开始做。</p>
+    <p class="meta"><span class="badge force" title="立刻播放，Claude 正忙也会插进来">一次性 · 会打断</span><span class="dur">2.6 秒</span></p>
+    <code>ANIMS.claudeHandoff</code>
+  </div>
+  <div class="thumbs"><figure title="cos_mail_delivery · 2.6s"><img loading="lazy" src="../ui/assets/clawd/cos_mail_delivery.gif" alt=""><figcaption>邮递员送信</figcaption></figure></div>
 </div>
 <div class="note">不走固定动画的操作：<b>双击</b>（没开 AI 聊天时）和右键菜单的<b>「随机来一段」</b>从随机惊喜的范围里抽一个播 2.5 秒以上；设置里的<b>动画图鉴</b>点哪个已收集的就播哪个（没收集到的不播，图鉴里点着看的也不算收集）；<b>右键</b>弹菜单；<b>托盘图标</b>单击显示/隐藏、双击打开设置。</div>
 <div class="note">右键菜单的<b>「安静一小时」</b>：这一小时里不演场景和小动作，不对系统事件、前台应用和 Git 反应，不说早安晚安、饭点和节日的话，不主动问你的事，不举每周小结卡片，长任务中间也不喝咖啡；Claude 说的话、完成的气泡和动画都不显示（任务照样记进回顾和记忆）。权限请求、提问和出错照常弹出，请求提示音不响；额度到 80%、95% 的提醒等安静结束后再说。睡觉照常，只是不说晚安。到点自己结束，菜单里也能提前取消；鼠标放在它身上能看到还剩几分钟。</div></section>

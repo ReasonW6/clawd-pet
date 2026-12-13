@@ -18,7 +18,23 @@ import {
   labelLead,
   stateText,
 } from "./sessions.js";
-import { chat, msgs, openChat, chatPoke, closeChat, tidyChat, onAi, fitChat, layoutChat, chatSlug, startChat, chatRects, cursorOut } from "./chat.js";
+import {
+  chat,
+  msgs,
+  openChat,
+  chatPoke,
+  closeChat,
+  tidyChat,
+  onAi,
+  fitChat,
+  layoutChat,
+  chatSlug,
+  startChat,
+  chatRects,
+  cursorOut,
+  takeFiles,
+  END_NAMES,
+} from "./chat.js";
 import {
   QUOTA_STALE_MS,
   QUOTA_HIDE_MS,
@@ -503,6 +519,13 @@ function renderDot() {
   dot.title = `收起的话：${n} 个会话，点一下展开`;
 }
 
+/** The one-shot playing ends here and now. */
+function endOnce() {
+  clearTimeout(oneShotTimer);
+  oneShot = null;
+  render();
+}
+
 /** Over to this session in the desktop app; other sessions can't be gone to. Must run
  *  in the click handler itself (claude_app.rs). */
 const goTo = (s) => s && fromDesktop(s) && invoke("focus_claude", { title: s.title || null });
@@ -511,11 +534,7 @@ const goTo = (s) => s && fromDesktop(s) && invoke("focus_claude", { title: s.tit
 function followSpeech() {
   if (!speech?.done || speech.leaving) return false;
   goTo(sessions.get(speech.sid));
-  if (speech.anim && oneShot?.slug === speech.anim) {
-    clearTimeout(oneShotTimer);
-    oneShot = null;
-    render();
-  }
+  if (speech.anim && oneShot?.slug === speech.anim) endOnce();
   hush();
   return true;
 }
@@ -747,7 +766,7 @@ let updateGoing = false;
  */
 function updateCalm(own = null) {
   return (
-    config.autoUpdate && shown && !leader() && !perms.length && !oneShot && !dragging && !chat && (!toastText || toastText === own) && !quiet()
+    config.autoUpdate && shown && !leader() && !perms.length && !claudeCard() && !oneShot && !dragging && !chat && (!toastText || toastText === own) && !quiet()
   );
 }
 
@@ -799,7 +818,7 @@ function tick() {
 
   tidyChat(t);
 
-  const calm = !lead && !perms.length && !oneShot && !dragging && !chat;
+  const calm = !lead && !perms.length && !claudeCard() && !oneShot && !dragging && !chat;
   if (!calm) nextSceneAt = Math.max(nextSceneAt, t + CALM_AFTER_MS);
   if (updateReady && !updateGoing && updateCalm()) return installUpdate();
   const win = sleepWindowAt(d);
@@ -1342,8 +1361,10 @@ function keyCap(b, action, caps) {
 
 function drawBubble() {
   renderDot();
-  // The chat gives way to a permission request, and otherwise has the space to itself.
-  chatEl.classList.toggle("away", perms.length > 0);
+  // The chat gives way to a permission request, or to where to open Claude, and otherwise has the space to itself.
+  const claude = perms.length ? null : claudeCard();
+  chatEl.classList.toggle("away", perms.length > 0 || Boolean(claude));
+  if (claude) return drawClaude(claude);
   if ((chat || msgs.size) && !perms.length) {
     bubbleKey = null;
     bubble.hidden = true;
@@ -1464,6 +1485,62 @@ function drawBubble() {
   bubbleKey = null;
   bubble.hidden = true;
   bubble.innerHTML = "";
+}
+
+// Where to open Claude, or whether to, when that is up to the user (handoff.rs): for work
+// answer `id` of the chat hands over (`task`), or, with no id, for the menu's "打开 Claude".
+// `ends`: those there are.
+let claudeAsk = null;
+let claudeAskTimer = null;
+/** The menu's card goes by itself after this long. */
+const CLAUDE_ASK_MS = 60 * 1000;
+
+/** The card to show for it; none once the chat has gone on without an answer, or closed. */
+const claudeCard = () => (claudeAsk && (claudeAsk.id === undefined || chat?.req === claudeAsk.id) ? claudeAsk : null);
+
+function askClaude(ask) {
+  claudeAsk = ask;
+  clearTimeout(claudeAskTimer);
+  if (ask.id === undefined) {
+    playOnce(ANIMS.chatAsk[0], { force: true, minMs: 2500 });
+    claudeAskTimer = setTimeout(() => claudeAsk === ask && answerClaude(ask, null, false), CLAUDE_ASK_MS);
+  }
+  render();
+}
+
+/** `end`: where; null for not now. `remember`: there from now on, without asking. */
+function answerClaude(ask, end, remember) {
+  if (claudeAsk !== ask) return;
+  claudeAsk = null;
+  clearTimeout(claudeAskTimer);
+  invoke("claude_answer", { id: ask.id ?? null, end, remember });
+  render();
+}
+
+function drawClaude(ask) {
+  const key = `claude-${ask.id ?? "menu"}`;
+  if (bubbleKey === key) return;
+  bubbleKey = key;
+  bubble.innerHTML = "";
+  bubble.classList.remove("leaving");
+  const both = ask.ends.length > 1;
+  const card = el("div", "perm claude");
+  if (ask.task) card.append(el("div", "who", "这件事要交给 Claude Code"));
+  card.append(el("div", "what", both ? "在哪边打开 Claude？" : "Claude 没开着，打开它吗？"));
+  if (ask.task) card.append(el("pre", "", ask.task));
+  const keep = el("label", "keep");
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  keep.append(box, both ? "记住这个选择，以后不再问" : "以后直接打开，不再问");
+  const actions = el("div", "actions");
+  actions.append(button("先不了", "deny", () => answerClaude(ask, null, false)));
+  // The desktop app last, where the hand goes first.
+  for (const end of [...ask.ends].reverse()) {
+    actions.append(button(both ? END_NAMES[end] : "打开", end === ask.ends[0] ? "allow" : "", () => answerClaude(ask, end, box.checked)));
+  }
+  card.append(keep, actions);
+  bubble.append(card);
+  bubble.hidden = false;
 }
 
 /** The weekly card: how many tasks, the latest finish, and a little bar for each day,
@@ -1975,7 +2052,7 @@ let peekDrawn = null;
 let peekLeaveTimer = null;
 
 /** All the way out for anything in a bubble, and while it's held. */
-const peekOut = () => Boolean(perms.length || toastText || (speech?.done && !folded) || chat || msgs.size || dragging || !menuEl.hidden);
+const peekOut = () => Boolean(perms.length || claudeCard() || toastText || (speech?.done && !folded) || chat || msgs.size || dragging || !menuEl.hidden);
 
 /** "tucked" | "hover" | "out", or null when not peeking. */
 function peekState() {
@@ -2424,6 +2501,8 @@ const pet = {
   renderBubble,
   queueHitRects,
   pickSide,
+  askClaude,
+  askingClaude: () => Boolean(claudeCard()),
   /** A chat opens: it is up, and leaves what it was doing. */
   attend() {
     stir(AWAKE_AFTER_POKE_MS);
@@ -2432,6 +2511,25 @@ const pet = {
   },
 };
 startChat(pet);
+
+// ---------------------------------------------------------------- files dropped on it
+
+/** Files held over it, at most: it doesn't look up forever if the drag is never heard of again. */
+const FILE_HOVER_MS = 60 * 1000;
+
+/** Files dragged over the pet ("enter", "over", "leave") and dropped on it: they go into the
+ *  AI chat's box (chat.js), which takes them along with the next message. */
+function onFileDrag({ type, paths }) {
+  if (type === "enter") playOnce(pick(ANIMS.fileHover), { force: true, minMs: FILE_HOVER_MS });
+  if (type === "leave" && ANIMS.fileHover.includes(oneShot?.slug)) endOnce();
+  if (type !== "drop") return;
+  if (config.ai.enabled) {
+    if (paths.length) takeFiles(paths);
+    return playOnce(pick(ANIMS.fileDrop), { force: true, minMs: 0 });
+  }
+  playOnce(pick(ANIMS.fileHug), { force: true, minMs: 2500 });
+  toast("接住啦～想让我看看里面写了什么，点这里打开 AI 聊天", { ms: 6000, onClick: () => invoke("open_settings") });
+}
 
 // ---------------------------------------------------------------- boot
 
@@ -2524,15 +2622,9 @@ async function boot() {
     playOnce(e.payload, { force: true, minMs: 3000, preview: true });
   });
 
-  // Files dragged onto the pet. Nothing is done with them.
-  await getCurrentWebview().onDragDropEvent((e) => {
-    if (e.payload.type === "enter") {
-      playOnce(pick(ANIMS.fileHover), { force: true, minMs: 1500 });
-    } else if (e.payload.type === "drop") {
-      playOnce(pick(ANIMS.fileDrop), { force: true, minMs: 2500 });
-      toast("接住啦～（只是抱一下，文件原封不动）");
-    }
-  });
+  await listen("claude-pick", (e) => askClaude({ ends: e.payload }));
+  await listen("claude-none", () => toast("没在这台电脑上找到 Claude，桌面版和命令行版都没有", { ms: 5000 }));
+  await getCurrentWebview().onDragDropEvent((e) => onFileDrag(e.payload));
 
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
     if (config.sys.theme) onUserEvent({ kind: e.matches ? "dark" : "light" });

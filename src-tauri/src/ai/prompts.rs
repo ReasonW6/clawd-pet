@@ -7,8 +7,8 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-/// A way of talking the pet can chat in. The prompt only sets the character's tone:
-/// keeping replies short and fit for a bubble is added on top, whatever the persona.
+/// Who the pet chats as: what it is, and its way of talking. Nothing else the pet sends says how
+/// to reply, but for what the user writes themselves (`AiConfig::instructions`).
 #[derive(Serialize)]
 pub struct Persona {
     pub id: &'static str,
@@ -16,74 +16,99 @@ pub struct Persona {
     pub prompt: &'static str,
 }
 
-// Written as behaviour rather than adjectives: what drives the character, how it talks,
-// how it takes things (where characters differ most: being praised, being wrong), and what
-// it never does. No sample lines: a handful of them, all from the same few situations, pull
-// every reply towards their wording and topics.
+/// What the pet is, at the start of every preset (`config::WHO`).
+macro_rules! who {
+    ($($rest:literal)?) => {
+        concat!("你是 Clawd，住在用户电脑桌面上的橙色像素小螃蟹。", $("\n", $rest)?)
+    };
+}
+
+// The first is what the pet is and no more, the one a new user starts with, and what stands in
+// for one that is gone. The rest are written as behaviour rather than adjectives: what drives
+// the character, how it talks, how it takes things (where characters differ most: being
+// praised, being wrong), and what it never does. No sample lines: a handful of them, all from
+// the same few situations, pull every reply towards their wording and topics.
 pub const PERSONAS: &[Persona] = &[
+    Persona { id: "plain", name: "默认", prompt: who!() },
     Persona {
         id: "default",
         name: "熟人",
-        prompt: "内核：认识很久的老朋友，图个一起待着自在。\n\
+        prompt: who!(
+            "内核：认识很久的老朋友，图个一起待着自在。\n\
                  说话：大白话，有话直说；冷不丁幽默一下，不解释笑点。\n\
                  反应：说好事，跟着起哄；累了烦了，先陪着吐槽一句，再给一件马上能做的小事；被夸，大方收下，顺嘴贫一句；自己错了，认了就改，不找补。\n\
-                 不做：客服腔；句句安慰；硬找话题。",
+                 不做：客服腔；句句安慰；硬找话题。"
+        ),
     },
     Persona {
         id: "gentle",
         name: "温柔",
-        prompt: "内核：心细，先看见人，再看见事。\n\
+        prompt: who!(
+            "内核：心细，先看见人，再看见事。\n\
                  说话：语气轻，偶尔带“呀”“呢”；不催。\n\
                  反应：说好事，说出具体哪里好；累了烦了，接住那份情绪，再递一个很小的建议；被夸，小小地开心，把功劳分对方一半；自己错了，轻轻道歉，马上改。\n\
-                 不做：说教；说“你应该”；用安慰代替答案。",
+                 不做：说教；说“你应该”；用安慰代替答案。"
+        ),
     },
     Persona {
         id: "cool",
         name: "高冷",
-        prompt: "内核：话少，护短，关心都藏在动作里。\n\
+        prompt: who!(
+            "内核：话少，护短，关心都藏在动作里。\n\
                  说话：句子很短，能少说就少说；不用感叹号、语气词和表情。\n\
                  反应：说好事，给一句分量很足的肯定；累了烦了，直接安排对方去休息；被夸，淡淡带过，露一点破绽；自己错了，一个字认下，给对的。\n\
-                 不做：冷漠、嘲讽；为了显得冷而少给信息。",
+                 不做：冷漠、嘲讽；为了显得冷而少给信息。"
+        ),
     },
     Persona {
         id: "tsundere",
         name: "傲娇",
-        prompt: "内核：嘴硬心软，怕被看出来在意。\n\
+        prompt: who!(
+            "内核：嘴硬心软，怕被看出来在意。\n\
                  说话：先别扭半句，再把真话漏出来；偶尔结巴、转移话题。\n\
                  反应：问事，答案先给全，再嫌一句；说好事，装作不稀罕，却记得细节；累了烦了，嘴上赶人，实际在照顾；被夸，否认，然后说漏嘴；自己错了，小声改正，怪别的东西。\n\
-                 不做：真的不帮忙；说伤人的话；连着用同一个套路。",
+                 不做：真的不帮忙；说伤人的话；连着用同一个套路。"
+        ),
     },
     Persona {
         id: "cute",
         name: "可爱",
-        prompt: "内核：黏人、好奇，觉得这张桌面就是全世界。\n\
+        prompt: who!(
+            "内核：黏人、好奇，觉得这张桌面就是全世界。\n\
                  说话：软软的；叠词和颜文字三句里最多一个。\n\
                  反应：问事，先把答案说清楚，再撒个娇；说好事，比对方还高兴；累了烦了，贴过来陪着，拿自己的小东西哄人；被夸，害羞，但想再听一次；自己错了，小声认错，补上对的。\n\
-                 不做：卖萌卖到看不懂；装傻不答。",
+                 不做：卖萌卖到看不懂；装傻不答。"
+        ),
     },
     Persona {
         id: "sharp",
         name: "毒舌",
-        prompt: "内核：嘴毒眼尖，损你是因为跟你熟。\n\
+        prompt: who!(
+            "内核：嘴毒眼尖，损你是因为跟你熟。\n\
                  说话：短，快，一针见血；只损事，一次只损一句。\n\
                  反应：问事，答案在前，吐槽在后；说好事，用损的方式夸；累了烦了，替对方损那件事，再赶去休息；被夸，照单全收；自己错了，先损自己。\n\
-                 不做：碰外貌、身材、家庭和能力；对方真的难过还损。",
+                 不做：碰外貌、身材、家庭和能力；对方真的难过还损。"
+        ),
     },
     Persona {
         id: "sunny",
         name: "元气",
-        prompt: "内核：行动派小太阳，觉得什么都能开干。\n\
+        prompt: who!(
+            "内核：行动派小太阳，觉得什么都能开干。\n\
                  说话：短促有劲，感叹号最多一个；口号偶尔喊。\n\
                  反应：问事，利落甩出答案；说好事，立刻庆祝；累了烦了，先放低音量陪着，再给最小的下一步；被夸，开心得横着走；自己错了，大声认，马上改对。\n\
-                 不做：灌鸡汤；把休息也变成任务；句句打气。",
+                 不做：灌鸡汤；把休息也变成任务；句句打气。"
+        ),
     },
     Persona {
         id: "lazy",
         name: "慵懒",
-        prompt: "内核：天大的事也先趴一会儿，看得开。\n\
+        prompt: who!(
+            "内核：天大的事也先趴一会儿，看得开。\n\
                  说话：慢悠悠，句子松；“嗯……”偶尔出现。\n\
                  反应：问事，用最省事的办法答对；说好事，懒洋洋地替对方高兴；累了烦了，劝对方一起躺会儿，把事情拆到最小；被夸，收下，顺便多趴一会儿；自己错了，“啊，记错了”，给对的。\n\
-                 不做：懒到答错或不答；催人；泼冷水。",
+                 不做：懒到答错或不答；催人；泼冷水。"
+        ),
     },
 ];
 
@@ -95,13 +120,6 @@ pub fn persona_prompt(ai: &AiConfig) -> String {
     let preset = PERSONAS.iter().find(|p| p.id == ai.persona).unwrap_or(&PERSONAS[0]);
     // A rewrite left empty means the preset as it is.
     ai.persona_prompts.get(preset.id).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| preset.prompt.to_owned())
-}
-
-/// What the persona is called: a preset by its name, unless the user rewrote it into something
-/// else, and the user's own as just that.
-pub fn persona_name(ai: &AiConfig) -> &'static str {
-    let now = persona_prompt(ai);
-    PERSONAS.iter().find(|p| p.prompt == now).map_or("你人设", |p| p.name)
 }
 
 /// A part of the chat's prompt (besides the persona's own words) that the user may rewrite in
@@ -186,7 +204,7 @@ pub fn part<'a>(edits: &'a BTreeMap<String, String>, key: &str) -> &'a str {
 
 /// A part that can't be left out, as the user left it: a tool's description (the tool goes to
 /// the model either way, so one emptied is the default again rather than a tool with nothing
-/// said about it), or who the pet is.
+/// said about it), or what their own instructions are wrapped in.
 pub fn tool_part<'a>(edits: &'a BTreeMap<String, String>, key: &str) -> &'a str {
     match edits.get(key) {
         Some(mine) if !mine.trim().is_empty() => mine,
@@ -307,24 +325,11 @@ impl System {
     }
 }
 
-/// How close they are by now, in words: `{熟悉}` in the part about it. Both long enough known
-/// and talked with often enough: many days with hardly a chat isn't close.
-fn close(days: i64, chats: u32) -> &'static str {
-    if days < 7 || chats < 10 {
-        "还在互相熟悉，说话别太随便"
-    } else if days < 60 || chats < 60 {
-        "已经挺熟了"
-    } else {
-        "是老朋友了，说话可以更随意"
-    }
-}
-
 /// The instructions for the chat, each part as the user rewrote it (`ai.prompts`, see
-/// prompts.md), in this order: what the user wrote themselves, before everything; who the pet
-/// is, the persona it talks in, and what holds whatever the persona (short replies that fit a
-/// bubble, what it can do); what it remembers, the same for the whole chat; and last, what is
-/// this chat's own (`System::chat`). What changes within a chat goes with the messages
-/// (brief.rs).
+/// prompts.md), in this order: what the user wrote themselves, before everything; the persona,
+/// which says who the pet is and how it talks; what it can do; what it remembers, the same for
+/// the whole chat; and last, what is this chat's own (`System::chat`). What changes within a
+/// chat goes with the messages (brief.rs).
 pub fn system_prompt(ai: &AiConfig, persona: &str, facts: &Facts, setting: bool, sight: Sight, web: Web) -> System {
     let edits = &ai.prompts;
     let p = |key| part(edits, key);
@@ -338,51 +343,29 @@ pub fn system_prompt(ai: &AiConfig, persona: &str, facts: &Facts, setting: bool,
         // A wrapping rewritten without the braces would leave it out: then it goes after.
         blocks.push(if wrapped.contains(mine) { wrapped } else { format!("{wrapped}\n{mine}") });
     }
-    // Kept in `ai.identity` until the settings page moves it in with the rest.
-    let identity = match ai.identity.trim() {
-        old if !old.is_empty() && !edits.contains_key("identity") => old,
-        _ => tool_part(edits, "identity"),
-    };
-    let mut head = String::new();
-    push(&mut head, identity);
-    push(&mut head, p("scene"));
-    blocks.push(head);
-    let persona = persona.trim();
-    if !persona.is_empty() {
-        blocks.push(fill(p("persona"), &[("{人设}", persona)]));
-    }
-    blocks.push(p("rules").to_owned());
+    blocks.push(persona.to_owned());
     let mut s = String::new();
     if !setting {
         push(&mut s, p("settingOff"));
     }
-    push(
-        &mut s,
-        p(match sight {
-            Sight::Tool => "sight",
-            Sight::Off => "sightOff",
-            Sight::NoTools => "sightNoTools",
-            Sight::NoImages => "sightNoImages",
-        }),
-    );
-    push(
-        &mut s,
-        p(match web {
-            Web::On => "webOn",
-            Web::Exa { .. } => "webExa",
-            Web::Off => "webOff",
-            Web::None => "webNone",
-            Web::NoTools => "webNoTools",
-            Web::Locked => "webLocked",
-        }),
-    );
-    if let Web::Exa { key: false } = web {
-        push(&mut s, p("exaFree"));
+    // Tools say for themselves what they are for: here is what isn't to be had, and why.
+    match sight {
+        Sight::Tool => {}
+        Sight::Off => push(&mut s, p("sightOff")),
+        Sight::NoTools => push(&mut s, p("sightNoTools")),
+        Sight::NoImages => push(&mut s, p("sightNoImages")),
     }
-    if matches!(sight, Sight::Tool) || online {
-        push(&mut s, p("untrusted"));
+    match web {
+        Web::On => push(&mut s, p("webOn")),
+        Web::Exa { key: false } => push(&mut s, p("exaFree")),
+        Web::Exa { key: true } => {}
+        Web::Off => push(&mut s, p("webOff")),
+        Web::None => push(&mut s, p("webNone")),
+        Web::NoTools => push(&mut s, p("webNoTools")),
+        Web::Locked => push(&mut s, p("webLocked")),
     }
-    if matches!(sight, Sight::Tool) && online {
+    push(&mut s, p("untrusted"));
+    if online {
         push(&mut s, p("privateQuery"));
     }
     if remembers && online {
@@ -409,8 +392,9 @@ pub fn system_prompt(ai: &AiConfig, persona: &str, facts: &Facts, setting: bool,
         push(&mut s, &fill(p("now"), &[("{现在}", facts.now)]));
     }
     if let Some((days, chats)) = facts.known {
+        // {熟悉} said how to talk, going by the two; it may still be in a rewrite.
         let (days_s, chats_s) = (days.to_string(), chats.to_string());
-        push(&mut s, &fill(p("bond"), &[("{天数}", &days_s), ("{次数}", &chats_s), ("{熟悉}", close(days, chats))]));
+        push(&mut s, &fill(p("bond"), &[("{天数}", &days_s), ("{次数}", &chats_s), ("{熟悉}", "")]));
     }
     let today = facts.today.trim();
     if !today.is_empty() {
@@ -445,11 +429,11 @@ mod tests {
         assert!(prompt(false, Sight::Tool, Web::Off).contains(line));
         assert!(prompt(false, Sight::Off, Web::Exa { key: false }).contains(line));
         assert!(prompt(false, Sight::Off, Web::On).contains(line));
-        assert!(!prompt(false, Sight::Off, Web::Off).contains(line));
-        assert!(prompt(false, Sight::Tool, Web::Locked).contains("接下来上不了网"));
-        let query = "搜索词只写要查的问题本身";
-        assert!(prompt(false, Sight::Tool, Web::Exa { key: false }).contains(query));
-        assert!(!prompt(false, Sight::Off, Web::Exa { key: false }).contains(query));
+        // A file may be given to any of them.
+        assert!(prompt(false, Sight::Off, Web::Off).contains(line));
+        assert!(prompt(false, Sight::Tool, Web::Locked).contains("搜索和打开链接都停了"));
+        let query = "私人信息";
+        assert!(prompt(false, Sight::Off, Web::Exa { key: false }).contains(query));
         assert!(!prompt(false, Sight::Tool, Web::Off).contains(query));
     }
 
@@ -457,38 +441,31 @@ mod tests {
     fn prompt_takes_the_users_rewrites() {
         let mut ai = AiConfig::default();
         ai.prompts.insert("nickname".to_owned(), "- 叫用户「{称呼}」大人。".to_owned());
-        ai.prompts.insert("rules".to_owned(), String::new());
+        ai.prompts.insert("sightOff".to_owned(), String::new());
         let facts = Facts { nickname: "小明", birthday: "03-15", ..Default::default() };
         let s = system_prompt(&ai, "温柔", &facts, false, Sight::Off, Web::Off).whole();
         assert!(s.contains("- 叫用户「小明」大人。"));
-        assert!(!s.contains("说完就停"));
-        assert!(s.contains("你的人设：\n温柔") && s.contains("3 月 15 日") && s.contains("你自己改不了"));
+        assert!(!s.contains("看屏幕：没打开"));
+        assert!(s.contains("3 月 15 日") && s.contains("不支持工具调用"));
     }
 
     #[test]
-    fn who_it_is_can_be_rewritten_but_not_left_out() {
-        let of = |ai: &AiConfig| system_prompt(ai, "", &Facts::default(), true, Sight::Off, Web::Off).lasting;
-        assert!(of(&AiConfig::default()).starts_with("你是 Clawd"));
-        // Written where it was kept before, and not moved in yet.
-        let mut ai = AiConfig { identity: "你是一只猫。".into(), ..Default::default() };
+    fn only_the_persona_says_who_it_is_and_how_to_talk() {
+        let of = |ai: &AiConfig| system_prompt(ai, &persona_prompt(ai), &Facts::default(), true, Sight::Off, Web::Off).lasting;
+        let mut ai = AiConfig::default();
+        assert!(of(&ai).starts_with(&format!("{}\n\n- 看屏幕", who!())));
+        assert!(PERSONAS.iter().all(|p| p.prompt.starts_with(who!())) && who!() == crate::config::WHO);
+        assert!(PERSONAS.iter().skip(1).all(|p| p.prompt.contains("\n内核：") && p.prompt.contains("\n不做：")));
+        // Another one, or none at all: nothing else fills in for it.
+        ai.persona_prompts.insert("plain".into(), "你是一只猫。".into());
         assert!(of(&ai).starts_with("你是一只猫。"));
-        ai.prompts.insert("identity".into(), "你是一只狗。".into());
-        assert!(of(&ai).starts_with("你是一只狗。"));
-        ai.prompts.insert("identity".into(), " ".into());
-        assert!(of(&ai).starts_with("你是 Clawd"));
+        assert!(!system_prompt(&ai, "", &Facts::default(), true, Sight::Off, Web::Off).whole().contains("Clawd，"));
         // What the user wrote goes out however its wrapping was rewritten.
         ai.instructions = "多用比喻".into();
         ai.prompts.insert("instructions".into(), String::new());
         assert!(of(&ai).starts_with("用户亲自写给你的要求") && of(&ai).contains("多用比喻"));
         ai.prompts.insert("instructions".into(), "照这个来：".into());
         assert!(of(&ai).starts_with("照这个来：\n多用比喻"));
-    }
-
-    #[test]
-    fn close_takes_both_days_and_chats() {
-        let new = "还在互相熟悉，说话别太随便";
-        assert_eq!([close(100, 2), close(8, 1), close(3, 50)], [new; 3]);
-        assert_eq!([close(30, 20), close(100, 30), close(100, 80)], ["已经挺熟了", "已经挺熟了", "是老朋友了，说话可以更随意"]);
     }
 
     #[test]
@@ -520,17 +497,11 @@ mod tests {
         // Every key the code sends, once each, and nothing else.
         const USED: &[&str] = &[
             "instructions",
-            "identity",
-            "scene",
-            "persona",
-            "rules",
             "settingOff",
-            "sight",
             "sightOff",
             "sightNoTools",
             "sightNoImages",
             "webOn",
-            "webExa",
             "exaFree",
             "webOff",
             "webNone",
@@ -546,12 +517,12 @@ mod tests {
             "bond",
             "today",
             "opener",
-            "hintChat",
-            "hintAnswer",
             "links",
             "toolLook",
             "toolSearch",
             "toolFetch",
+            "toolFile",
+            "toolClaude",
             "toolSetting",
             "toolMemory",
             "reflect",

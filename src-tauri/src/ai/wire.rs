@@ -1,12 +1,12 @@
 //! The two wire formats: OpenAI's chat completions and Anthropic's messages, streamed.
 
 use super::fail::{in_stream, net, status, Fail};
-use super::prompts::{tool_part, System};
+use super::prompts::System;
 use super::providers::Reasoning::{Anthropic as Claude, Budget, Effort, OpenRouter as Router, Thinking};
 use super::providers::{Search, Wire};
 use super::speaker::Speaker;
 use super::target::{client, Target};
-use super::tools::{exa_tools, memory_input, reads_links, setting_input, Kit, MEMORY_TOOL, SETTING_TOOL, TOOL};
+use super::tools::{own_tools, reads_links, Kit};
 use super::{usage, COUNTS};
 use crate::lock::Locked;
 use serde_json::{json, Value};
@@ -144,20 +144,8 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
     all.extend_from_slice(msgs);
     let mut body = json!({ "model": t.model, "stream": true, "messages": all });
     let mut list: Vec<Value> = Vec::new();
-    for (name, description, parameters) in exa_tools(t, kit) {
+    for (name, description, parameters) in own_tools(t, kit) {
         list.push(json!({ "type": "function", "function": { "name": name, "description": description, "parameters": parameters } }));
-    }
-    if kit.shot {
-        list.push(json!({
-            "type": "function",
-            "function": { "name": TOOL, "description": tool_part(&t.edits, "toolLook"), "parameters": { "type": "object", "properties": {} } },
-        }));
-    }
-    if kit.setting {
-        list.push(json!({ "type": "function", "function": { "name": SETTING_TOOL, "description": tool_part(&t.edits, "toolSetting"), "parameters": setting_input() } }));
-    }
-    if kit.memory {
-        list.push(json!({ "type": "function", "function": { "name": MEMORY_TOOL, "description": tool_part(&t.edits, "toolMemory"), "parameters": memory_input() } }));
     }
     if search {
         match t.search {
@@ -396,19 +384,8 @@ async fn anthropic_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, 
         "messages": msgs,
     });
     let mut list: Vec<Value> = Vec::new();
-    for (name, description, input_schema) in exa_tools(t, kit) {
+    for (name, description, input_schema) in own_tools(t, kit) {
         list.push(json!({ "name": name, "description": description, "input_schema": input_schema }));
-    }
-    if kit.shot {
-        list.push(
-            json!({ "name": TOOL, "description": tool_part(&t.edits, "toolLook"), "input_schema": { "type": "object", "properties": {} } }),
-        );
-    }
-    if kit.setting {
-        list.push(json!({ "name": SETTING_TOOL, "description": tool_part(&t.edits, "toolSetting"), "input_schema": setting_input() }));
-    }
-    if kit.memory {
-        list.push(json!({ "name": MEMORY_TOOL, "description": tool_part(&t.edits, "toolMemory"), "input_schema": memory_input() }));
     }
     if kit.search && t.search == Search::Anthropic {
         // The plain version: the newer one filters results with code first, which takes

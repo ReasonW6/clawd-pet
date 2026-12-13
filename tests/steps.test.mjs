@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 
 const { art, drawings, headWords, rowWords, detailOf, took, triedLast } = await import("../ui/steps.js");
 
-const STEPS = ["search", "link", "read", "look", "recall", "setting", "shorten", "retry"];
+const STEPS = ["search", "link", "read", "look", "recall", "setting", "file", "claude", "shorten", "retry"];
 
 test("every step has its words and its drawing", () => {
   for (const how of STEPS) {

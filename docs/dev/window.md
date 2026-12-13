@@ -24,7 +24,8 @@
   - 判定：前台窗口铺满小螃蟹所在的显示器、没有标题栏、不是 explorer，也不在例外名单里。
   - 显示和隐藏一律走 `sysmon::set_shown`（原生 `ShowWindow`），不要用 `w.hide()` / `w.show()`。那两个会改掉用户自己选择的显示状态，`show()` 还会抢走焦点；而且混用会让 tao 记录的可见状态跟实际不一致。
 - 凡是显示或隐藏主窗口的地方（`step_aside`、`toggle_visible`），之后都要调 `tell_shown` 通知前端，否则隐藏期间页面还在全速渲染。
-- 右键菜单不用系统的：页面在光标旁画 `#menu`（和气泡一样的纸色、粗描边），项目和托盘菜单是同一份（`menu_entries`；页面用 `menu_items` 取，点了调 `menu_pick`，走托盘菜单的 `on_menu`）。打开时记下原来有焦点的元素（比如聊天输入框），再调 `chat_focus` 拿焦点；窗口失焦、点别处、Esc 都会关上，Esc 关上或选了一项时把焦点还回去（失焦、点别处时不还）；上下方向键可以选。它在点击区（`queueHitRects`）里，躲在边上时打开会让小螃蟹完全出来（`peekOut`），位置限在窗口留在屏幕上的部分，`onEdges` 时重新放。
+- 接住拖来的文件（`drops.rs`）：wry 建网页时给当时已有的网页窗口各登记一次「能放文件」，再让 WebView2 自己不接。主窗口那时是隐藏、不抢焦点的，盖在最上面的两层（`Chrome_WidgetWin_1`、`Chrome_RenderWidgetHostHWND`）之后才建出来，没人登记，拖上去就是禁止符（tauri-apps/tauri#14643，修复 tauri-apps/wry#1638 还没合并）。所以光标一到桌宠身上、取消鼠标穿透之前，`cover` 给漏掉的窗口补上，发的事件和 Tauri 的一样，前端分不出来。每次都查一遍，WebView2 换了窗口也不会漏。效果只回「复制」：回了别的，来源程序可能当成文件被移走了。wry 修好以后可以删掉 `cover`。预览里发假的 `tauri://drag-drop` 事件测不到这一层，改了它要在真桌宠上拖一次。
+- 右键菜单不用系统的：页面在光标旁画 `#menu`（和气泡一样的纸色、粗描边），项目和托盘菜单是同一份（`menu_entries`，分三组：和它玩的，回顾、打开 Claude 和设置，隐藏和退出；页面用 `menu_items` 取，点了调 `menu_pick`，走托盘菜单的 `on_menu`）。打开时记下原来有焦点的元素（比如聊天输入框），再调 `chat_focus` 拿焦点；窗口失焦、点别处、Esc 都会关上，Esc 关上或选了一项时把焦点还回去（失焦、点别处时不还）；上下方向键可以选。它在点击区（`queueHitRects`）里，躲在边上时打开会让小螃蟹完全出来（`peekOut`），位置限在窗口留在屏幕上的部分，`onEdges` 时重新放。
 - 设置窗口用 `decorations(false)`，页面自己画标题栏。它要在新线程里创建：在主线程的事件回调里直接创建会死锁。
 - WebView2 启动参数写在 `tauri.conf.json` 主窗口的 `additionalBrowserArgs` 里：
   - `--disable-gpu --in-process-gpu` 改用软件渲染、去掉 GPU 进程。2026-12 实测：GPU 模式的 CPU 差不多，私有内存反而多约 64 MB；桌宠的 CPU 几乎都花在 WebView2 解 GIF 上（约 1.5% 单核），空页面的 WebView2 就占约 100 MB，换 CSS 雪碧图（`steps()`）CPU 翻倍。

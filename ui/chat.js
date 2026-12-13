@@ -6,6 +6,8 @@
 // over the bubbles scrolls back through the whole chat, all of it then one long strip with
 // a bar beside it for where in it that is. A bubble can be copied, and a message edited
 // and sent again, which stops the reply under way and drops what came after the message.
+// Files dropped on the pet go into the box and along with the message, as do those whose
+// path the message has in it.
 // The conversation lives here only until the chat is closed.
 //
 // A reply has a line on top saying what it is at, and shows what it did on the way (a
@@ -18,6 +20,7 @@
 import { MIN, now, pick, el, clamp } from "./util.js";
 import { cutAt, trimCount, replyKept, boxHolds, keepPlace, replyText, fixInSettings, partsOf, answerIn } from "./thread.js";
 import { art, headWords, rowWords, detailOf, took, triedLast } from "./steps.js";
+import { chips, mayNameFile, nameOf } from "./files.js";
 
 const { invoke } = window.__TAURI__.core;
 const chatEl = document.getElementById("chat");
@@ -71,7 +74,8 @@ let pet = null;
 // items: every bubble of the chat, oldest first; stack: those up while following the chat,
 // top to bottom; browse: where looking back through it is (lookBack), null while following;
 // editing: a message being edited; folded: the last of the items that went into a summary.
-export let chat = null; // { seq, req, history: [{ role, text, tail }], items, stack, browse, editing, folded, phase, reply, quietSince, ... }
+// held: files given while there was no box for them, which go into the next one.
+export let chat = null; // { seq, req, history: [{ role, text, tail, files }], items, stack, browse, editing, folded, phase, reply, quietSince, ... }
 let chatReq = 0;
 /** Numbers the chats, for the pages the backend lets each one open. From the time, so
  * that a reloaded page doesn't count from 1 again into a chat the backend still keeps. */
@@ -127,12 +131,13 @@ const EDIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.2 2.
 export function openChat(opener = "") {
   if (chat) return chatPoke();
   pet.attend();
-  // looked: it has looked at the screen, so links aren't opened for the rest of the chat.
+  // looked: it has looked at the screen or at files, so links aren't opened for the rest of
+  // the chat. reading: the last message came with files.
   // log: the whole chat, which history (sent as context) is only the end of, for memory
   // to go over once it closes; searched: it went online at some point. today, day: the day
   // it started, which stays what the model is told.
   const started = { today: pet.todayText(), day: pet.memDay(), saidAt: 0 };
-  const thread = { items: [], stack: [], browse: null, editing: null, folded: -1, letGo: null, hadBox: false };
+  const thread = { items: [], stack: [], browse: null, editing: null, folded: -1, letGo: null, hadBox: false, held: [], reading: false };
   chat = { seq: ++chatSeq, req: 0, history: [], ...thread, phase: "idle", reply: null, quietSince: now(), looked: false, opener, log: [], searched: false, ...started };
   if (opener) {
     const m = addMsg("ai");
@@ -204,6 +209,7 @@ export function closeChat() {
   if (!chat) return;
   reflectChat();
   invoke("ai_cancel");
+  invoke("ai_files_gone", { chat: chat.seq });
   for (const m of msgs) if (!m.gone) leave(m, "down");
   typing.clear();
   chat = null;
@@ -347,12 +353,14 @@ function copyByHand(text) {
  * the box being typed into, so an input method composes in it from the first key.
  */
 function openCompose(standby = false) {
-  // What was being typed when a question was asked again (retry) comes back, on show.
-  const draft = chat.draft || "";
+  // What was being typed when a question was asked again (retry) comes back, on show, and
+  // files that waited for a box go into it.
+  const { draft, held } = chat;
   chat.draft = null;
-  if (draft) standby = false;
+  chat.held = [];
+  if (draft || held.length) standby = false;
   const m = addMsg("compose", standby);
-  fillCompose(m, draft);
+  fillCompose(m, draft || "", held);
   if (standby) {
     placeStandby(m);
     m.input.focus({ preventScroll: true });
@@ -364,19 +372,20 @@ function openCompose(standby = false) {
   return m;
 }
 
-/** Puts a text box with `text` in it and a send button into `m`: the box for the next
- *  message, or a message being edited. */
-function fillCompose(m, text) {
+/** Puts a text box with `text` in it and a send button into `m`, over the chips of `files`:
+ *  the box for the next message, or a message being edited. */
+function fillCompose(m, text, files = []) {
   const input = document.createElement("textarea");
   input.rows = 1;
   input.spellcheck = false;
   input.value = text;
   const send = el("button", "send");
   send.title = "发送（Enter）；Shift+Enter 换行";
-  send.disabled = !text.trim();
   send.innerHTML = SEND_ICON;
   m.body.replaceChildren(input, send);
   m.input = input;
+  m.files = files;
+  drawFiles(m);
   // Which keys send and which make a new line, on one line: the friendlier way that fits.
   // Measured as text in the box's font against its width (the body's is fixed), rather than
   // by its height, which may or may not count the placeholder.
@@ -388,10 +397,18 @@ function fillCompose(m, text) {
   }
   input.addEventListener("input", () => {
     wakeCompose(m);
-    send.disabled = !input.value.trim();
+    send.disabled = !ready(m);
     fitInput(m);
     layoutChat();
     reveal(m);
+  });
+  // Files are for the pet to read. Words come first: programs like Excel put a picture of
+  // them beside them.
+  input.addEventListener("paste", (e) => {
+    const { types, files } = e.clipboardData;
+    if (!types.includes("Files") || types.includes("text/plain")) return;
+    e.preventDefault();
+    pasteFiles([...files].filter((f) => f.type.startsWith("image/")));
   });
   // An input method starting to compose brings the box into view straight away.
   input.addEventListener("compositionstart", () => wakeCompose(m));
@@ -426,6 +443,79 @@ function fillCompose(m, text) {
   fitInput(m);
 }
 
+/** Whether what is in box `m` can be sent: words, or files that could be read, once all of
+ *  them have been. */
+const ready = (m) => !m.files.some((f) => f.pending) && Boolean(m.input.value.trim() || m.files.some((f) => f.kind));
+
+/** The files in box `m`, over what is typed. */
+function drawFiles(m) {
+  m.body.querySelector(".files")?.remove();
+  const drop = (f) => {
+    m.files = m.files.filter((x) => x !== f);
+    drawFiles(m);
+    layoutChat();
+  };
+  const row = chips(m.files, drop);
+  if (row) m.body.prepend(row);
+  m.body.querySelector(".send").disabled = !ready(m);
+}
+
+/** What the backend knows `files` by; those that never got there have nothing. */
+const idsOf = (files) => files.map((f) => f.id).filter(Boolean);
+
+/** Files dropped on the pet (`paths`): into the box for the next message, or the message
+ *  being edited; while a reply is under way they wait for the next box. The chat opens if
+ *  it wasn't. */
+export const takeFiles = (paths) =>
+  take(
+    paths.map((path) => ({ path, name: nameOf(path) })),
+    (seq, fresh) => invoke("ai_files", { chat: seq, paths: fresh.map((f) => f.path), text: "" }),
+  );
+
+/** What was pasted into a box is files copied somewhere, or `pictures` that are in no file: a
+ *  screenshot, or one copied from a web page. */
+async function pasteFiles(pictures) {
+  const paths = await invoke("copied_files").catch(() => []);
+  if (paths.length) return takeFiles(paths);
+  if (!pictures.length) return take([{ name: "粘贴的内容" }], async () => [{ error: "不是文件也不是图片" }]);
+  for (const picture of pictures) {
+    const bytes = new Uint8Array(await picture.arrayBuffer());
+    await take([{ name: "粘贴的图片" }], async (seq) => [await invoke("ai_picture", bytes, { headers: { chat: String(seq) } })]);
+  }
+}
+
+/** Takes `files`, shown at once by their names. `read` has the backend read those that
+ *  aren't there yet, for chat number `seq`, and comes back with what became of each. */
+async function take(files, read) {
+  if (!chat) openChat();
+  const { seq } = chat;
+  if (chat.browse && !chat.editing) {
+    follow();
+    layoutChat();
+  }
+  if (chat.standby) wakeCompose(chat.standby);
+  const box = composing() || (chat.phase === "idle" ? openCompose() : null);
+  const there = box ? box.files : chat.held;
+  const fresh = files.filter(({ path }) => !path || !there.some((f) => f.path === path)).map((f) => ({ ...f, pending: true }));
+  there.push(...fresh);
+  /** In whichever box they are by now. */
+  const draw = () => {
+    for (const m of msgs) if (m.input && m.files.some((f) => fresh.includes(f))) drawFiles(m);
+    layoutChat();
+  };
+  draw();
+  if (box) focusCompose(box);
+  const got = await read(seq, fresh).catch(() => null);
+  fresh.forEach((f, i) => Object.assign(f, got?.[i] || { error: "没读成" }, { pending: false }));
+  if (chat?.seq === seq) draw();
+}
+
+/** A sent message: the files that went with it, and its words. */
+function drawSent(m) {
+  const row = chips(m.gave);
+  m.body.replaceChildren(...(row ? [row] : []), ...(m.words ? [el("div", "text", m.words)] : []));
+}
+
 /** The box being typed into on show: the one for the next message, or a message being edited. */
 const composing = () => chat.editing || chat.stack.find((m) => m.kind === "compose");
 
@@ -443,13 +533,18 @@ function editMsg(m) {
   // A box for the next message on show comes back if the edit is let go.
   chat.hadBox = chat.stack.some((x) => x.kind === "compose");
   stopReply();
-  // One box at a time: the one for the next message goes.
-  for (const box of [chat.standby, ...chat.stack.filter((x) => x.kind === "compose")]) if (box) leave(box, "down");
+  // One box at a time: the one for the next message goes, its files kept for the next one.
+  for (const box of [chat.standby, ...chat.stack.filter((x) => x.kind === "compose")]) {
+    if (!box) continue;
+    chat.held.push(...box.files);
+    leave(box, "down");
+  }
   chat.standby = null;
   chat.stack = chat.stack.filter((x) => x.kind !== "compose");
   m.kind = "compose";
   m.el.classList.replace("me", "compose");
-  fillCompose(m, m.words);
+  // Those its words name are looked for again as it is sent.
+  fillCompose(m, m.words, m.gave.filter((f) => !f.named));
   layoutChat();
   reveal(m);
   focusCompose(m).then(() => m.input?.setSelectionRange(m.words.length, m.words.length));
@@ -462,7 +557,7 @@ function endEdit(m) {
   m.kind = "me";
   m.el.classList.replace("compose", "me");
   m.input = null;
-  m.body.replaceChildren(el("div", "text", m.words));
+  drawSent(m);
   layoutChat();
   // The box for the next message is back as it was before the edit: on show, or unseen,
   // waiting for the first key typed.
@@ -552,7 +647,7 @@ function sendChat(m) {
   // shouldn't send what nobody can see.
   if (chatEl.classList.contains("away")) return;
   const text = m.input.value.trim();
-  if (!text || chat.phase === "waiting" || chat.phase === "typing") return;
+  if (!ready(m) || chat.phase === "waiting" || chat.phase === "typing") return;
   // Sent with the pet in front: typing on after the reply carries on the chat, as long
   // as the focus stays.
   chat.attended = true;
@@ -586,10 +681,11 @@ function sendChat(m) {
   // ...the box turns into the message, moving over to the right...
   m.kind = "me";
   m.words = text;
+  m.gave = m.files;
   m.el.className = "msg me";
   m.el.querySelector(".x")?.remove();
   m.input = null;
-  m.body.replaceChildren(el("div", "text", text));
+  drawSent(m);
   // ...and the reply comes up from below, pushing it up.
   const r = addMsg("ai");
   Object.assign(r, { full: "", shown: "", buffer: "", steps: [], ended: false, error: null, since: now() });
@@ -599,17 +695,42 @@ function sendChat(m) {
   if (!chat.counted) pet.remember("chat");
   chat.counted = true;
   m.logged = logChat("user", text);
-  const asked = { role: "user", text };
+  const asked = { role: "user", text, files: idsOf(m.gave) };
   m.said = asked;
   chat.history.push(asked);
   if (chat.history.length > CHAT_HISTORY * 1.5) chat.history = chat.history.slice(-CHAT_HISTORY);
   while (chat.history[0]?.role !== "user") chat.history.shift();
   chat.phase = "waiting";
   chat.req = ++chatReq;
+  ask(m, asked);
+  layoutChat();
+  pet.render();
+}
+
+/** Message `m` goes to the model, as `asked` in the chat's history, once the files its words
+ *  name have been read. */
+async function ask(m, asked) {
+  const id = chat.req;
+  chat.reading = asked.files.length > 0;
+  if (mayNameFile(asked.text)) {
+    const named = await invoke("ai_files", { chat: chat.seq, paths: [], text: asked.text }).catch(() => null);
+    if (chat?.req !== id) return; // closed, or stopped, meanwhile
+    if (named?.length) {
+      m.gave = [...m.gave, ...named.map((f) => ({ ...f, named: true }))];
+      asked.files = idsOf(m.gave);
+      chat.reading = true;
+      drawSent(m);
+      layoutChat();
+      pet.render();
+    }
+  }
+  // What is in them may be in any reply from here on, also once this message has gone from
+  // what is sent along.
+  if (chat.reading) chat.looked = true;
   // What went to the model after the message stays with it, so that the chat sent along next
   // time starts the same; changed on the way ("asked-tail"), it is that instead.
-  invoke("ai_chat", {
-    id: chat.req,
+  const tail = await invoke("ai_chat", {
+    id,
     chat: chat.seq,
     history: chat.history,
     now: chat.today,
@@ -617,9 +738,8 @@ function sendChat(m) {
     clock: clock(),
     looked: chat.looked,
     opener: chat.opener || null,
-  }).then((tail) => (asked.tail ??= tail || ""));
-  layoutChat();
-  pet.render();
+  });
+  asked.tail ??= tail || "";
 }
 
 /** What a reply under way is made of: the line on top saying what it is at, then what came
@@ -699,7 +819,7 @@ function addStep(r, how, what = [], at = r.full.length) {
 
 /** Steps that don't tell when they are over are, once anything else comes. */
 function passSteps(r) {
-  for (const s of r.steps) if (s.state === "busy" && ["look", "recall", "setting", "retry"].includes(s.how)) s.state = "done";
+  for (const s of r.steps) if (s.state === "busy" && ["look", "recall", "setting", "file", "retry"].includes(s.how)) s.state = "done";
 }
 
 /** The try under way, when what went wrong is being asked again. */
@@ -790,6 +910,26 @@ export function onAi({ id, kind, text }) {
     addStep(r, "recall", text);
   } else if (kind === "setting") {
     addStep(r, "setting", [text]);
+  } else if (kind === "file") {
+    addStep(r, "file", [text]);
+    pet.render();
+  } else if (kind === "file-fail") {
+    const s = r.steps.findLast((x) => x.how === "file");
+    if (s) s.state = "fail";
+    stepChanged(r);
+    pet.render();
+  } else if (kind === "claude-ask") {
+    // Where to open Claude, or whether to, is asked over the pet.
+    addStep(r, "claude");
+    pet.askClaude({ id, ...text });
+  } else if (kind === "claude" || kind === "claude-no" || kind === "claude-fail") {
+    if (!r.steps.some((s) => s.how === "claude" && s.state === "busy")) addStep(r, "claude");
+    const s = r.steps.findLast((x) => x.how === "claude");
+    s.state = kind === "claude" ? "done" : "fail";
+    if (kind === "claude") s.what = [END_NAMES[text]];
+    else s.note = kind === "claude-no" ? "你说先不了" : text;
+    stepChanged(r);
+    if (kind === "claude") pet.playOnce(ANIMS.claudeHandoff[0], { force: true, minMs: 0 });
   } else if (kind === "retry") {
     // Went wrong again before anything came of it: still the one step, as many tries on.
     if (!trying(r)) addStep(r, "retry");
@@ -821,6 +961,9 @@ export function onAi({ id, kind, text }) {
     finishReply(r);
   }
 }
+
+/** Where Claude is opened (handoff.rs). */
+export const END_NAMES = { desktop: "桌面版", cli: "命令行" };
 
 /** Nothing more is coming of the reply: whatever was under way came to nothing. */
 function endReply(r) {
@@ -1035,7 +1178,9 @@ function finishReply(r) {
   chat.phase = "idle";
   // Typing straight away carries on the chat, unless the focus went elsewhere at any
   // point since the message was sent, or text in the reply is being selected.
-  if (chat.attended && document.hasFocus() && getSelection().isCollapsed && !chat.standby && !chat.editing) openCompose(true);
+  // Files dropped meanwhile bring the box up.
+  const free = getSelection().isCollapsed && !chat.standby && !chat.editing;
+  if (free && document.hasFocus() && (chat.attended || chat.held.length)) openCompose(true);
   // Stopped for an edit of its message, which stays up, as it was, if the edit is let go.
   // Not answered, it stays up too, over the error, to be tried again.
   const asked = chat.stack.find((m) => m.kind === "me");
@@ -1601,10 +1746,12 @@ function stepFolds(dt) {
 
 /** What the pet does while chatting, all at one desk. */
 export function chatSlug() {
+  if (pet.askingClaude()) return ANIMS.chatAsk[0];
   if (composing()) return ANIMS.chatListen[0];
+  if (chat.reply?.steps.some((s) => s.state === "busy" && s.how === "file")) return ANIMS.chatFile[0];
   const web = chat.reply?.steps.find((s) => s.state === "busy" && ["search", "link", "read"].includes(s.how));
   if (web) return (web.how === "read" ? ANIMS.chatRead : ANIMS.chatSearch)[0];
-  if (chat.phase === "waiting") return ANIMS.chatPonder[0];
+  if (chat.phase === "waiting") return (chat.reading ? ANIMS.chatFile : ANIMS.chatPonder)[0];
   if (chat.phase === "typing") return ANIMS.chatTyping[0];
   return ANIMS.chatIdle[0];
 }
@@ -1666,9 +1813,9 @@ export function startChat(p) {
       if (!chat || chatEl.classList.contains("away")) return;
       const dy = e.deltaY * ([1, 40, 400][e.deltaMode] ?? 1);
       if (!dy || Math.abs(e.deltaX) > Math.abs(dy)) return; // across a table or a formula
-      // More typed than the box shows: the wheel over it is the box's own.
-      const text = e.target.closest("textarea");
-      if (text && text.scrollHeight > text.clientHeight + 1) return;
+      // More typed than the box shows, or more files: the wheel over it is the box's own.
+      const own = e.target.closest("textarea, .files");
+      if (own && own.scrollHeight > own.clientHeight + 1) return;
       e.preventDefault();
       // Down goes to what is lower down: newer bubbles above the pet, older ones below it.
       scrollChat(chatEl.classList.contains("below") ? dy : -dy);

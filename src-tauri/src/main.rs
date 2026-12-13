@@ -6,9 +6,11 @@ mod claude_app;
 mod collection;
 mod config;
 mod desktop_sessions;
+mod drops;
 mod edges;
 mod gaze;
 mod git;
+mod handoff;
 mod hooks;
 mod hotkeys;
 mod lock;
@@ -307,6 +309,25 @@ fn focus_claude(title: Option<String>) {
     claude_app::focus(title);
 }
 
+/// The user said where to open Claude, or not to (`end`): for the work answer `id` wants to
+/// hand over, or with none for the menu's "打开 Claude". `remember`: there from now on.
+#[tauri::command]
+fn claude_answer(id: Option<u64>, end: Option<handoff::End>, remember: bool, app: AppHandle, state: State<AppState>) {
+    if let Some(end) = end.filter(|_| remember) {
+        let mut config = state.config.locked().clone();
+        config.claude_end = end.name().into();
+        apply_config(&app, &state, config, true);
+    }
+    match id {
+        Some(id) => ai::answer_claude(id, end),
+        None => {
+            if let Some(end) = end {
+                handoff::open(end);
+            }
+        }
+    }
+}
+
 /// The system's notification sound, as the user's sound scheme has it (none if it has
 /// none), for a permission request that came in.
 #[tauri::command]
@@ -590,6 +611,36 @@ fn ai_chat(
     tail
 }
 
+/// Takes the files the user gives chat number `chat`: `paths`, dropped on the pet, and those
+/// written out in `text`, the message they are sending. Only names and sizes come back.
+#[tauri::command(async)]
+fn ai_files(chat: u64, paths: Vec<PathBuf>, text: String) -> Vec<ai::files::Shown> {
+    let mut files: Vec<_> = paths.iter().map(|path| ai::files::attach(chat, path)).collect();
+    files.extend(ai::files::attach_said(chat, &text));
+    files
+}
+
+/// The files and folders in the clipboard, pasted into the chat.
+#[tauri::command]
+fn copied_files() -> Vec<PathBuf> {
+    drops::copied()
+}
+
+/// Takes a picture pasted into chat number `chat` (a header, the picture itself being what is
+/// sent), one that is in no file: a screenshot, or copied from a web page.
+#[tauri::command(async)]
+fn ai_picture(request: tauri::ipc::Request) -> Result<ai::files::Shown, String> {
+    let chat = request.headers().get("chat").and_then(|v| v.to_str().ok()?.parse().ok()).ok_or("no chat")?;
+    let tauri::ipc::InvokeBody::Raw(picture) = request.body() else { return Err("no picture".into()) };
+    Ok(ai::files::paste(chat, picture.clone()))
+}
+
+/// Chat number `chat` is over: its files are let go of.
+#[tauri::command]
+fn ai_files_gone(chat: u64) {
+    ai::files::close(chat);
+}
+
 /// Something memory counts (`memory::event`). What the pet never slept on is put in order
 /// now.
 #[tauri::command]
@@ -833,14 +884,15 @@ fn menu_entries(app: &AppHandle, fresh: bool) -> Vec<MenuEntry> {
     let peek = if edges::peeking().is_some() { "从边上出来" } else { "躲到屏幕边上" };
     let item = |id, text: &str| Some((id, text.to_owned()));
     let mut entries = vec![
-        item("toggle_visible", if visible { "隐藏桌宠" } else { "显示桌宠" }),
         item("random", "随机来一段"),
         item("peek", peek),
         Some(("quiet", quiet)),
         None,
         item("recap", "回顾…"),
+        item("claude", "打开 Claude"),
         item("settings", "设置…"),
         None,
+        item("toggle_visible", if visible { "隐藏桌宠" } else { "显示桌宠" }),
         item("quit", "退出"),
     ];
     // With the AI chat on, it comes first.
@@ -878,6 +930,32 @@ fn menu_pick(id: String, app: AppHandle) {
 fn refresh_tray(app: &AppHandle) {
     if let (Some(tray), Ok(menu)) = (app.tray_by_id("main"), build_menu(app, false)) {
         let _ = tray.set_menu(Some(menu));
+    }
+}
+
+/// Shows the pet if it is hidden.
+fn come_out(app: &AppHandle) {
+    if main_window(app).is_some_and(|w| !w.is_visible().unwrap_or(true)) {
+        toggle_visible(app);
+        refresh_tray(app);
+    }
+}
+
+/// Opens Claude, or brings it forward. With both the desktop app and the command line there,
+/// neither remembered and the app not running, the pet asks which (`claude_answer`).
+fn open_claude(app: &AppHandle) {
+    let chosen = handoff::End::parse(&app.state::<AppState>().config.locked().claude_end);
+    match handoff::way(chosen) {
+        handoff::Way::To(end) => handoff::open(end),
+        handoff::Way::Ask(ends) if ends.len() == 1 => handoff::open(ends[0]),
+        handoff::Way::Ask(ends) => {
+            come_out(app);
+            app.emit_to("main", "claude-pick", ends).or_log("emit claude-pick");
+        }
+        handoff::Way::Nowhere => {
+            come_out(app);
+            app.emit_to("main", "claude-none", ()).or_log("emit claude-none");
+        }
     }
 }
 
@@ -991,12 +1069,10 @@ fn on_menu(app: &AppHandle, id: &str) {
         "chat" => {
             // Opened in the hidden window, the chat would show nothing till the pet came
             // back: it comes out first.
-            if main_window(app).is_some_and(|w| !w.is_visible().unwrap_or(true)) {
-                toggle_visible(app);
-                refresh_tray(app);
-            }
+            come_out(app);
             app.emit_to("main", "open-chat", ()).or_log("emit open-chat");
         }
+        "claude" => open_claude(app),
         "quiet" => toggle_quiet(app),
         // This week's.
         "recap" => recap::open(app, String::new()),
@@ -1238,6 +1314,12 @@ fn spawn_background_loop(app: AppHandle) {
             }
             let inside = st.hit_rects.locked().iter().any(|r| x >= r[0] && y >= r[1] && x <= r[0] + r[2] && y <= r[1] + r[3]);
             if through != Some(!inside) {
+                // Files may be what the cursor brings: ready for them before it is caught.
+                #[cfg(windows)]
+                if inside {
+                    let pet = w.clone();
+                    app.run_on_main_thread(move || drops::cover(&pet)).or_log("get ready for files");
+                }
                 let _ = w.set_ignore_cursor_events(!inside);
                 through = Some(!inside);
                 // Click-through from here on, the page may never see the cursor leave
@@ -1291,6 +1373,7 @@ fn main() {
             set_hit_rects,
             get_edges,
             focus_claude,
+            claude_answer,
             chime,
             ai_test,
             ai_usage,
@@ -1325,6 +1408,10 @@ fn main() {
             ai_personas,
             ai_prompts,
             ai_chat,
+            ai_files,
+            ai_files_gone,
+            ai_picture,
+            copied_files,
             ai_cancel,
             ai_models,
             ai_key_page,

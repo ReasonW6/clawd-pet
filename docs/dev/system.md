@@ -45,5 +45,6 @@
 
 - 结构体带 `#[serde(default, rename_all = "camelCase")]`：新增字段会自动取默认值，改名时用 `#[serde(alias = ...)]` 兼容旧配置。
 - 改默认值不会影响已经存在的配置文件。
+- `carry_over` 在读进来以后把旧写法换成新的，只在内存里改，下次保存才写盘。只该做一次的（给用户写的人设补上它是谁）要有一个字段记着做过：它用字段自己的 `#[serde(default)]`，旧配置里没有就是 `false`，新用户的 `Default` 是 `true`。
 - `tools/preview/config-dump` 用 `#[path]` 单独编译 `config.rs`，它往外引用的 `crate::` 模块（现在是 `edges::Side`，`store` 的 `load` 和 `write`）要在那边垫上，否则预览和 Self-check 的页面截图都跑不起来。
 - `set_config` 是设置页的唯一写入口；它会按需重设窗口大小、重建文件监听（`rewatch`），并重新判断全屏让开。它和 `memory_edit`、`ai_key_set` 一样是 `#[tauri::command(async)]`：`store::write` 要等落盘，不在主线程上等。这样几次保存可能落在不同线程上，所以设置页把 `set_config` 一个接一个地发（`after`），后一次不会先到。存好了右下角闪一下「已保存」；没存上就一直显示「没保存上：原因」和「重试」（`showSaved`）。
