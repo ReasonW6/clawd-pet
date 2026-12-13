@@ -1903,15 +1903,20 @@ data: [DONE]
         let events = turn_alone(app, ai("m"), 51, asking(), String::new());
         assert_eq!(events.last().unwrap()["kind"], "done");
         assert!(last_of(51).unwrap().outside);
+        // Kept by the latest chats, which other tests here look up as well.
+        let forget = |chat| LAST.locked().remove(&chat);
+        forget(51);
 
         // Gone on from what it said alone (another model, here), nothing tells where that came
         // from: as if from outside.
         let events = turn_carrying(app, ai("m2"), 52, asking(), String::new(), Some("查到了，"));
         assert_eq!(events.last().unwrap()["kind"], "done");
         assert!(last_of(52).unwrap().outside);
+        forget(52);
         let events = turn_alone(app, ai("m2"), 53, asking(), String::new());
         assert_eq!(events.last().unwrap()["kind"], "done");
         assert!(!last_of(53).unwrap().outside);
+        forget(53);
 
         // Another model doesn't go on from where the first got to; stopped, nothing is kept.
         up.store(0, Ordering::SeqCst);
@@ -1921,6 +1926,7 @@ data: [DONE]
         let events = turn_carrying(app, ai("m2"), 54, asking(), String::new(), Some("查到了，"));
         let said: String = events.iter().filter(|e| e["kind"] == "text").filter_map(|e| e["text"].as_str()).collect();
         assert_eq!(said, "明天晴。");
+        forget(54);
         up.store(0, Ordering::SeqCst);
         turn_alone(app, ai("m"), 55, asking(), String::new());
         assert!(HALF.locked().is_some());
@@ -1941,6 +1947,8 @@ data: [DONE]
         went_out(62);
         keep_last(62, last());
         assert!(last_of(62).unwrap().outside);
+        // Others here look up chats of their own.
+        LAST.locked().retain(|chat, _| ![61, 62].contains(chat));
     }
 
     #[test]
