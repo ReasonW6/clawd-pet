@@ -333,7 +333,7 @@ window.LIFE_WEIGHTS = {
   cosplay: [8, 20],
   chores: [8, 6],
   project: [4, 3],
-  games: [10, 12],
+  games: [6, 8],
   season: [10, 10],
   oops: [2, 3],
   surprise: [3, 3],
@@ -635,7 +635,7 @@ window.ROUTINE = [
   },
   {
     name: "晚间", from: "19:30", to: "22:30",
-    tilt: { music: 1.8, cosplay: 1.4, sports: 0.5, chores: 0.5, games: 1.8 },
+    tilt: { music: 1.8, cosplay: 1.4, sports: 0.5, chores: 0.5, games: 1.5 },
     scenes: [
       [["walk_in", 1], "life_tv_remote", "life_popcorn_catch"],
       ["life_video_game"],

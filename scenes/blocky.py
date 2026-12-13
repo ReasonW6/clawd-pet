@@ -296,8 +296,8 @@ def creeper_chase(f, t, n):
     if k % 4 >= 2:
         f.text('S' * (k % 4), cx - 1, GROUND - 25, 'e')
     P.dust(f, x - 2, GROUND, (k % 3) / 3)
-    info = clawd(f, x=x, y=BY - (1 if k % 2 else 0), view='q2r', la='up' if k % 2 else 'high', ra='high' if k % 2 else 'up',
-                 eyes='big', legs=walk_legs(k % 2))
+    clawd(f, x=x, y=BY - (1 if k % 2 else 0), view='q2r', la='up' if k % 2 else 'high', ra='high' if k % 2 else 'up',
+          eyes='big', legs=walk_legs(k % 2))
     P.speedlines(f, x - 1, 22, k, n=3, length=4, side='l')
     f.art(P.SWEAT, x + 2, BY - 3 + (k % 2))
     if k % 4 < 2:
@@ -1441,14 +1441,14 @@ def gravel(f, t, n):
 
 add('blk_dig_down', '往脚下挖掉进坑', 'Dug straight down', dig_down, n=20,
     dur=beats(20, 120, {0: 220, 10: 420, 12: 140, 13: 260, 15: 320, 17: 300, 19: 500}))
-add('blk_creeper_chase', '被苦力怕追', 'Chased by a creeper', creeper_chase, n=16, dur=100)
-add('blk_creeper_boom', '苦力怕在身后嘶嘶……砰', 'Sss... boom', creeper_boom, n=22,
+add('blk_creeper_chase', '被嘶嘶怪追', 'Chased by the hissing one', creeper_chase, n=16, dur=100)
+add('blk_creeper_boom', '身后嘶嘶……砰', 'Sss... boom', creeper_boom, n=22,
     dur=beats(22, 130, {6: 160, 7: 260, 9: 240, 11: 300, 12: 90, 13: 120, 15: 260, 17: 300, 19: 320, 21: 500}))
-add('blk_golem_cos', 'cos 铁傀儡送小红花', 'Iron golem costume', golem_cos, n=18, dur=beats(18, 160, {2: 240, 12: 260, 15: 300, 17: 400}))
-add('blk_tall_stare', '和末影人对视', 'Eyes met the tall one', tall_stare, n=20, dur=beats(20, 150, {3: 260, 5: 300, 7: 200, 13: 260, 15: 260, 19: 400}))
-add('blk_nether_portal', '进下界传送门屁股着火', 'Through the purple portal', nether_portal, n=22,
+add('blk_golem_cos', 'cos 铁块巨人送小红花', 'Iron giant costume', golem_cos, n=18, dur=beats(18, 160, {2: 240, 12: 260, 15: 300, 17: 400}))
+add('blk_tall_stare', '和瘦高个对视', 'Eyes met the tall one', tall_stare, n=20, dur=beats(20, 150, {3: 260, 5: 300, 7: 200, 13: 260, 15: 260, 19: 400}))
+add('blk_nether_portal', '进紫色传送门屁股着火', 'Through the purple portal', nether_portal, n=22,
     dur=beats(22, 140, {2: 220, 6: 260, 8: 300, 13: 260, 14: 300, 15: 120, 19: 260, 21: 500}))
-add('blk_bed_boom', '在下界睡觉床炸了', 'Bedtime in the hot place', bed_boom, n=20,
+add('blk_bed_boom', '在岩浆世界睡觉床炸了', 'Bedtime in the hot place', bed_boom, n=20,
     dur=beats(20, 150, {2: 260, 5: 300, 7: 400, 8: 90, 9: 110, 11: 200, 13: 300, 16: 300, 19: 500}))
 add('blk_ghast_tennis', '一拳把火球打回去', 'Return to sender', ghast_tennis, n=22,
     dur=beats(22, 130, {2: 300, 3: 260, 6: 200, 7: 260, 10: 300, 13: 200, 17: 260, 21: 500}))
@@ -1456,13 +1456,13 @@ add('blk_skeleton_shield', '举盾挡箭插成刺猬', 'Shield up', skeleton_shi
     dur=beats(22, 130, {1: 260, 2: 160, 12: 260, 14: 300, 16: 300, 21: 400}))
 add('blk_wolf_tame', '喂三根骨头驯服狼', 'Taming a wolf', wolf_tame, n=22,
     dur=beats(22, 150, {4: 260, 5: 300, 7: 260, 8: 300, 10: 260, 11: 400, 17: 300, 21: 400}))
-add('blk_jeb_sheep', '给羊取名 jeb_ 变彩虹', 'jeb_', jeb_sheep, n=20, dur=beats(20, 150, {3: 260, 5: 260, 6: 300, 14: 400, 19: 300}))
+add('blk_jeb_sheep', '给羊挂名牌变彩虹', 'A rainbow sheep', jeb_sheep, n=20, dur=beats(20, 150, {3: 260, 5: 260, 6: 300, 14: 400, 19: 300}))
 add('blk_zombie_door', '僵尸敲门撑到天亮', 'Something at the door', zombie_door, n=22,
     dur=beats(22, 140, {1: 260, 9: 200, 10: 300, 11: 300, 15: 200, 17: 300, 21: 400}))
 add('blk_pufferfish', '钓到河豚被扎中毒', 'Caught a pufferfish', pufferfish, n=20,
     dur=beats(20, 150, {3: 260, 4: 300, 5: 160, 7: 200, 9: 260, 10: 400, 13: 260, 19: 500}))
-add('blk_elytra', '鞘翅冲刺撞墙', 'Wings and a rocket', elytra, n=20, dur=beats(20, 120, {3: 160, 4: 260, 7: 160, 8: 500, 12: 260, 19: 500}))
-add('blk_cat_creeper', '掏出猫吓跑苦力怕', 'Creepers hate cats', cat_creeper, n=20,
+add('blk_elytra', '滑翔翼冲刺撞墙', 'Wings and a rocket', elytra, n=20, dur=beats(20, 120, {3: 160, 4: 260, 7: 160, 8: 500, 12: 260, 19: 500}))
+add('blk_cat_creeper', '掏出猫吓跑嘶嘶怪', 'It hates cats', cat_creeper, n=20,
     dur=beats(20, 140, {1: 260, 4: 200, 5: 260, 6: 260, 7: 300, 10: 260, 19: 400}))
 add('blk_villager_stick', '村民收了绿宝石只给根木棍', 'A fair trade', villager_stick, n=22,
     dur=beats(22, 150, {1: 260, 3: 300, 7: 300, 8: 260, 10: 300, 12: 260, 13: 400, 18: 400, 21: 500}))

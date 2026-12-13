@@ -163,7 +163,7 @@ def chicken(f, t, n):
         for i in range(2):
             f.art(['W', 'G'], int(x) + 2 + i * 3, int(y) + 9 + ((k + i) % 3) * 2)
         return
-    info = clawd(f, x=12, eyes='happy' if k >= 12 else 'big', lookv=-1 if k < 12 else 0)
+    clawd(f, x=12, eyes='happy' if k >= 12 else 'big', lookv=-1 if k < 12 else 0)
     art(f, CHICK, 17 + (1 if k % 4 == 3 else 0), BY - 8 + (1 if k % 4 == 1 else 0))
     if k >= 12:
         f.art(P.HEART, 30, 12 - (k % 3))
@@ -758,8 +758,8 @@ add('tac_defuse', '最后一秒拆包', 'A last-second defuse', defuse, n=20, du
 add('tac_chicken', '小鸡落在头上', 'The chicken', chicken, n=16, dur=beats(16, 150, {5: 260, 9: 160, 10: 260, 15: 400}))
 add('tac_flash', '闪光弹弹回来闪到自己', 'Flashed by its own flashbang', self_flash, n=16,
     dur=beats(16, 130, {1: 160, 4: 200, 5: 400, 6: 260, 7: 300, 15: 400}))
-add('tac_plant', '输入 7355608 下包', 'Planting: 7355608', plant, n=20, dur=beats(20, 150, {2: 200, 9: 200, 10: 300, 12: 260, 16: 160, 19: 400}))
-add('tac_rush_b', '冲 B 把小鸡卷飞', 'Rush B', rush_b, n=16, dur=beats(16, 110, {2: 200, 8: 160, 11: 200, 15: 400}))
+add('tac_plant', '输入密码下包', 'Planting the bomb', plant, n=20, dur=beats(20, 150, {2: 200, 9: 200, 10: 300, 12: 260, 16: 160, 19: 400}))
+add('tac_rush_b', '冲点把小鸡卷飞', 'Rushing the site', rush_b, n=16, dur=beats(16, 110, {2: 200, 8: 160, 11: 200, 15: 400}))
 add('tac_boost', '踩队友头上偷看', 'A boost', boost, n=18, dur=beats(18, 140, {3: 160, 4: 200, 6: 260, 7: 400, 10: 200, 14: 300, 17: 400}))
 add('tac_bot_wall', 'BOT 一直撞墙', 'The bot', bot_wall, n=18, dur=beats(18, 140, {3: 260, 6: 260, 8: 300, 9: 260, 12: 200, 15: 300, 17: 400}))
 add('tac_camper', '在 A 点搭帐篷蹲点', 'Camping at A', camper, n=18, dur=beats(18, 160, {1: 200, 2: 260, 9: 300, 12: 260, 17: 400}))
