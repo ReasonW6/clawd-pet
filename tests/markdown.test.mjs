@@ -31,7 +31,7 @@ test("what a fence says goes in as text", () => {
 
 test("a code block has buttons to wrap and to copy it, and its code as written", () => {
   const html = draw("```sh\necho <b>\n  x\n```");
-  assert.match(html, /class="code-wrap"/);
+  assert.match(html, /class="code-wrap" type="button" title="自动换行" aria-pressed="true"/);
   assert.match(html, /class="code-copy"/);
   assert.match(html, /<pre><code>echo &lt;b&gt;\n  x<\/code><\/pre>/);
 });

@@ -1114,8 +1114,8 @@ function renderQuota() {
       const look = quotaLook(w, t);
       for (const l of ["stale", "hot", "full"]) bar.classList.toggle(l, look === l);
     }
-    quotaEl.classList.toggle("stale", known.every(quotaStale));
     const looks = known.map((w) => quotaLook(w, t));
+    quotaEl.classList.toggle("stale", looks.every((l) => l === "stale"));
     const full = looks.includes("full");
     const near = full || looks.includes("hot");
     quotaEl.classList.toggle("near", near);
@@ -1125,7 +1125,7 @@ function renderQuota() {
     warn.classList.toggle("full", full);
     if (near && !warn.firstChild) warn.innerHTML = pix("bang");
     // What the bars show, in words, for a screen reader.
-    const said = Object.entries(wins).map(([key, w]) => `${QUOTA_NAMES[key]} ${!w ? "还没有数据" : `${Math.round(w.pct)}%${quotaStale(w) ? "（可能已过时）" : ""}`}`);
+    const said = Object.entries(wins).map(([key, w]) => `${QUOTA_NAMES[key]} ${!w ? "还没有数据" : `${Math.round(w.pct)}%${w.over ? "（约已重置）" : quotaStale(w) ? "（可能已过时）" : ""}`}`);
     quotaEl.setAttribute("aria-label", `Claude 额度：${said.join("，")}${full ? "，快用完了" : near ? "，用了不少" : ""}`);
     if (!quotaCard.hidden) renderQuotaCard(wins);
     warnQuota(wins);

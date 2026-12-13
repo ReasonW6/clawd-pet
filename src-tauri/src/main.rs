@@ -1201,13 +1201,21 @@ fn resize_anchored(w: &WebviewWindow, old: &Config, new: &Config) {
 /// From one window size and layout to another, the pet's bottom-center staying put.
 fn move_anchored(w: &WebviewWindow, old: (LogicalSize<f64>, Layout), new: (LogicalSize<f64>, Layout)) {
     let scale = w.scale_factor().unwrap_or(1.0);
-    let (a, b) = (old.0.to_physical::<f64>(scale), new.0.to_physical::<f64>(scale));
     if let Ok(pos) = w.outer_position() {
-        let x = pos.x as f64 + (a.width - b.width) / 2.0;
+        let x = pos.x + half_shift(old.0.width, new.0.width, scale);
         let y = pos.y as f64 + feet(old.1, scale) - feet(new.1, scale);
         w.set_size(new.0).or_log("resize the window");
-        w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32)).or_log("move the resized window");
+        w.set_position(PhysicalPosition::new(x, y.round() as i32)).or_log("move the resized window");
     }
+}
+
+/// How far right (physical px) the window's left edge goes for its middle to stay put, from
+/// `from` to `to` px wide (logical). Each width is first made the whole number of pixels the
+/// window gets, and halved on its own, so that going back is the same distance the other way:
+/// rounding half of the difference would take the pet a pixel further over each time.
+fn half_shift(from: f64, to: f64, scale: f64) -> i32 {
+    let px = |w: f64| LogicalSize::new(w, 0.0).to_physical::<i32>(scale).width;
+    px(from) / 2 - px(to) / 2
 }
 
 /// From the page: the room the bubble on show takes above the pet (`px`, logical, 0 for
@@ -1238,6 +1246,7 @@ fn set_bubble_need(px: f64, wide: f64, window: WebviewWindow, state: State<'_, A
     let after = window_size(&cfg);
     edges::widened((after.width - before.width) / 2.0);
     move_anchored(&window, (before, old), (after, Layout::of(&cfg)));
+    edges::resized(&window);
 }
 
 fn place_initially(w: &WebviewWindow, cfg: &Config) {
@@ -1616,7 +1625,7 @@ fn main() {
                 // Where it would be without the room grown for a tall or a wide bubble, which
                 // the window starts without.
                 let width = window_width(&cfg, ROOM_WIDTH);
-                cfg.x = Some(p.x + ((window_size(&cfg).width - width) / 2.0 * scale).round() as i32);
+                cfg.x = Some(p.x + half_shift(window_size(&cfg).width, width, scale));
                 cfg.y = Some(p.y + (extra_room() * scale).round() as i32);
                 cfg.width = Some(width);
                 st.dirty.store(true, Ordering::SeqCst);
@@ -1664,6 +1673,22 @@ mod tests {
         let cfg = Config::default();
         let (size, width) = (cfg.size as f64, window_width(&cfg, ROOM_WIDTH + 500.0));
         assert_eq!(width / 2.0 + BODY_SHARE * size / 2.0, ROOM_WIDTH + 500.0);
+    }
+
+    #[test]
+    fn wider_and_back_leaves_the_pet_where_it_was() {
+        let cfg = Config::default();
+        let base = window_width(&cfg, ROOM_WIDTH);
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for extra in [0.0, 1.0, 199.0, 286.0, 333.0, EXTRA_WIDTH_MAX] {
+                let wide = window_width(&cfg, ROOM_WIDTH + extra);
+                let (out, back) = (half_shift(base, wide, scale), half_shift(wide, base, scale));
+                assert_eq!(out + back, 0, "{scale} {extra}");
+                // What is saved while wide is where it went from.
+                let x = 100 + out;
+                assert_eq!(x + half_shift(wide, base, scale), 100, "{scale} {extra}");
+            }
+        }
     }
 
     #[test]

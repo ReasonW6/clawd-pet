@@ -265,7 +265,7 @@
         const lang = langOf(i < lines.length - 1 ? line.slice(m[0].length) : "");
         for (i++; i < lines.length && !close.test(lines[i]); i++) code.push(lines[i]);
         // Over it, its language, and buttons for whether long lines wrap and to copy it (chat.js).
-        const bar = `<div class="code-bar"><span>${esc(lang)}</span><button class="code-wrap" type="button" title="自动换行">${WRAP}</button><button class="code-copy" type="button" title="复制代码">${COPY}</button></div>`;
+        const bar = `<div class="code-bar"><span>${esc(lang)}</span><button class="code-wrap" type="button" title="自动换行" aria-pressed="true">${WRAP}</button><button class="code-copy" type="button" title="复制代码">${COPY}</button></div>`;
         out += `<div class="code">${bar}<pre><code>${esc(code.join("\n"))}</code></pre></div>`;
       } else if ((m = MATH_OPEN.exec(line)) && (m = displayMath(lines, i, m))) {
         flush();

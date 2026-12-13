@@ -55,16 +55,60 @@ export const peekRect = () => card?.el.getBoundingClientRect();
 /** Whether the card is about `node`. */
 export const peeksAt = (node) => card?.about === node;
 
-/** The card for `about`, if it is up, drawn afresh by `draw(box)`. */
+/** The card for `about`, if it is up, drawn afresh by `draw(box)`. With the keyboard's focus in
+ *  it, that stays on the same one of what can be opened there. */
 export function repeek(about, draw) {
   if (card?.about !== about) return;
   const paper = card.el.firstChild;
+  const had = openers().indexOf(document.activeElement);
   paper.replaceChildren();
   paper.className = "paper";
   paper.onclick = null;
   draw(paper);
+  if (had >= 0) (openers()[had] ?? openers().at(-1) ?? focusOf(about))?.focus();
   placePeek();
   moved();
+}
+
+/** What can be opened on the page the card shows: its links to pages. */
+function openers() {
+  const page = card?.el.querySelector(".stage > :last-child");
+  if (!page) return [];
+  return page.matches("button") ? [page] : [...page.querySelectorAll("button")];
+}
+
+/** What takes the focus for the card about `about`. */
+const focusOf = (about) => (about?.matches("[tabindex], button, a") ? about : about?.querySelector("[tabindex]"));
+
+/** The keyboard's focus goes into the card, on the first of what can be opened there; whether it
+ *  did. */
+export function intoPeek() {
+  const first = openers()[0];
+  first?.focus();
+  return Boolean(first);
+}
+
+/** A key with the focus in the card: up and down go through what can be opened on its page, left
+ *  and right through its pages; Escape, or up from the first, goes back to what it is about. */
+export function peekKeys(e) {
+  if (!card) return;
+  const list = openers();
+  const i = list.indexOf(document.activeElement);
+  const way = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (e.key === "Escape" || (e.key === "ArrowUp" && i <= 0)) {
+    e.preventDefault();
+    e.stopPropagation(); // not the chat closing
+    focusOf(card.about)?.focus();
+  } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+    e.preventDefault();
+    list[clamp(i + way, 0, list.length - 1)]?.focus();
+  } else if (way) {
+    const turn = card.el.querySelector(way < 0 ? ".pager .back" : ".pager .next");
+    if (!turn) return;
+    e.preventDefault();
+    turn.click();
+    openers()[0]?.focus();
+  }
 }
 
 function drop() {
@@ -225,7 +269,7 @@ function leaf(box, top, count, what, draw, i = 0) {
     }, 240);
   }
   show();
-  return { at: () => i, go };
+  return { at: () => i, go, count };
 }
 
 /** Draws pages `list` (`{ url, title, date, about }`) into the card one at a time. `open` opens

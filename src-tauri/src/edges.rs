@@ -51,6 +51,8 @@ static PEEK: Mutex<Option<(Side, Option<f64>)>> = Mutex::new(None);
 static PUSH: Mutex<Option<Side>> = Mutex::new(None);
 /// Bumped to stop a slide in progress.
 static SLIDE: AtomicU64 = AtomicU64::new(0);
+/// The slide under way (its number from SLIDE), 0 for none.
+static SLIDING: AtomicU64 = AtomicU64::new(0);
 
 /// Where the pet's body is in the window, as the page last said.
 pub fn body() -> Option<[f64; 4]> {
@@ -101,6 +103,15 @@ pub fn peek(w: &WebviewWindow, side: Option<Side>, cut: f64) -> bool {
 pub fn widened(by: f64) {
     if let Some((_, Some(cut))) = PEEK.locked().as_mut() {
         *cut += by;
+    }
+}
+
+/// The window was resized about the pet: a slide under way goes on from where the window is
+/// now, to where it is to end up at its new size, rather than stop where it would have at the
+/// old one.
+pub fn resized(w: &WebviewWindow) {
+    if SLIDING.load(Ordering::SeqCst) != 0 {
+        slide(w);
     }
 }
 
@@ -175,7 +186,7 @@ pub fn work_span(_w: &WebviewWindow) -> Option<(f64, f64)> {
 
 #[cfg(windows)]
 mod imp {
-    use super::{Edges, Side, BODY, PEEK, PUSH, SLIDE};
+    use super::{Edges, Side, BODY, PEEK, PUSH, SLIDE, SLIDING};
     use crate::lock::Locked;
     use crate::log::OrLog;
     use std::mem::{size_of, zeroed};
@@ -419,11 +430,15 @@ mod imp {
         let Some(from) = window_rect(h) else { return };
         let n = SLIDE.fetch_add(1, Ordering::SeqCst) + 1;
         let Some(to) = target(h, &from).filter(|&to| to != (from.left, from.top)) else { return };
+        SLIDING.store(n, Ordering::SeqCst);
         let h = h as usize; // a raw pointer can't go to another thread
         std::thread::spawn(move || {
+            // Over, or stopped: unless another has started meanwhile, none is under way.
+            let done = || SLIDING.compare_exchange(n, 0, Ordering::SeqCst, Ordering::SeqCst).ok();
             for i in 1..=SLIDE_STEPS {
                 std::thread::sleep(Duration::from_millis(16));
                 if SLIDE.load(Ordering::SeqCst) != n {
+                    done();
                     return;
                 }
                 let t = 1.0 - (1.0 - f64::from(i) / f64::from(SLIDE_STEPS)).powi(3);
@@ -440,6 +455,7 @@ mod imp {
                     );
                 }
             }
+            done();
         });
     }
 

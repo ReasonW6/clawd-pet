@@ -1338,7 +1338,8 @@ body.tight #quota-card {
   line-height: 1.55;
 }
 
-/* The sizes of a reply's box (boxes.js); chat.js sets --box-0 to --box-2. */
+/* The sizes of a reply's box (boxes.js); chat.js sets --box-0 to --box-2, and the small one is
+   --box-0 itself (.msg.ai .body). */
 .msg[data-size="1"] {
   --box: var(--box-1);
 }
@@ -1459,7 +1460,7 @@ body.tight #quota-card {
 .msg.ai .body {
   /* Room left within the column for the card's border, a scrollbar, and the buttons beside
      it (chat.js `ACTS_ROOM`), which may go a little past it. */
-  max-width: min(var(--box, 240px), calc(var(--chat-w, 300px) - 60px));
+  max-width: min(var(--box, var(--box-0, 240px)), calc(var(--chat-w, 300px) - 60px));
   min-width: 46px;
   padding: 8px 14px 9px;
   user-select: text;
@@ -1736,9 +1737,11 @@ body.tight #quota-card {
   outline: none;
 }
 
-/* On, unless it has been turned off. */
-#chat:not(.nowrap) .md .code-wrap:not(:hover) {
+/* On, unless it has been turned off: in colour, and with a line under it, which hovering
+   leaves alone. */
+.md .code-wrap[aria-pressed="true"] {
   color: #f19b6e;
+  box-shadow: inset 0 -2px 0 #f19b6e;
 }
 
 .md .code-bar svg {
@@ -2905,6 +2908,13 @@ body.tight #quota-card {
   margin-bottom: 6px;
 }
 
+/* One that went online takes the keyboard's focus, for its card (chat.js). */
+.msg .step .one:focus-visible {
+  border-radius: 0 6px 6px 0;
+  background: rgba(225, 127, 80, 0.16);
+  outline: none;
+}
+
 .msg .step .one::before {
   content: "";
   position: absolute;
@@ -3309,7 +3319,8 @@ body.tight #quota-card {
 }
 
 .peek .hit:hover,
-.peek .hit:focus-visible {
+.peek .hit:focus-visible,
+.peek button.page:focus-visible {
   background: rgba(225, 127, 80, 0.16);
   outline: none;
 }

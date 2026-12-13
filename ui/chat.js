@@ -27,7 +27,7 @@ import { chips, mayNameFile, nameOf } from "./files.js";
 import { labels, withLinks, spotIn, atSpot } from "./cites.js";
 import { tell, report } from "./trouble.js";
 import { SMALL_ROOM, sizesOn, columnOf, fitting } from "./boxes.js";
-import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, swapWords, drawSources, drawSearches, drawTrouble } from "./peek.js";
+import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, intoPeek, peekKeys, swapWords, drawSources, drawSearches, drawTrouble } from "./peek.js";
 
 const { invoke } = window.__TAURI__.core;
 const chatEl = document.getElementById("chat");
@@ -198,6 +198,8 @@ export function openChat(opener = "") {
   const at = (url) => [...sources.values()].find((s) => s.url === url) ?? keepSource(sources, { n: 1000 + sources.size, url, title: "", date: "", about: "" });
   Object.assign(thread, { sources, cites: labels((n) => sources.get(n), at), pull: null });
   chat = { seq: ++chatSeq, req: 0, history: [], ...thread, phase: "idle", reply: null, quietSince: now(), looked: false, opener, log: [], searched: false, ...started };
+  // The room made for the last chat, whose bubbles may not be gone yet, isn't this one's.
+  makeRoom(false);
   if (opener) {
     const m = addMsg("ai");
     m.full = opener;
@@ -276,7 +278,12 @@ export function closeChat() {
   reflectChat();
   invoke("ai_cancel");
   invoke("ai_files_gone", { chat: chat.seq });
-  for (const m of msgs) if (!m.gone) leave(m, "down");
+  for (const m of msgs) {
+    if (!m.gone) leave(m, "down");
+    // Nothing of a reply that was being looked at, or folded later, carries on into the next chat.
+    clearTimeout(m.swelling);
+    unstay(m);
+  }
   typing.clear();
   unpeek(true);
   letPull(false);
@@ -1053,8 +1060,8 @@ export function onAi({ id, kind, text }) {
     pet.render();
   } else if (kind === "sources") {
     for (const s of text) keepSource(chat.sources, s);
-    // They come right after the search, or the reading, they are from.
-    const from = r.steps.findLast((s) => (s.how === "search" || s.how === "read") && s.state === "done");
+    // They come just before the search, or the reading, they are from is done (ai.rs).
+    const from = r.steps.findLast((s) => (s.how === "search" || s.how === "read") && s.state === "busy");
     if (from) from.found = text.map((s) => s.n);
     for (const row of r.els.values()) if (row.looked) relookSteps(row);
   } else if (kind === "asked-tail") {
@@ -1175,7 +1182,7 @@ function showReply(r) {
     r.stale = !r.work?.isConnected; // away: drawn again once it is back on show (layoutChat)
     if (r.stale) return;
     drawAgain(r);
-    layoutChat();
+    refit(r);
   };
   const parts = grouped(partsOf(r.shown, r.steps));
   const answer = answerIn(parts, r.finished && !r.broke);
@@ -1215,6 +1222,8 @@ function drawText(box, text, r) {
   box.src = text;
   try {
     drawBlocks(box, renderMarkdown(text, r.redraw, r.cites));
+    // Drawn wrapping; long lines may have been set not to (wrapCode).
+    if (chatEl.classList.contains("nowrap")) for (const b of box.querySelectorAll(".code-wrap")) b.setAttribute("aria-pressed", "false");
   } catch {
     box.textContent = text; // whatever trips the renderer, the reply still shows
   }
@@ -1244,14 +1253,19 @@ function drawStep(row, steps, m) {
   line.tries = at.tries;
   // What it looked up is in its card (look), from the one it is at on.
   if (online(at)) [row.looked, row.first] = [steps, steps.indexOf(at)];
-  // Only a row with something to it is a button: one alone is read out as what it says.
+  // Only a row with something to it is a button: one alone is read out as what it says. One that
+  // went online takes the focus all the same, for its card to come up with it (look); having
+  // no title, as the card says it, it says in full what it looked up to a screen reader.
   if (many || at.tries) {
     line.setAttribute("role", "button");
     line.tabIndex = 0;
   } else {
     line.removeAttribute("role");
-    line.removeAttribute("tabindex");
+    if (online(at)) line.tabIndex = 0;
+    else line.removeAttribute("tabindex");
   }
+  if (!many && online(at)) line.setAttribute("aria-label", [rowWords({ ...at, state }), about].filter(Boolean).join(" "));
+  else line.removeAttribute("aria-label");
   if (!many) return relookSteps(row);
   const [times, lost] = countOf(steps);
   if (count.textContent !== times + lost) {
@@ -1264,7 +1278,11 @@ function drawStep(row, steps, m) {
     const one = each.children[i] ?? each.appendChild(el("div"));
     one.className = `one ${s.state}`;
     one.textContent = detailOf(s) || rowWords(s);
-    if (online(s)) [one.looked, one.first] = [[s], 0];
+    if (online(s)) {
+      [one.looked, one.first] = [[s], 0];
+      one.tabIndex = 0;
+      one.setAttribute("aria-label", [rowWords(s), detailOf(s)].filter(Boolean).join(" "));
+    }
   });
   relookSteps(row);
 }
@@ -1339,6 +1357,14 @@ function staySome(m) {
     if (peekRect() || m.el.querySelector(":focus-visible")) return staySome(m);
     goOn(m);
   }, STAY_MS);
+}
+
+/** Nothing in reply `m` is stayed with any more, nor folded up later: it broke off, went, or goes
+ *  on afresh. */
+function unstay(m) {
+  clearTimeout(m.staying);
+  m.stay = m.opening = m.behind = null;
+  m.foldLater = false;
 }
 
 /** Back to the newest words of reply `m`, which the view glides down to; done meanwhile, how it got
@@ -1429,7 +1455,7 @@ const CALM = matchMedia("(prefers-reduced-motion: reduce)");
 
 /** How high the chat gets, its question and all, with a reply's box of size `i`. */
 function highOf(i) {
-  const there = roomy ? chatEl.clientHeight : Infinity; // or else it grows to have it
+  const there = roomFor && roomFor === chat ? chatEl.clientHeight : Infinity; // or else it grows to have it
   return Math.min(there, i ? sizes[i].high : pet.chatHeight(SMALL_ROOM, chatEl.classList.contains("below")));
 }
 
@@ -1463,15 +1489,29 @@ function suit(m) {
   const { work } = m;
   const was = work && [work.hidden, work.style.height];
   if (work) [work.hidden, work.style.height] = [!m.open, ""];
+  // "继续说…" stands for the box for the next message, which NEXT_BOX is already kept for.
+  const more = m.more?.parentNode === m.body && !m.more.hidden ? m.more : null;
+  if (more) more.hidden = true;
   const tall = (i) => {
     m.el.dataset.size = i;
     return m.body.offsetHeight + 2 * CARD_BORDER;
   };
-  const size = fitting(sizes, tall, (i) => highOf(i) - CHAT_TOP_ROOM - NEXT_BOX);
+  // Not answered, its question stays up over it (finishReply), and takes room too.
+  const asked = m.failed && chat?.items[chat.items.indexOf(m) - 1];
+  const over = asked?.kind === "me" && asked.nh ? asked.nh + CHAT_GAP : 0;
+  const size = fitting(sizes, tall, (i) => highOf(i) - CHAT_TOP_ROOM - NEXT_BOX - over);
   m.el.dataset.size = m.size;
+  if (more) more.hidden = false;
   if (work) [work.hidden, work.style.height] = was;
   if (size) makeRoom();
   if (size !== m.size) resize(m, size);
+}
+
+/** What is in replies done (or just `m`) is laid out afresh, a formula drawn or long lines of code
+ *  wrapping or not: each gets the size of box that fits it now, and the chat is laid out again. */
+function refit(m) {
+  for (const x of m ? [m] : msgs) if (x.finished && !x.gone && !x.fold && !x.foldLater) suit(x);
+  layoutChat();
 }
 
 /** Box `m` goes over to size `i`, wobbling like a balloon that air is blown into, or let out of;
@@ -1489,7 +1529,8 @@ function resize(m, i) {
   // What is being read in it stays where it is on the card, as far as it can.
   if (m.stay) m.card.scrollTop = m.stay.offsetTop - at;
   if (!m.sp || !m.el.isConnected) return;
-  for (const s of [m.sp.w, m.sp.h]) [s.k, s.c, s.eps] = BLOW;
+  // Without going past it, with less motion asked for.
+  for (const s of [m.sp.w, m.sp.h]) [s.k, s.c, s.eps] = CALM.matches ? SIZE : BLOW;
   if (!CALM.matches) {
     m.sp.j.vel += up ? 2.2 : -1.5;
     for (const x of msgs) if (x !== m && x.sp && !x.gone) x.sp.j.vel += up ? 0.8 : -0.5;
@@ -1560,6 +1601,7 @@ function finishReply(r) {
     chat.saidAt = 0; // and the time may have gone with it
     // Not answered: the question stays up, to be asked again as it was.
     r.failed = !r.stopped;
+    unstay(r);
     r.body.replaceChildren(r.stopped ? el("div", "err stopped", "停下了") : sayTrouble(r, "重试", askAgain));
     r.work = null;
   } else if (!replyKept(r)) {
@@ -1632,7 +1674,9 @@ function breakOff(r) {
   r.head.classList.remove("live");
   r.trouble = sayTrouble(r, "重试，接着写完", carryOn);
   r.body.append(r.trouble);
-  r.toEnd = true; // where that is
+  // Where that is, whatever was opened in it on the way.
+  unstay(r);
+  r.toEnd = true;
 }
 
 /** What went wrong with reply `r`, in a line that says more in a card (look) and copies it all
@@ -1698,6 +1742,7 @@ function carryOn(r) {
     chat.log.push(asked.logged);
   }
   r.trouble.remove();
+  unstay(r);
   Object.assign(r, { trouble: null, again: null, ended: false, finished: false, broke: false, toEnd: false, failed: false, error: null, tried: undefined });
   r.stepsFrom = r.steps.length; // what goes wrong from here on is told of afresh
   r.since += now() - r.brokeAt;
@@ -1755,7 +1800,7 @@ function stopReply() {
     endReply(r);
     r.stopped = true;
   }
-  r.stay = r.opening = null;
+  unstay(r);
   // What has come in shows all at once.
   typing.delete(r);
   r.shown = r.full;
@@ -2455,17 +2500,20 @@ let lastHits = 0;
 
 /** The three sizes of a reply's box on this screen. */
 let sizes = sizesOn(screen.availWidth, screen.availHeight);
-/** The window is to have room for the biggest of them: from when a reply is about to outgrow the
- *  small one until the chat has gone, so that it is resized no more than once each way. */
-let roomy = false;
+/** The chat the window has room for the biggest of them for: from when one of its replies is about
+ *  to outgrow the small one until its bubbles have gone, so that it is resized no more than once
+ *  each way. A chat opened meanwhile starts without (openChat). */
+let roomFor = null;
 
 /** The room the chat takes, for the window to grow to (pet.js, growRoom): px high and wide, 0 for
  *  no more than there is anyway. */
-export const chatNeed = () => (roomy ? { high: sizes[2].high, wide: columnOf(sizes[2]) + 16 } : { high: 0, wide: 0 });
+export const chatNeed = () => (roomFor ? { high: sizes[2].high, wide: columnOf(sizes[2]) + 16 } : { high: 0, wide: 0 });
 
 function makeRoom(on = true) {
-  if (roomy === on || (on && !chat)) return;
-  roomy = on;
+  if (on && !chat) return;
+  const to = on ? chat : null;
+  if (roomFor === to) return;
+  roomFor = to;
   pet.growRoom();
 }
 
@@ -2517,8 +2565,10 @@ function frame(t) {
       uncut(m);
     }
     const { y, w, h, s, o, j } = m.sp;
-    // At its new size, it goes back to keeping up with its words as ever.
-    if (w.k === BLOW[0] && w.v === w.to && h.v === h.to) for (const x of [w, h]) [x.k, x.c, x.eps] = SIZE;
+    // At its new size, or a while after it got it, as its words may keep it on the move, it goes
+    // back to keeping up with them as ever.
+    const settled = (x) => x.v === x.to || now() - (m.sizedAt ?? 0) > SIZE_MS;
+    for (const x of [w, h]) if (x.k === BLOW[0] && settled(x)) [x.k, x.c, x.eps] = SIZE;
     const [width, height] = [clamp(w.v, 0, chatWidth), Math.max(0, h.v)];
     const [x, tail] = placeX(m, width);
     m.el.style.width = `${width}px`;
@@ -2593,7 +2643,9 @@ function drawerOf(at) {
   if (!at.looked) return null;
   if (at.looked[0].how !== "search") {
     const pages = at.looked.flatMap(readBy);
-    return pages.length ? (box) => (at.card = drawSources(box, pages, open)) : null;
+    // Drawn again with more come in, it stays on the page it was on.
+    const i = Math.min(cardOf(at)?.at() ?? 0, pages.length - 1);
+    return pages.length ? (box) => (at.card = drawSources(box, pages, open, i)) : null;
   }
   // Gone through to another search than it came up with, that one still shows as more comes in.
   const was = cardOf(at)?.at();
@@ -2699,6 +2751,7 @@ viewEl.append(closeEl, barEl);
 /** Whether long lines of code wrap, in every code block; kept for the next time as well. */
 function wrapCode(on) {
   chatEl.classList.toggle("nowrap", !on);
+  for (const b of chatEl.querySelectorAll(".code-wrap")) b.setAttribute("aria-pressed", on);
   try {
     localStorage.setItem("codeWrap", on);
   } catch {}
@@ -2770,7 +2823,7 @@ export function startChat(p) {
     if (e.target.closest(".code-wrap")) {
       e.stopPropagation();
       wrapCode(chatEl.classList.contains("nowrap"));
-      layoutChat();
+      refit();
       return;
     }
     const cite = e.target.closest(".cite");
@@ -2797,18 +2850,24 @@ export function startChat(p) {
   chatEl.addEventListener("focusin", (e) => {
     const at = e.target.closest(PEEKS);
     if (at && e.target.matches(":focus-visible")) look(at, true);
+    else if (e.target.closest(".peek")) stayPeeking();
   });
   chatEl.addEventListener("focusout", (e) => {
-    if (e.target.closest(PEEKS) && !e.relatedTarget?.closest?.(".peek")) unpeek();
+    if (e.target.closest(`.peek, ${PEEKS}`) && !e.relatedTarget?.closest?.(`.peek, ${PEEKS}`)) unpeek();
   });
-  // The arrows go through the pages of a label with the focus on it, or the searches of a row.
+  // The arrows go through the pages of a label with the focus on it, or the searches of a row, where
+  // there is more than one; down goes into its card, for what is there to be opened. In the card,
+  // the keys are its own (peekKeys).
   chatEl.addEventListener("keydown", (e) => {
-    const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-    const at = way && e.target.closest(".cite, .step.online");
+    if (e.target.closest(".peek")) return peekKeys(e);
+    const at = e.target.closest(PEEKS);
     const card = at && cardOf(at);
     if (!card) return;
-    e.preventDefault();
-    card.go(way);
+    const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (way && card.count > 1) {
+      e.preventDefault();
+      card.go(way);
+    } else if (e.key === "ArrowDown" && intoPeek()) e.preventDefault();
   });
   // As on the copy button: the focus stays where it was, so that keys typed next go on into
   // the chat.

@@ -255,7 +255,9 @@ fn last_sample(text: &str) -> Option<Desktop> {
     };
     let (last, (t, five, week)) = samples.iter().rev().find_map(|s| read(s).map(|r| (s, r)))?;
     // Of this plan only: another organization's numbers say nothing about its windows.
-    let mine: Vec<Reading> = samples.iter().filter(|s| s.get("org") == last.get("org")).filter_map(read).filter(|s| s.0 <= t).collect();
+    let mut mine: Vec<Reading> = samples.iter().filter(|s| s.get("org") == last.get("org")).filter_map(read).filter(|s| s.0 <= t).collect();
+    // In the order they were taken, even where the clock was put back in between.
+    mine.sort_by_key(|s| s.0);
     let fives: Vec<_> = mine.iter().filter_map(|s| Some((s.0, s.1?))).collect();
     let weeks: Vec<_> = mine.iter().filter_map(|s| Some((s.0, s.2?))).collect();
     Some(Desktop { t, five, week, five_resets: five_resets(&fives, &weeks, t), week_resets: week_resets(&weeks, t) })
@@ -269,9 +271,12 @@ const HOUR: i64 = 60 * MINUTE;
 const WEEK: i64 = 7 * 24 * HOUR;
 
 /// Between which samples `(t, pct)` the window started over: after the first time and no
-/// later than the second. Its percentage fell by half at least; by less, it was put right.
+/// later than the second. Its percentage fell by half at least, and by a few points: by less,
+/// it was put right, or was hardly used to start with (2% to 1%).
 fn falls(samples: &[(i64, f64)]) -> Vec<(i64, i64)> {
-    samples.windows(2).filter(|w| w[0].1 > 0.0 && w[1].1 <= w[0].1 / 2.0).map(|w| (w[0].0, w[1].0)).collect()
+    /// The least it falls by (percentage points).
+    const LEAST: f64 = 3.0;
+    samples.windows(2).filter(|w| w[1].1 <= w[0].1 / 2.0 && w[0].1 - w[1].1 >= LEAST).map(|w| (w[0].0, w[1].0)).collect()
 }
 
 /// About when the 5-hour window starts over, seen from `now`. It runs from the first message
@@ -280,11 +285,10 @@ fn falls(samples: &[(i64, f64)]) -> Vec<(i64, i64)> {
 fn five_resets(fives: &[(i64, f64)], weeks: &[(i64, f64)], now: i64) -> Option<i64> {
     /// The longest from the last sample of the old window to the first use in the new one.
     const SOON: i64 = 40 * MINUTE;
-    let &(before, after) = falls(fives).last()?;
-    // Both windows at once: the usage was reset for everybody, the windows going on as before.
-    if falls(weeks).iter().any(|&(a, b)| a < after && b > before) {
-        return None;
-    }
+    // Both windows at once: the usage was reset for everybody, the windows going on as before. So
+    // it goes by the last time it started over by itself.
+    let everybody = falls(weeks);
+    let (before, after) = falls(fives).into_iter().rfind(|&(before, after)| !everybody.iter().any(|&(a, b)| a < after && b > before))?;
     let used = fives.iter().find(|&&(t, pct)| t >= after && pct > 0.0)?.0;
     (used - before <= SOON).then(|| middle(before, used) + 5 * HOUR).filter(|&t| t > now)
 }
@@ -540,6 +544,12 @@ mod tests {
         assert_eq!(last_sample(text), Some(last));
         assert_eq!(last_sample(r#"{"version":2,"samples":[]}"#), None);
         assert_eq!(last_sample("not json"), None);
+        // Taken out of order, the clock having been put back: in order all the same.
+        let back = r#"{"version":2,"samples":[
+            {"t":1800000,"org":"a","u":{"fh":95,"sd":40}},
+            {"t":900000,"org":"a","u":{"fh":80,"sd":39}},
+            {"t":2700000,"org":"a","u":{"fh":4,"sd":41}}]}"#;
+        assert_eq!(last_sample(back).map(|d| d.five_resets), Some(Some(middle(1_800_000, 2_700_000) + 5 * HOUR)));
     }
 
     #[test]
@@ -559,6 +569,12 @@ mod tests {
         assert_eq!(five_resets(&[(at(0), 8.0), (at(15), 6.0)], &[], at(15)), None);
         // Nor is everybody's usage being reset.
         assert_eq!(five_resets(&on, &[(at(20), 89.0), (at(35), 3.0)], at(50)), None);
+        // Which leaves it going by when it started over before that.
+        let then = [(at(0), 80.0), (at(20), 95.0), (at(35), 5.0), (at(50), 40.0), (at(65), 0.0), (at(80), 2.0)];
+        let reset = [(at(50), 60.0), (at(65), 0.0)];
+        assert_eq!(five_resets(&then, &reset, at(80)), Some(at(30) + 5 * HOUR));
+        // Hardly used, it says nothing.
+        assert_eq!(five_resets(&[(at(0), 2.0), (at(15), 1.0), (at(30), 2.0)], &[], at(30)), None);
         // Over by now.
         assert_eq!(five_resets(&on, &[], at(50) + 5 * HOUR), None);
     }

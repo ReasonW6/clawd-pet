@@ -22,7 +22,7 @@ cd src-tauri && cargo test --release    # cargo test --release thinking 只跑�
 python tools/preview/serve.py           # 在浏览器里打开 ui/ 的页面（假后端 tools/preview/mock-tauri.js），不用启动桌宠
 ```
 
-改完 Rust 跑 fmt、clippy、test；改完 JS 跑 `node --check` 和 `npm test`；动了 `config.rs`，CI 还会在 `tools/preview/config-dump` 里跑 fmt 和 clippy。CI、发布、自检（`shoot.py`、`smoke.ps1`）、动画素材和调试 WebView 见 [docs/dev/tooling.md](docs/dev/tooling.md)。
+改完 Rust 跑 fmt、clippy、test；改完 JS 跑 `node --check` 和 `npm test`；CI 每次还会在 `tools/preview/config-dump` 里跑 fmt 和 clippy，动了 `config.rs` 时本地也跑一下。CI、发布、自检（`shoot.py`、`smoke.ps1`）、动画素材和调试 WebView 见 [docs/dev/tooling.md](docs/dev/tooling.md)。
 
 本机运行要知道的：
 

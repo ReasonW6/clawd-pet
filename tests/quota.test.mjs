@@ -16,13 +16,13 @@ test("no numbers, no window", () => {
 test("the fresher number wins, and only the terminal knows the reset", () => {
   const resets = (T + 90 * MIN) / 1000;
   const quota = { desktop: { t: T - MIN, five: 40, week: 10 }, cli: { t: T - 5 * MIN, five: { pct: 30, resets }, week: null } };
-  assert.deepEqual(quotaWindow(quota, "five", T), { pct: 40, at: T - MIN, resets: resets * 1000, rough: false, reset: false, src: "desktop" });
-  assert.deepEqual(quotaWindow(quota, "week", T), { pct: 10, at: T - MIN, resets: null, rough: false, reset: false, src: "desktop" });
+  assert.deepEqual(quotaWindow(quota, "five", T), { pct: 40, at: T - MIN, resets: resets * 1000, rough: false, over: false, reset: false, src: "desktop" });
+  assert.deepEqual(quotaWindow(quota, "week", T), { pct: 10, at: T - MIN, resets: null, rough: false, over: false, reset: false, src: "desktop" });
 });
 
 test("a reset that came since the numbers starts the window over", () => {
   const quota = { desktop: { t: T - 60 * MIN, five: 90 }, cli: { t: T - 50 * MIN, five: { pct: 92, resets: (T - 10 * MIN) / 1000 } } };
-  assert.deepEqual(quotaWindow(quota, "five", T), { pct: 0, at: T - 10 * MIN, resets: null, rough: false, reset: true, src: "cli" });
+  assert.deepEqual(quotaWindow(quota, "five", T), { pct: 0, at: T - 10 * MIN, resets: null, rough: false, over: false, reset: true, src: "cli" });
   // Numbers from after the reset stand.
   quota.desktop.t = T - 5 * MIN;
   assert.equal(quotaWindow(quota, "five", T).pct, 90);
@@ -35,8 +35,15 @@ test("without the terminal, the reset is about when the desktop app's numbers ha
   assert.deepEqual([five.resets, five.rough], [guess, true]);
   assert.equal(resetText(five, T), "约 2 小时 30 分后重置 · 12:30");
   assert.equal(resetText(quotaWindow(quota, "week", T), T), "重置时间暂时估不准");
-  // Over by now: no telling any more.
-  assert.equal(quotaWindow(quota, "five", guess + MIN).resets, null);
+  // Over by now, with nothing newer: most likely started over, its old number no longer counting.
+  const over = quotaWindow(quota, "five", guess + MIN);
+  assert.deepEqual([over.resets, over.over, over.pct], [null, true, 40]);
+  assert.equal(resetText(over, guess + MIN), "约已重置");
+  assert.equal(quotaLook({ ...over, pct: 96 }, guess + MIN), "stale");
+  assert.equal(quotaWarning({ five: { ...over, pct: 96 }, week: null }, {}, false, guess + MIN).worst, null);
+  // Numbers from after it stand as they are.
+  const since = { ...quota, desktop: { ...quota.desktop, t: guess + MIN } };
+  assert.equal(quotaWindow(since, "five", guess + 2 * MIN).over, false);
   // The terminal knows.
   quota.cli = { t: T - 5 * MIN, five: { pct: 30, resets: (T + 90 * MIN) / 1000 }, week: null };
   assert.equal(resetText(quotaWindow(quota, "five", T), T), "1 小时 30 分后重置 · 11:30");

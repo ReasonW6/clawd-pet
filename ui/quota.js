@@ -15,7 +15,7 @@ const COLOURS = [75, 90];
 export const QUOTA_NAMES = { five: "5 小时", week: "本周" };
 
 /**
- * One window from both sources as of `t`: { pct, at, resets, rough, reset, src }, or null.
+ * One window from both sources as of `t`: { pct, at, resets, rough, over, reset, src }, or null.
  * The fresher number wins. When it starts over (`resets`) only the terminal knows; without
  * that, it is what quota.rs made of the desktop app's numbers, if anything (`rough`). Either
  * holds only until it comes.
@@ -30,18 +30,22 @@ export function quotaWindow(quota, key, t) {
   if (!v) return null;
   const guess = quota.desktop?.[`${key}_resets`] ?? null;
   // A reset the terminal told of has come since these numbers: the window started over.
-  if (c?.resets && c.resets <= t && v.at < c.resets) return { pct: 0, at: c.resets, resets: null, rough: false, reset: true, src: v.src };
+  if (c?.resets && c.resets <= t && v.at < c.resets) return { pct: 0, at: c.resets, resets: null, rough: false, over: false, reset: true, src: v.src };
   const known = c?.resets > t;
   const rough = !known && guess > t;
-  return { pct: v.pct, at: v.at, resets: known ? c.resets : rough ? guess : null, rough, reset: false, src: v.src };
+  // Past when quota.rs made out it would start over, with nothing newer: it most likely has, but
+  // that is only a guess, so the old number stays, as no longer counting (`over`).
+  const over = !known && guess !== null && guess <= t && v.at < guess;
+  return { pct: v.pct, at: v.at, resets: known ? c.resets : rough ? guess : null, rough: rough || over, over, reset: false, src: v.src };
 }
 
 export const quotaStale = (w, t) => t - w.at > QUOTA_STALE_MS;
 
 /** How its bar looks (style.css), by the number the card says: "" blue, "hot" yellow, "full"
- *  red, or grey with no number that still counts. */
+ *  red, or grey with no number that still counts, out of date or from before it most likely
+ *  started over. */
 export function quotaLook(w, t) {
-  if (!w || quotaStale(w, t)) return "stale";
+  if (!w || w.over || quotaStale(w, t)) return "stale";
   return ["", "hot", "full"][COLOURS.filter((from) => Math.round(w.pct) >= from).length];
 }
 
@@ -61,6 +65,7 @@ export function untilText(ms, t) {
 export function resetText(w, t) {
   if (!w) return "还没有数据";
   if (w.reset) return "已重置";
+  if (w.over) return "约已重置";
   if (!w.resets) return "重置时间暂时估不准";
   return `${w.rough ? "约 " : ""}${untilText(w.resets, t)}`;
 }
@@ -85,7 +90,7 @@ export function quotaWarning(wins, warned, quiet, t) {
   let changed = false;
   let worst = null;
   for (const [key, w] of Object.entries(wins)) {
-    if (!w || w.reset || quotaStale(w, t)) continue;
+    if (!w || w.reset || w.over || quotaStale(w, t)) continue;
     const level = QUOTA_LEVELS.filter((l) => w.pct >= l).length;
     const was = warned[key] || 0;
     if (w.pct < 50 && was) {
