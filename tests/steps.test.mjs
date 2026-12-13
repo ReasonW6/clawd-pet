@@ -1,0 +1,42 @@
+// What a reply does on its way, in words and drawings (ui/steps.js). Run with `npm test`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+const { art, drawings, headWords, rowWords, detailOf, took } = await import("../ui/steps.js");
+
+const STEPS = ["search", "link", "read", "look", "recall", "setting", "shorten"];
+
+test("every step has its words and its drawing", () => {
+  for (const how of STEPS) {
+    assert.ok(headWords(how), how);
+    assert.notEqual(rowWords({ how, state: "done" }), rowWords({ how, state: "fail" }));
+    assert.equal(rowWords({ how, state: "busy" }), rowWords({ how, state: "done" }));
+    assert.match(art(how), /^<svg class="art f\d"/);
+  }
+  assert.ok(headWords("think") && headWords("write"));
+});
+
+test("the drawings are 9 by 9, in colours there are, with as many frames as style.css moves", () => {
+  for (const [name, frames] of Object.entries(drawings)) {
+    assert.ok([1, 2, 3, 4, 6].includes(frames.length), name);
+    for (const rows of frames) assert.ok(rows.length === 9 && rows.every((r) => r.length === 9), name);
+    assert.doesNotMatch(art(name), /undefined/);
+  }
+});
+
+test("a step says what it was about", () => {
+  assert.equal(detailOf({ how: "search", what: ["大阪 天气"] }), "大阪 天气");
+  assert.equal(detailOf({ how: "search" }), "");
+  const urls = ["https://www.hltv.org/team/1", "https://hltv.org/x", "https://zhuanlan.zhihu.com/p/1"];
+  assert.equal(detailOf({ how: "read", what: urls }), "hltv.org、zhuanlan.zhihu.com");
+  assert.equal(detailOf({ how: "link", what: ["不是网址"] }), "不是网址");
+  assert.equal(detailOf({ how: "look", note: "这个模型看不了图" }), "这个模型看不了图");
+});
+
+test("how long it took", () => {
+  assert.equal(took(200), "1 秒");
+  assert.equal(took(12_400), "12 秒");
+  assert.equal(took(59_700), "1 分钟");
+  assert.equal(took(65_000), "1 分 5 秒");
+  assert.equal(took(120_000), "2 分钟");
+});

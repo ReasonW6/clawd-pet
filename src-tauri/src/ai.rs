@@ -3,12 +3,14 @@
 //! each message; the conversation itself is written nowhere (with memory on,
 //! memory.rs keeps what is worth remembering). Replies stream back as `ai`
 //! events `{ id, kind, text }`: kind is "text" (more of the reply), "unsay" (what came
-//! last was thinking: text is the whole reply without it), "look" (taking a
-//! screenshot), "web-start" then "web-done" or "web-fail" for each time it goes online
-//! (text "search", "link" for reading a link the user sent, or "read" for pages read
-//! through Exa; `Speaker::web`), "asked-tail" (what goes after the question from then on,
-//! once a search turned down took the line about links out; `Turn::tail`), "setting",
-//! "blind" (the model can't take images), "shorten" (the chat is too long for the model;
+//! last was thinking: text is the whole reply without it), what it does on the way, each
+//! where it comes in the text: "look" (taking a screenshot; "look-fail" if that failed,
+//! "blind" when the model can't take images), "web-start" then "web-done" or "web-fail"
+//! for each time it goes online (`Speaker::web`; speaker.rs tells what they carry),
+//! "recall" (text is the notes it reads), "setting" (text says what changed), and "round"
+//! once the tools of a round have run: what it says from there on is about what they gave;
+//! "asked-tail" (what goes after the question from then on, once a search turned down took
+//! the line about links out; `Turn::tail`), "shorten" (the chat is too long for the model;
 //! shorten.rs) then, once that got an answer, "short" (text is the chat to go on with),
 //! "done" (text "refused" when the model declined) or "error".
 //!
@@ -435,7 +437,11 @@ async fn converse(
                         }
                     }
                     emit(app, id, "look", "");
-                    look(eye).await.map(Output::Shot)
+                    let shot = look(eye).await;
+                    if shot.is_err() {
+                        emit(app, id, "look-fail", "");
+                    }
+                    shot.map(Output::Shot)
                 }
                 (TOOL, None, _) => Err("用户没让你看屏幕".into()),
                 (SEARCH_TOOL, _, Some(key)) => {
@@ -449,7 +455,7 @@ async fn converse(
                     } else if TURN_CHARS.saturating_sub(used) < TURN_FLOOR {
                         Err(ENOUGH.into())
                     } else {
-                        out.web("web-start", "search");
+                        out.going_online("search", &[&ask.query]);
                         let r = exa_search(key, &ask, SEARCH_CHARS.min(TURN_CHARS.saturating_sub(used))).await;
                         out.web(if r.is_ok() { "web-done" } else { "web-fail" }, "search");
                         // Only a search that came back counts toward the limits.
@@ -496,7 +502,7 @@ async fn converse(
                         Err(format!("{refused}{ENOUGH}"))
                     } else {
                         let (take, left) = open.split_at(open.len().min(room));
-                        out.web("web-start", "read");
+                        out.going_online("read", take);
                         let each = PAGE_CHARS.min((TURN_CHARS.saturating_sub(used)) / take.len());
                         let r = exa_fetch(key, take, each).await;
                         out.web(if r.is_ok() { "web-done" } else { "web-fail" }, "read");
@@ -524,7 +530,7 @@ async fn converse(
                 (SETTING_TOOL, _, _) => match crate::change_setting(app, call.input["key"].as_str().unwrap_or(""), &call.input["value"]) {
                     Ok(Some(said)) => {
                         settings += 1;
-                        emit(app, id, "setting", "");
+                        emit(app, id, "setting", &said);
                         Ok(Output::Text(format!("改好了：{said}。之后按新的设置来。")))
                     }
                     Ok(None) => Ok(Output::Text("本来就是这样，没有变。".into())),
@@ -540,7 +546,10 @@ async fn converse(
                     match names.len() {
                         0 => Err("没给要读的笔记名字，照目录里写的给".into()),
                         n if n > MAX_NOTES => Err(format!("一次最多读 {MAX_NOTES} 条笔记")),
-                        _ => Ok(Output::Text(crate::memory::read(&names))),
+                        _ => {
+                            emit(app, id, "recall", &names);
+                            Ok(Output::Text(crate::memory::read(&names)))
+                        }
                     }
                 }
                 (name, _, _) => Err(format!("没有 {name} 这个工具")),
@@ -550,6 +559,7 @@ async fn converse(
         slots.extend(push_results(t.wire, &mut msgs, results));
         ran = true;
         out.newline = out.wrote;
+        emit(app, id, "round", "");
     }
     Ok(Ended { refused: false, outside: true })
 }
@@ -1133,6 +1143,37 @@ data: [DONE]
         assert_eq!((&before["tools"], after.get("tool_choice")), (&after["tools"], None));
         assert_eq!(after["messages"][n], json!({ "role": "assistant", "content": "早点睡。" }));
         assert_eq!(after["messages"][n + 1], json!({ "role": "user", "content": "回顾这次聊天" }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_turn_tells_what_it_does_on_the_way() {
+        let mut context = crate::context();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let (port, _) = answer(|got| {
+            if got.contains(r#""role":"tool""#) {
+                return says("早点睡。");
+            }
+            let function = json!({ "name": MEMORY_TOOL, "arguments": r#"{"names":["习惯/作息"]}"# });
+            let call = json!({ "index": 0, "id": "c1", "type": "function", "function": function });
+            let delta = json!({ "choices": [{ "delta": { "content": "想想", "tool_calls": [call] }, "finish_reason": "tool_calls" }] });
+            http("200 OK", &format!("data: {delta}\n\ndata: [DONE]\n\n"))
+        });
+        let events = turn_with(app.handle(), at(port, ""), 5, turns(&["我该睡了吗"]), "- 养猫".into());
+        let told: Vec<(&str, &Value)> = events.iter().map(|e| (e["kind"].as_str().unwrap(), &e["text"])).collect();
+        // What it read, where it read it, and where it goes on from there.
+        assert_eq!(
+            told,
+            [
+                ("text", &json!("想想")),
+                ("recall", &json!(["习惯/作息"])),
+                ("round", &json!("")),
+                ("text", &json!("\n")),
+                ("text", &json!("早点睡。")),
+                ("done", &json!("")),
+            ]
+        );
     }
 
     #[cfg(windows)]

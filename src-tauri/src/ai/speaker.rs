@@ -3,6 +3,8 @@
 
 use super::usage::Kind;
 use super::{emit, stopped};
+use serde::Serialize;
+use serde_json::json;
 use tauri::AppHandle;
 
 /// The tags some models put their thinking in, within the reply's text instead of
@@ -210,20 +212,39 @@ impl Speaker<'_> {
         move || quiet || !stopped(id)
     }
 
-    /// Going online, each time: "web-start" as a search ("search"), the reading of a
-    /// link the user sent ("link") or pages read through Exa ("read") starts, then
-    /// "web-done" or "web-fail" as it comes back.
-    pub fn web(&self, kind: &str, how: &str) {
+    /// Going online, each time: a search ("search"), the reading of a link the user sent
+    /// ("link") or pages read through Exa ("read") starts with "web-start" (`going_online`),
+    /// then "web-done" or "web-fail" as it comes back, with which of the three it is.
+    pub fn web(&self, kind: &str, how: impl Serialize) {
         if let Some(app) = self.app {
             emit(app, self.id, kind, how);
         }
     }
 
-    /// The provider's own search starts.
+    /// "web-start", `{ how, what }`: what it searches for, or the pages it reads.
+    pub fn going_online(&self, how: &str, what: &[impl Serialize]) {
+        self.web("web-start", json!({ "how": how, "what": what }));
+    }
+
+    /// The provider's own search starts. What for may come only after (`searches_for`).
     pub fn searching(&mut self, how: &'static str) {
         (self.online, self.marked) = (true, true);
         self.going.push(how);
-        self.web("web-start", how);
+        self.going_online(how, &[""; 0]);
+    }
+
+    /// What the provider's search that started last is for: "web-what", as "web-start".
+    pub fn searches_for(&self, what: &str) {
+        if let Some(how) = self.going.last().filter(|_| !what.is_empty()) {
+            self.web("web-what", json!({ "how": how, "what": [what] }));
+        }
+    }
+
+    /// A search told of only once it is over: "web-start" with `late`, as what the round
+    /// said before this may already be about it, then how it ended.
+    fn searched_before(&self, how: &str, end: &str) {
+        self.web("web-start", json!({ "how": how, "what": [], "late": true }));
+        self.web(end, how);
     }
 
     /// A sign that the provider searched (its results, sources, citations): the search
@@ -234,8 +255,7 @@ impl Speaker<'_> {
         if !self.going.is_empty() {
             self.settle();
         } else if !std::mem::replace(&mut self.marked, true) {
-            self.web("web-start", how);
-            self.web("web-done", how);
+            self.searched_before(how, "web-done");
         }
     }
 
@@ -247,8 +267,7 @@ impl Speaker<'_> {
             let how = self.going.remove(0);
             self.web("web-fail", how);
         } else if !std::mem::replace(&mut self.marked, true) {
-            self.web("web-start", how);
-            self.web("web-fail", how);
+            self.searched_before(how, "web-fail");
         }
     }
 

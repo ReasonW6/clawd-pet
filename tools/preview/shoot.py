@@ -165,7 +165,8 @@ def open_chat(d, replies):
 
 
 def scene_chat_search(d):
-    open_chat(d, [[300, "web-start", "search"], [100, "web-done", "search"], [100, "web-start", "search"]])
+    look = {"how": "search", "what": ["东京 明天 天气"]}
+    open_chat(d, [[300, "text", "我查一下。"], [300, "web-start", look], [100, "web-done", "search"], [100, "web-start", look]])
     time.sleep(2)
 
 
@@ -175,7 +176,7 @@ def scene_chat_reply(d):
     open_chat(
         d,
         [
-            [300, "web-start", "search"],
+            [300, "web-start", {"how": "search", "what": ["东京 明天 天气"]}],
             [500, "web-done", "search"],
             [200, "text", "用户想知道明天东京的天气，我先整理一下搜索结果"],
             [600, "unsay", ""],

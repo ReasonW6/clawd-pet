@@ -1491,7 +1491,7 @@
 <div class="row">
   <div class="info">
     <h4>聊天：看一眼屏幕</h4>
-    <p>模型觉得要看你的屏幕、调用截图工具时（设置里允许看屏幕才有）。回复上会标出「看了一眼屏幕」。</p>
+    <p>模型觉得要看你的屏幕、调用截图工具时（设置里允许看屏幕才有）。回复里会插进一步「看一眼屏幕」。</p>
     <p class="meta"><span class="badge force" title="立刻播放，Claude 正忙也会插进来">一次性 · 会打断</span><span class="dur">2.7 秒</span></p>
     <code>ANIMS.chatSnap</code>
   </div>
@@ -1500,7 +1500,7 @@
 <div class="row">
   <div class="info">
     <h4>聊天：上网搜索</h4>
-    <p>模型每搜一次（服务商自带的搜索，或 Exa），搜索期间都播这个，搜完回到原来的样子。回复上的标记跟着变：第一次「搜一下…」，之后「搜第 N 次…」，结束后「搜了 N 次」，一次都没搜成就是「没搜成」。打开用户发的链接也算，标成「打开链接…」「看了链接」。</p>
+    <p>模型每搜一次（服务商自带的搜索，或 Exa），搜索期间都播这个，搜完回到原来的样子。回复最上面写着「正在搜索网页」，每搜一次，回复里就插进一步「搜索网页」和搜的词，没搜成的写「没搜成」。打开用户发的链接也算，写成「打开链接」。</p>
     <p class="meta"><span class="badge loop" title="状态持续多久就播多久">循环</span></p>
     <code>ANIMS.chatSearch</code>
   </div>
@@ -1509,7 +1509,7 @@
 <div class="row">
   <div class="info">
     <h4>聊天：读网页</h4>
-    <p>用 Exa 读搜到的网页时，每读一批都播这个。回复上标「读网页…」，读完是「读了网页」或「读了 N 次网页」。</p>
+    <p>用 Exa 读搜到的网页时，每读一批都播这个。回复最上面写着「正在阅读网页」，回复里插进一步「阅读网页」和读了哪几个网站。</p>
     <p class="meta"><span class="badge loop" title="状态持续多久就播多久">循环</span></p>
     <code>ANIMS.chatRead</code>
   </div>

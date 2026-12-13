@@ -492,6 +492,9 @@ async fn anthropic_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, 
                 if !partial[i].is_empty() {
                     blocks[i]["input"] = serde_json::from_str(&partial[i]).unwrap_or_else(|_| json!({}));
                 }
+                if blocks[i]["type"] == "server_tool_use" {
+                    out.searches_for(blocks[i]["input"]["query"].as_str().unwrap_or("").trim());
+                }
             }
             "message_start" if v["message"]["usage"].is_object() => used = v["message"]["usage"].clone(),
             "message_delta" => {
