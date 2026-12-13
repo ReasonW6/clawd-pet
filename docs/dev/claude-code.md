@@ -1,6 +1,6 @@
 # Claude Code 联动、额度
 
-hook 从哪来、怎么变成桌宠的反应、权限请求怎么挂起和放掉，以及 Claude 额度。
+hook 从哪来、怎么变成桌宠的反应、权限请求怎么挂起和放掉、聊天里的活怎么交给 Claude，以及 Claude 额度。
 
 ## Claude Code 联动
 
@@ -23,6 +23,17 @@ hook 从哪来、怎么变成桌宠的反应、权限请求怎么挂起和放掉
 - 子代理的事件带 `agent_id`（会话 id 和主线程一样）。子代理自己的 `UserPromptSubmit` 不算会话的新一轮；会话已经回到待命时，子代理的 `PreToolUse` / `PostToolUse` / `PostToolUseFailure` 也不再让它忙起来：后台子代理会比这一轮活得久，中断后也可能还有零星事件。
 - 嵌套会话（`desktop_sessions.rs`）：桌面版的 /btw 分支、侧会话在 Claude Code 里是独立的会话，hook 不带来源。桌面版自己的会话记录 `<数据目录>\claude-code-sessions\<账号>\<组织>\local_<应用 id>.json` 里有：`cliSessionId` 是 hook 里的 `session_id`，`spawnedFrom.sessionId` 是来源会话的应用 id。数据目录在商店版是 `%LOCALAPPDATA%\Claude-Data\<包名>`，否则是 `%APPDATA%\Claude`。`cliSessionId` 总在文件开头，所以只读每个文件的前 256 字节来找；还没有记录的会话，全部记录最多每 5 秒重新搜一遍。来源会话被 rewind 后 `cliSessionId` 会变，所以每 30 秒重读一次它的文件开头。找到的来源作为 `_parent` / `_parent_title` / `_parent_cwd` 加进事件。前端用 `rootOf` 把一家子归到最上面那个会话名下，一家子都停了才庆祝完成。用过桌面版开会话的工具（`SPAWN_TOOLS`）的那一轮，结束后先等 8 秒，让刚开的会话报到。这是桌面版的内部格式，读不到就当没有来源。
 - 点 Claude 说的话（干活中的气泡、完成气泡和完成时的小螃蟹、没开对话进度时的「搞定啦」）切到桌面版会话（`claude_app.rs`，前端的 `goTo`）：桌面版的 `claude://code/<id>` 被功能开关关着，要的也是应用内部的 id，所以用 UI Automation 在它的侧边栏里按会话标题找 Invoke 按钮去点（行的名字是「标题」或「标题 运行中」这样带状态的）。依赖 `windows` crate（和 tauri 用的同一版本），只用于这里的 COM 调用；其余 Win32 调用仍用 `windows-sys`。`SetForegroundWindow` 只在桌宠刚被点过、自己是前台时才管用，所以 `focus_claude` 要在点击处理里同步调用，不能等。
+
+## 把活交给 Claude（`handoff.rs`）
+
+聊天里要改文件、写代码、跑命令时，模型调 `ask_claude_code { task, folder? }`，桌宠打开 Claude 的新会话、把任务填进输入框；右键菜单的「打开 Claude」走同一个模块，只是不带任务。
+
+- 走的是两边公开的链接：桌面版 `claude://code/new?q=<任务>&folder=<文件夹>`，命令行 `claude-cli://open?q=…&cwd=…`。它们只填不发，用户自己按发送 / 回车才开始。这一步不能省：任务是模型写的，聊天里可能读过网页和文件，里面的字不能直接变成在用户电脑上跑的命令。桌宠也就不知道做得怎么样，工具结果里照实这么说；之后的进度靠 hook 看，和别的会话一样。
+- 默认不带文件夹，用户说了在哪个文件夹里做才带；只认本机盘符开头的完整路径（`\\别的电脑`、网络盘不看）。有没有这个文件夹要到真交过去时才看（`Work::give`），不在就不带文件夹，工具结果里说一句：先看的话，模型随便写个路径就能知道用户电脑上有没有它。任务最长约 1500 个汉字（`MAX_LINK`，一个汉字在链接里占 9 个字符；命令行的文档写明最多 5000 字符，`MAX_CLI`），太长、空的、文件夹不对，都在问用户之前就退给模型改。一轮只交一次。
+- **开在哪边**（`way`）：记住过的（配置 `claudeEnd`，`desktop` / `cli`，空是没记）还在就用它；没记住、桌面版开着就用桌面版；都不是就问用户。只装了一边时只问要不要打开，两边都有才问开哪边，「记住这个选择」勾上就存进配置（`claude_answer` 的 `remember`），设置的「Claude 联动」里能改回「看情况」。菜单的「打开 Claude」是用户自己点的，只有一边时不再问（在另开的线程里找，不卡主线程；`claude_answer` 也不在主线程上存配置）。
+- **读过别人的东西就先给用户看**：这次聊天看过屏幕、给过文件，或者这一轮搜过、读过网页、读过文件（`hand_over` 的 `wary`），就算记住了开在哪边、桌面版也开着，也先弹卡片（`check: true`，写「这次聊天读过网页、文件或屏幕，交过去之前先看一眼任务」，没有「记住」的勾），用户点了才交过去：读到的东西里可能藏着要它做事的话。
+- **装没装**（`installed`）：问 Windows 有没有程序打开这种链接（`AssocQueryStringW` 的 `FRIENDLYAPPNAME`），不查注册表里有没有 `claude-cli`：Claude Code 卸掉后那一项还留着，指向不存在的文件。命令行版要先在终端里跑过一次才会登记它的链接。
+- 问用户时聊天里的这一轮停着等（`ai.rs` 的 `ASKED`，发 `claude-ask { ends, task }`），前端在头顶画卡片（`pet.js` 的 `askClaude` / `drawClaude`，样式借权限请求的），答了调 `claude_answer { id, end, remember }`；每问一次卡片编一个号（`n`），菜单连点两次也会换上新的卡，按钮连着新问的这次；关掉聊天、停下回复、发了新的，这张卡就没了（`claudeCard`）。有权限请求时先显示权限请求。结果发 `claude`（开在哪边）、`claude-no`（用户说先不了）或 `claude-fail`。菜单问的没有 `id`（事件 `claude-pick`），一分钟没理就收起；一边都没装发 `claude-none`。
 
 ## Claude 额度（`quota.rs`）
 

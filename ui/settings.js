@@ -377,6 +377,13 @@ function bindFields() {
     });
   }
 
+  showClaudeEnd();
+  for (const radio of document.querySelectorAll("input[name=claude-end]")) {
+    radio.onchange = () => {
+      config.claudeEnd = radio.value;
+      save();
+    };
+  }
   for (const radio of document.querySelectorAll("input[name=liveliness]")) {
     radio.checked = Number(radio.value) === config.liveliness;
     radio.onchange = () => {
@@ -385,6 +392,10 @@ function bindFields() {
       save();
     };
   }
+}
+
+function showClaudeEnd() {
+  for (const radio of document.querySelectorAll("input[name=claude-end]")) radio.checked = radio.value === config.claudeEnd;
 }
 
 /** What each liveliness does, as pet.js has it (REST_SECONDS: the rest between scenes). */
@@ -464,8 +475,9 @@ function fitDays() {
   if (Number(day.value) > last) day.value = String(last);
 }
 
-/** What the chat may change (`change_setting` in main.rs). */
-const CHAT_KEYS = ["nickname", "birthday", "chatty", "liveliness", "sleepEnabled", "size"];
+/** What the chat may change (`change_setting` in main.rs), and what the pet's own card does
+ *  (`claude_answer`). */
+const CHAT_KEYS = ["nickname", "birthday", "chatty", "liveliness", "sleepEnabled", "size", "claudeEnd"];
 
 /** The chat changed a setting (the `config` event comes only for that): the page shows
  *  it, and saves on top of it. */
@@ -478,6 +490,7 @@ function onConfig(c) {
     else if (input) input.value = c[key];
   }
   for (const radio of document.querySelectorAll("input[name=liveliness]")) radio.checked = Number(radio.value) === config.liveliness;
+  showClaudeEnd();
   showBirthday();
   refreshOutputs();
   showNeeds();
@@ -1448,14 +1461,14 @@ function personaSummary() {
 
 // The rest of the chat's prompt: the parts and their defaults come from ai/prompts.md, in the
 // order they go out; the user's rewrites are in config.ai.prompts by key. Back to the default
-// means no rewrite; emptied is a rewrite too, one that leaves the part out (except who the pet
-// is and a tool's description, which empty puts back to the default: they go to the model
-// anyway). promptBases keeps a hash of the default each rewrite was made against, so that a
+// means no rewrite; emptied is a rewrite too, one that leaves the part out (except a tool's
+// description and what the user's instructions are wrapped in, which empty puts back to the
+// default: they go to the model anyway). promptBases keeps a hash of the default each rewrite was made against, so that a
 // default changed later shows on the rewrites that still go by the old one.
 
 /** What a group is for, beside its title, where emptying a part does more than it seems. */
 const PROMPT_GROUP_NOTES = {
-  安全: "这几段挡着网页、截图里的文字被当成指令，也挡着屏幕上的内容、记得的事被写进搜索词。删掉或改松了，这些就更可能发生。",
+  安全: "这几段挡着网页、文件、截图里的文字被当成指令，也挡着屏幕和文件里的内容、记得的事被写进搜索词。删掉或改松了，这些就更可能发生。",
   这次聊天: "每次开聊都不一样的放在最后，前面的部分才能一直命中缓存。",
   工具说明: "这里改的是工具的说明，工具本身照样会给模型；清空就用默认的说明。",
 };
@@ -1465,12 +1478,10 @@ const PROMPT_GROUP_NOTES = {
  *  The others are shown folded under their group. Parts not here go out whenever they say. */
 const PROMPT_NOW = {
   settingOff: () => false,
-  sight: () => config.ai.screen,
   sightOff: () => !config.ai.screen,
   sightNoTools: () => false,
   sightNoImages: () => false,
   webOn: () => config.ai.search && !config.ai.exa,
-  webExa: () => config.ai.exa,
   exaFree: () => config.ai.exa,
   webOff: () => !config.ai.search && !config.ai.exa,
   webNone: () => false,
@@ -1478,11 +1489,31 @@ const PROMPT_NOW = {
   webLocked: () => false,
 };
 
+/** What was done for the user with their rewrite of a part no longer sent, if anything. */
+const RETIRED_NOTES = {
+  identity: "已经替你写进了当时用的人设和你改过的人设的开头，不用再搬",
+};
+
+/** The same, for one the user had left empty. */
+const RETIRED_EMPTY = {
+  identity: "你把它清空了，人设里也就没写身份",
+};
+
 /** What parts that are no longer sent were called, for showing the user's rewrites of them. */
-const RETIRED_NAMES = { notes: "怎么记事" };
+const RETIRED_NAMES = {
+  notes: "怎么记事",
+  identity: "身份",
+  scene: "场景",
+  persona: "人设的开头",
+  rules: "回话的规矩",
+  sight: "能看屏幕",
+  webExa: "Exa 搜索",
+  hintChat: "闲聊时的提醒",
+  hintAnswer: "问事时的提醒",
+};
 
 /** A part that goes out either way, so that emptied is its default again. */
-const keptPart = (p) => p.group === "工具说明" || p.key === "identity" || p.key === "instructions";
+const keptPart = (p) => p.group === "工具说明" || p.key === "instructions";
 
 /** A short hash of a default text (FNV-1a, 32 bits), to tell when it changed. */
 function promptHash(text) {
@@ -1499,13 +1530,6 @@ async function initPrompts() {
   config.ai.promptBases ??= {};
   const { prompts, promptBases: bases } = config.ai;
   let dirty = false;
-  // Who the pet is was kept apart once: it goes in with the rest, as a rewrite of that part.
-  const identity = promptParts.find((p) => p.key === "identity");
-  if (identity && config.ai.identity) {
-    if (config.ai.identity.trim() && !("identity" in prompts)) prompts.identity = config.ai.identity;
-    config.ai.identity = "";
-    dirty = true;
-  }
   // A rewrite from before bases were kept was made against the default of the time, as far
   // as anyone knows. Rewrites of parts no longer sent stay until the user has seen them.
   for (const key of Object.keys(bases)) {
@@ -1589,14 +1613,20 @@ function showRetired() {
   if (!keys.length) return;
   const row = el("div", "row stack prompt-part");
   const head = el("span", "text");
-  head.append(el("b", "", "这几段已经不用了"), el("small", "", "新版本不再发这几段，你改过的写法也就不发了。还想要的话，把用得着的话搬到「自定义指令」里。"));
+  head.append(el("b", "", "这几段已经不用了"), el("small", "", "新版本不再发这几段，你改过的写法也就不发了。还想要的话，把用得着的话搬到「人设」或「自定义指令」里。"));
   row.append(head);
   for (const key of keys) {
+    const name = RETIRED_NAMES[key] || key;
+    const value = config.ai.prompts[key];
+    if (!value.trim()) {
+      row.append(el("small", "", `${name}（${RETIRED_EMPTY[key] || "你把它清空了"}）`));
+      continue;
+    }
     const text = el("textarea");
     text.readOnly = true;
-    text.value = config.ai.prompts[key];
-    text.rows = Math.min(8, Math.max(2, text.value.split("\n").length));
-    row.append(el("small", "", RETIRED_NAMES[key] || key), text);
+    text.value = value;
+    text.rows = Math.min(8, Math.max(2, value.split("\n").length));
+    row.append(el("small", "", RETIRED_NOTES[key] ? `${name}（${RETIRED_NOTES[key]}）` : name), text);
   }
   const done = el("button", "", "看过了，删掉它们");
   done.onclick = () => {
@@ -1706,8 +1736,10 @@ function promptPart(p) {
 
 let personas = [];
 /** Shown in an empty persona of the user's own: the parts a character prompt needs.
- *  Only as a placeholder, so none of it reaches the model unless they write it. */
+ *  Only as a placeholder, so none of it reaches the model unless they write it. A new one
+ *  starts empty, for this to show; left so, it chats as the first preset (who the pet is). */
 const NEW_PERSONA =
+  "你是……（它是谁）\n" +
   "内核：（它是谁、图什么，带点反差更好，比如“嘴硬心软，怕被看出来在意”）\n" +
   "说话：（句子长短、语气词、偶尔用的口头禅）\n" +
   "反应：（听你说好事、看你累了、被夸、自己错了时，各是什么样）\n" +
@@ -1733,7 +1765,7 @@ async function initPersonas() {
   $("ai-persona-prompt").oninput = () => {
     const text = $("ai-persona-prompt").value;
     const { custom, preset } = currentPersona();
-    // As with the identity: emptied, or back to the preset, means no rewrite.
+    // Emptied, or back to the preset, means no rewrite.
     if (custom) custom.prompt = text;
     else if (!text.trim() || text.trim() === preset.prompt.trim()) delete config.ai.personaPrompts[preset.id];
     else config.ai.personaPrompts[preset.id] = text;
@@ -1786,7 +1818,7 @@ function showPersonaNote() {
   const empty = !$("ai-persona-prompt").value.trim();
   const edited = !custom && preset.id in config.ai.personaPrompts;
   $("ai-persona-reset").hidden = !!custom || (!edited && !empty);
-  $("ai-persona-note").textContent = !custom && empty ? "空着就按预设的人设" : "";
+  $("ai-persona-note").textContent = !empty ? "" : custom ? "空着就只告诉它是 Clawd" : "空着就按预设的人设";
 }
 
 function addPersona() {

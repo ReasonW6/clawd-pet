@@ -533,6 +533,34 @@ body {
   background: #f1f1f1;
 }
 
+/* Where to open Claude (pet.js, drawClaude): what it is for shows as words, not as code. */
+.perm.claude pre {
+  background: #f8ebdd;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.perm.claude pre::-webkit-scrollbar-thumb {
+  background-color: rgba(43, 43, 43, 0.25);
+}
+
+.perm .keep {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.perm .keep input {
+  margin: 0;
+  accent-color: var(--clawd-deep);
+}
+
 /* ---- a question from Claude (AskUserQuestion), one page per question */
 
 /* Only the options, and then the question, give way when the screen is too short for
@@ -1325,6 +1353,7 @@ body.tight #quota-card {
 .msg.compose .body {
   width: min(264px, calc(var(--chat-w, 300px) - 4px));
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
   padding: 7px 7px 7px 14px;
@@ -1333,6 +1362,117 @@ body.tight #quota-card {
 .msg .text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* ---- files the user gives it, as chips (files.js): over what is typed in the box, and over
+   the words of the message they went with */
+
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  /* Five lines of them, and the top of the next to tell that there is more. */
+  max-height: 148px;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+
+.msg.compose .files {
+  flex: 0 0 100%;
+  min-width: 0;
+  margin: 1px 0 -2px -7px;
+}
+
+.msg.me .files {
+  margin: 1px -5px;
+}
+
+.msg.me .files + .text {
+  margin-top: 5px;
+}
+
+.files .chip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 2px 8px 2px 4px;
+  border: 1px solid #d8a88c;
+  border-radius: 9px;
+  background: #fffdf9;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Only as it comes: the chips are drawn again with every change to the box. */
+.files .chip.fresh {
+  animation: step-in 0.3s cubic-bezier(0.22, 0.8, 0.36, 1) backwards;
+}
+
+/* The start of a long name gives way; its end says what kind of file it is. */
+.files .chip .name {
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+
+.files .chip .name span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.files .chip small {
+  flex: none;
+  color: #94826f;
+  font-size: 11px;
+}
+
+.files .chip.pending .ico {
+  opacity: 0.5;
+}
+
+.files .chip.bad {
+  border-color: var(--bad);
+}
+
+.files .chip.bad small {
+  color: var(--bad);
+}
+
+.files .chip .drop {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-right: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: #94826f;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 15px;
+  cursor: pointer;
+}
+
+.files .chip .drop:hover {
+  background: var(--clawd);
+  color: #fff;
+}
+
+/* Files the message's words named, just put in the box (chat.js, lookNamed). */
+.files .hint {
+  flex: 0 0 100%;
+  color: #94826f;
+  font-size: 11px;
+  line-height: 16px;
 }
 
 .msg.me .text {
@@ -2330,6 +2470,7 @@ body.tight #quota-card {
   .msg .head .now,
   .msg .head .art,
   .msg .step,
+  .files .chip,
   .art g {
     animation: none !important;
   }

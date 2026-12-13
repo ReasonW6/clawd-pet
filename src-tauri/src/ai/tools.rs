@@ -23,6 +23,13 @@ pub const SETTING_TOOL: &str = "change_setting";
 /// is about (memory.rs).
 pub const MEMORY_TOOL: &str = "memory_read";
 
+/// Reading the files the user gave the chat (files.rs). Offered from the start, as the page
+/// reading is.
+pub const FILE_TOOL: &str = "read_file";
+
+/// Handing work on the user's files over to Claude Code (handoff.rs).
+pub const CLAUDE_TOOL: &str = "ask_claude_code";
+
 /// Notes read in one call, at most.
 pub const MAX_NOTES: usize = 5;
 
@@ -47,8 +54,9 @@ pub struct Kit {
     /// has looked, not those from pages either, which a page could list for the model to
     /// pick from (`SEEN`).
     pub links: bool,
-    /// The settings tool (`SETTING_TOOL`).
-    pub setting: bool,
+    /// The tools any model that does tools gets: the settings (`SETTING_TOOL`), the user's
+    /// files (`FILE_TOOL`), Claude Code (`CLAUDE_TOOL`).
+    pub basic: bool,
     /// The tool for reading what it remembers (`MEMORY_TOOL`).
     pub memory: bool,
 }
@@ -103,18 +111,26 @@ fn fetch_input() -> Value {
     })
 }
 
-/// The pet's own web tools offered this round: (name, description, arguments).
-pub fn exa_tools(t: &Target, kit: Kit) -> Vec<(&'static str, &str, Value)> {
+/// The pet's own tools offered this round: (name, description, arguments).
+pub fn own_tools(t: &Target, kit: Kit) -> Vec<(&'static str, &str, Value)> {
     let mut list = Vec::new();
-    if kit.exa {
-        list.push((SEARCH_TOOL, tool_part(&t.edits, "toolSearch"), search_input(kit.deep)));
-        list.push((FETCH_TOOL, tool_part(&t.edits, "toolFetch"), fetch_input()));
-    }
+    let mut add = |offered: bool, name, part, input: fn() -> Value| {
+        if offered {
+            list.push((name, tool_part(&t.edits, part), input()));
+        }
+    };
+    add(kit.exa, SEARCH_TOOL, "toolSearch", if kit.deep { || search_input(true) } else { || search_input(false) });
+    add(kit.exa, FETCH_TOOL, "toolFetch", fetch_input);
+    add(kit.shot, TOOL, "toolLook", || json!({ "type": "object", "properties": {} }));
+    add(kit.basic, SETTING_TOOL, "toolSetting", setting_input);
+    add(kit.basic, FILE_TOOL, "toolFile", file_input);
+    add(kit.basic, CLAUDE_TOOL, "toolClaude", claude_input);
+    add(kit.memory, MEMORY_TOOL, "toolMemory", memory_input);
     list
 }
 
 /// The settings tool's arguments.
-pub fn setting_input() -> Value {
+fn setting_input() -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -125,8 +141,32 @@ pub fn setting_input() -> Value {
     })
 }
 
+/// The file tool's arguments.
+fn file_input() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "path": { "type": "string", "description": "完整路径。" },
+            "offset": { "type": "integer", "minimum": 0, "description": "从第几个字读起，PDF 是从第几页。不填就是从头。" },
+        },
+        "required": ["path"],
+    })
+}
+
+/// The Claude Code tool's arguments.
+fn claude_input() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "task": { "type": "string", "description": "要做什么，最多约 1500 个汉字。" },
+            "folder": { "type": "string", "description": "在哪个文件夹里做，完整路径。" },
+        },
+        "required": ["task"],
+    })
+}
+
 /// The memory tool's arguments.
-pub fn memory_input() -> Value {
+fn memory_input() -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -139,7 +179,7 @@ pub fn memory_input() -> Value {
 impl Kit {
     /// Tools of the pet's own, which the model must be able to call.
     pub fn own(self) -> bool {
-        self.shot || self.exa || self.setting || self.memory
+        self.shot || self.exa || self.basic || self.memory
     }
 }
 

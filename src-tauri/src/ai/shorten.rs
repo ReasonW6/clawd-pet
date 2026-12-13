@@ -5,7 +5,7 @@ use super::fail::{clip, too_long, Fail};
 use super::prompts::{fill, inner};
 use super::target::Target;
 use super::usage::Kind;
-use super::{ask, Turn};
+use super::{ask, files, Turn};
 use serde_json::Value;
 
 /// Only a message longer than this (in characters) is put shorter by itself.
@@ -63,10 +63,17 @@ pub async fn shorten(t: &Target, chat: &[Turn]) -> Result<Option<Vec<Turn>>, Fai
     if lens[..before.len()].iter().sum::<usize>() <= LEAST {
         return Ok(None);
     }
-    let said: Vec<String> = before.iter().map(|h| format!("{}：{}", if h.role == "user" { "用户" } else { "你" }, h.text)).collect();
+    let said: Vec<String> = before.iter().map(said).collect();
     let short = digest(t, &said.join("\n\n"), &question).await?;
     let turn = |role: &str, text: String| Turn { role: role.into(), text, short: true, ..Default::default() };
     Ok(Some(vec![turn("user", "前面聊得太长了，先压缩一下，再接着聊。".into()), turn("assistant", short), asked.clone()]))
+}
+
+/// A turn as it goes into what the model puts shorter: with where the files it came with are,
+/// which the chat then goes on without.
+fn said(h: &Turn) -> String {
+    let files: String = files::paths(&h.files).iter().map(|path| format!("\n（附了文件 {path}）")).collect();
+    format!("{}：{}{files}", if h.role == "user" { "用户" } else { "你" }, h.text)
 }
 
 /// The start and the end of `text`, which stay as they are, with what is in between.

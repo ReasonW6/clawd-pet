@@ -35,10 +35,10 @@ python tools/preview/serve.py           # 在浏览器里打开 ui/ 的页面（
 
 | 改什么 | 看 |
 |---|---|
-| hook、权限请求和问题卡、会话状态、快捷键审批、桌面版的分支会话、Claude 额度：`server.rs` `hooks.rs` `transcript.rs` `hotkeys.rs` `desktop_sessions.rs` `claude_app.rs` `quota.rs`，`ui/sessions.js` `ui/quota.js` | [claude-code.md](docs/dev/claude-code.md) |
-| AI 聊天、提示词、推理档位、记忆、API 密钥：`ai.rs` `ai/` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/thread.js` `ui/steps.js` `ui/markdown.js` | [ai.md](docs/dev/ai.md) |
+| hook、权限请求和问题卡、会话状态、快捷键审批、桌面版的分支会话、把活交给 Claude、Claude 额度：`server.rs` `hooks.rs` `transcript.rs` `hotkeys.rs` `desktop_sessions.rs` `claude_app.rs` `handoff.rs` `quota.rs`，`ui/sessions.js` `ui/quota.js` | [claude-code.md](docs/dev/claude-code.md) |
+| AI 聊天、提示词、读用户给的文件、推理档位、记忆、API 密钥：`ai.rs` `ai/` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/files.js` `ui/thread.js` `ui/steps.js` `ui/markdown.js` | [ai.md](docs/dev/ai.md) |
 | 动画和状态机、前后端的事件、回顾、图鉴：`ui/pet.js` `ui/anims.js` `ui/slug.js`，`recap.rs` `collection.rs` | [pet.md](docs/dev/pet.md) |
-| 窗口、鼠标穿透、靠边和躲边、全屏让开：`main.rs` `edges.rs` `gaze.rs` | [window.md](docs/dev/window.md) |
+| 窗口、鼠标穿透、靠边和躲边、全屏让开、接住拖来的文件：`main.rs` `edges.rs` `gaze.rs` `drops.rs` | [window.md](docs/dev/window.md) |
 | 系统联动、日志、文件读写、卸载、更新、配置：`sysmon.rs` `git.rs` `log.rs` `store.rs` `update.rs` `config.rs` | [system.md](docs/dev/system.md) |
 | CI、发布、预览、动画素材 | [tooling.md](docs/dev/tooling.md) |
 
@@ -52,6 +52,8 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 - prompt、文件内容、回复正文不转发给前端，也不进日志、回顾和记忆的计数。前端要读 hook 的新字段，先加进 `server.rs` 的 `EVENT_FIELDS`。
 - API 密钥不给前端，只发往存它时的地址；HTTP 客户端不跟重定向。
 - 推理档位只用用户选的，没选就不发；代码里不写死任何一档。
+- 提示词只写事实（有哪些工具、什么开着、它记得什么），不写怎么回话：语言、长短、语气、格式只由人设和用户的自定义指令决定。
+- 聊天不自己改文件、跑命令，只交给 Claude Code；任务只填进 Claude 的输入框，由用户按发送。它只能读用户给过的文件。
 
 Rust：
 

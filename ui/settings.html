@@ -144,6 +144,16 @@
             <input type="checkbox" class="switch" data-key="replies" />
           </label>
         </div>
+        <div class="card">
+          <div class="row">
+            <span class="text"><b>在哪边打开 Claude</b><small>聊天里把活交给 Claude Code、右键菜单「打开 Claude」时用。「看情况」：桌面版开着就用它，没开着就问你</small></span>
+            <span class="segmented">
+              <label><input type="radio" name="claude-end" value="" /><span>看情况</span></label>
+              <label><input type="radio" name="claude-end" value="desktop" /><span>桌面版</span></label>
+              <label><input type="radio" name="claude-end" value="cli" /><span>命令行</span></label>
+            </span>
+          </div>
+        </div>
         <div class="card" id="hotkeys-card">
           <label class="row">
             <span class="text"><b>快捷键审批</b><small>气泡出现时按组合键作答，不用碰鼠标</small></span>
@@ -387,10 +397,10 @@
         <h2><a class="back" data-back="ai">‹ AI 聊天</a> 人设与指令</h2>
         <div class="card">
           <div class="row stack">
-            <span class="text"><b>人设</b><small>聊天时的性格和说话风格</small></span>
+            <span class="text"><b>人设</b><small>它是谁、怎么说话，都写在这里</small></span>
             <div id="ai-personas" class="chips personas"></div>
             <input type="text" id="ai-persona-name" class="wide" maxlength="12" placeholder="给这个人设起个名字" spellcheck="false" />
-            <textarea id="ai-persona-prompt" rows="7" spellcheck="false" placeholder="写下它的性格、说话方式、回应方式，还有它绝不会做的事"></textarea>
+            <textarea id="ai-persona-prompt" rows="7" spellcheck="false" placeholder="写下它是谁，它的性格、说话方式、回应方式，还有它绝不会做的事"></textarea>
             <div class="persona-foot">
               <small id="ai-persona-note"></small>
               <button id="ai-persona-reset" class="ghost">恢复默认</button>
@@ -416,7 +426,7 @@
         <div id="prompts-box" hidden>
           <div id="prompts-retired" class="card" hidden></div>
           <div class="prompts-head">
-            <p class="hint">按发给模型的顺序排着，每次聊天只带上当时用得着的几段。花括号里的词会换成当时的内容，清空就不发这一段。</p>
+            <p class="hint">按发给模型的顺序排着，每次聊天只带上当时用得着的几段。这里只说有哪些工具、现在是什么情况，怎么说话只听人设和自定义指令的。花括号里的词会换成当时的内容，清空就不发这一段。</p>
             <button id="prompts-reset" class="ghost" hidden>全部恢复默认</button>
           </div>
           <div id="ai-prompts"></div>

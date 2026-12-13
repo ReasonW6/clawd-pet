@@ -155,14 +155,18 @@ pub struct AiConfig {
     /// What the user wants of the chat in their own words, sent before everything else
     /// (ai/prompts.rs); empty for nothing.
     pub instructions: String,
-    /// Who the pet believes it is, as the user rewrote it before that went to `prompts`
-    /// ("identity"), where the settings page moves it; empty for nothing to move.
+    /// Who the pet believes it is, as the user rewrote it when that was apart from the persona.
+    /// Moved in with the other rewrites no longer sent (`Config::carry_over`).
     pub identity: String,
     /// Who the pet chats as: an id from `ai::PERSONAS`, or of one in `custom_personas`.
     pub persona: String,
     /// Preset personas' prompts as the user rewrote them, by id.
     pub persona_prompts: BTreeMap<String, String>,
     pub custom_personas: Vec<CustomPersona>,
+    /// Personas say who the pet is themselves. Not in a config from before they did, where the
+    /// user's own are still to be given that (`Config::carry_over`).
+    #[serde(default)]
+    pub personas_say_who: bool,
     /// The rest of the chat's prompt as the user rewrote it, by key (ai/prompts.md); empty
     /// leaves that part out, a missing key means the default.
     pub prompts: BTreeMap<String, String>,
@@ -184,14 +188,18 @@ impl Default for AiConfig {
             retries: 3,
             instructions: String::new(),
             identity: String::new(),
-            persona: "default".into(),
+            persona: "plain".into(),
             persona_prompts: BTreeMap::new(),
             custom_personas: Vec::new(),
+            personas_say_who: true,
             prompts: BTreeMap::new(),
             prompt_bases: BTreeMap::new(),
         }
     }
 }
+
+/// Who the pet is, as every preset persona starts (ai/prompts.rs).
+pub const WHO: &str = "你是 Clawd，住在用户电脑桌面上的橙色像素小螃蟹。";
 
 /// What the pet remembers (memory.rs). Only works with the AI chat on as well.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -267,6 +275,9 @@ pub struct Config {
     pub perm_sound: bool,
     /// Show the first line of what Claude says above the pet while it works.
     pub replies: bool,
+    /// Where to open Claude, "desktop" or "cli" (handoff.rs); empty to be asked when it isn't
+    /// clear.
+    pub claude_end: String,
     /// Show how much of the Claude plan's 5-hour and weekly windows is used (quota.rs).
     pub quota: bool,
     pub hotkeys: HotkeyConfig,
@@ -302,6 +313,7 @@ impl Default for Config {
             bubbles: true,
             perm_sound: false,
             replies: true,
+            claude_end: String::new(),
             quota: true,
             hotkeys: HotkeyConfig::default(),
             sleep_enabled: true,
@@ -321,20 +333,61 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Self {
+    /// `presets`: the preset personas' ids and prompts (`ai::PERSONAS`), for one to carry
+    /// over into.
+    pub fn load(path: &Path, presets: &[(&str, &str)]) -> Self {
         let mut config: Self = crate::store::load(path);
-        config.carry_over();
+        // Saved straight away: done again on the next start, it would be done twice.
+        if config.carry_over(presets) {
+            config.save(path);
+        }
         config
     }
 
-    /// Settings kept another way by earlier versions. Emptying the part of the prompt on how
-    /// to note things down ("notes") was how to have memory used and nothing new noted.
-    fn carry_over(&mut self) {
+    /// Settings kept another way by earlier versions; whether there were any. Emptying the part
+    /// of the prompt on how to note things down ("notes") was how to have memory used and
+    /// nothing new noted.
+    fn carry_over(&mut self, presets: &[(&str, &str)]) -> bool {
+        let mut changed = false;
         if self.ai.prompts.get("notes").is_some_and(|t| t.trim().is_empty()) {
             self.memory.learn = false;
             self.ai.prompts.remove("notes");
             self.ai.prompt_bases.remove("notes");
+            changed = true;
         }
+        let identity = std::mem::take(&mut self.ai.identity);
+        changed |= !identity.is_empty();
+        if !identity.trim().is_empty() {
+            self.ai.prompts.entry("identity".into()).or_insert(identity);
+        }
+        if !self.ai.personas_say_who {
+            self.ai.personas_say_who = true;
+            changed = true;
+            // Who it is as the user had it: as it always was, in their words, or (emptied) not
+            // said at all.
+            let who = match self.ai.prompts.get("identity").map(|s| s.trim()) {
+                None => Some(WHO.to_owned()),
+                Some("") => None,
+                Some(who) => Some(who.to_owned()),
+            };
+            let say = |rest: &str| who.as_ref().map_or_else(|| rest.to_owned(), |who| format!("{who}\n{rest}"));
+            // The one it chats as, if it is a preset as it comes: it says who the pet always was.
+            let rewritten = |prompts: &BTreeMap<String, String>, id: &str| prompts.get(id).is_some_and(|p| !p.trim().is_empty());
+            let unwritten = presets.iter().find(|(id, _)| *id == self.ai.persona && !rewritten(&self.ai.persona_prompts, id));
+            let own = self.ai.custom_personas.iter_mut().map(|p| &mut p.prompt);
+            for prompt in own.chain(self.ai.persona_prompts.values_mut()).filter(|p| !p.trim().is_empty()) {
+                *prompt = say(prompt);
+            }
+            if let Some((id, preset)) = unwritten.filter(|_| who.as_deref() != Some(WHO)) {
+                let rest = preset.strip_prefix(WHO).unwrap_or(preset).trim_start_matches('\n');
+                let prompt = say(rest);
+                // Nothing left of one that was only who it is: that is left as it comes.
+                if !prompt.trim().is_empty() {
+                    self.ai.persona_prompts.insert((*id).to_owned(), prompt.trim_end().to_owned());
+                }
+            }
+        }
+        changed
     }
 
     /// Gives back whether it went through.
@@ -347,16 +400,58 @@ impl Config {
 mod tests {
     use super::*;
 
+    const PRESETS: &[(&str, &str)] = &[("plain", WHO), ("cool", "你是 Clawd，住在用户电脑桌面上的橙色像素小螃蟹。\n冷。")];
+
     #[test]
     fn emptying_how_to_note_things_down_meant_noting_nothing_new() {
         let mut c = Config::default();
         c.ai.prompts.insert("notes".into(), " ".into());
-        c.carry_over();
+        c.carry_over(PRESETS);
         assert!(!c.memory.learn && !c.ai.prompts.contains_key("notes"));
         // Rewritten, it is shown to the user as no longer sent.
         let mut c = Config::default();
         c.ai.prompts.insert("notes".into(), "我的写法".into());
-        c.carry_over();
+        c.carry_over(PRESETS);
         assert!(c.memory.learn && c.ai.prompts.contains_key("notes"));
+    }
+
+    #[test]
+    fn who_it_was_is_kept_to_be_shown() {
+        let mut c = Config::default();
+        c.ai.identity = "你是一只猫。".into();
+        c.carry_over(PRESETS);
+        assert!(c.ai.identity.is_empty() && c.ai.prompts["identity"] == "你是一只猫。");
+    }
+
+    #[test]
+    fn personas_the_user_wrote_are_given_who_it_is_once() {
+        let old = r#"{"ai":{"customPersonas":[{"id":"my-1","name":"猫","prompt":"爱睡觉。"},{"id":"my-2","name":"空","prompt":""}],"personaPrompts":{"cool":"话少。"}}}"#;
+        let mut c: Config = serde_json::from_str(old).unwrap();
+        c.carry_over(PRESETS);
+        let given = [c.ai.custom_personas[0].prompt.clone(), c.ai.persona_prompts["cool"].clone()];
+        assert_eq!(given, [format!("{WHO}\n爱睡觉。"), format!("{WHO}\n话少。")]);
+        assert!(c.ai.custom_personas[1].prompt.is_empty());
+        // Saved and loaded again, they stay as they are, as do those of a new user.
+        let mut again: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        again.carry_over(PRESETS);
+        assert!(again.ai.custom_personas[0].prompt == given[0] && Config::default().ai.personas_say_who);
+        // With who it was as they had rewritten it.
+        let mut c: Config = serde_json::from_str(old).unwrap();
+        c.ai.identity = "你是一只猫。".into();
+        c.carry_over(PRESETS);
+        assert_eq!(c.ai.custom_personas[0].prompt, "你是一只猫。\n爱睡觉。");
+        // A preset as it comes, chatted as: it is rewritten to say the same.
+        let old = r#"{"ai":{"persona":"cool","prompts":{"identity":"你是一只猫。"}}}"#;
+        let mut c: Config = serde_json::from_str(old).unwrap();
+        assert!(c.carry_over(PRESETS) && c.ai.persona_prompts["cool"] == "你是一只猫。\n冷。");
+        assert!(!c.carry_over(PRESETS));
+        // Emptied, nothing is said of who it is.
+        let old = r#"{"ai":{"persona":"cool","personaPrompts":{"plain":"慢。"},"prompts":{"identity":""}}}"#;
+        let mut c: Config = serde_json::from_str(old).unwrap();
+        c.carry_over(PRESETS);
+        assert!(c.ai.persona_prompts["plain"] == "慢。" && c.ai.persona_prompts["cool"] == "冷。");
+        // As it always was, a preset as it comes is left as it comes.
+        let mut c: Config = serde_json::from_str(r#"{"ai":{"persona":"cool"}}"#).unwrap();
+        assert!(c.carry_over(PRESETS) && c.ai.persona_prompts.is_empty());
     }
 }

@@ -334,6 +334,7 @@ dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.3",
  "jpeg-encoder",
+ "miniz_oxide 0.9.1",
  "notify",
  "reqwest",
  "rfd",
@@ -343,6 +344,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-updater",
  "windows",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

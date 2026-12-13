@@ -70,7 +70,7 @@
     memory_get: () => ({ met: false, known: 0, days: 0, chats: 0, tasks: 0, milestones: [], notes: [], lastDream: "", lastTidied: 0, portrait: "", portraitDay: "", undo: null }),
     ai_usage: () => ({ month: "", sent: 0, cached: 0, back: 0, kinds: {} }),
     // The real lists are static data in ai.rs, which needs Tauri to build: one made-up
-    // provider and persona stand in, enough for the AI pages to draw.
+    // provider and two personas stand in, enough for the AI pages to draw.
     ai_providers: () => [
       {
         id: "preview",
@@ -90,7 +90,10 @@
         reasoningNote: "",
       },
     ],
-    ai_personas: () => [{ id: "preview", name: "预览人设", prompt: "说话短，爱用颜文字。" }],
+    ai_personas: () => [
+      { id: "plain", name: "默认", prompt: "你是 Clawd，住在用户电脑桌面上的橙色像素小螃蟹。" },
+      { id: "preview", name: "预览人设", prompt: "你是 Clawd，住在用户电脑桌面上的橙色像素小螃蟹。\n说话短，爱用颜文字。" },
+    ],
     ai_prompts: () => prompts,
     ai_keys: () => ({ keys: {} }),
     autostart_get: () => [false, false],
@@ -100,15 +103,27 @@
     git_watch_get: () => false,
     set_peek: () => false,
     open_log: () => true,
+    // Files as ai/files.rs tells of them, by their names alone.
+    ai_files: ({ paths }) =>
+      paths.map((path, i) => {
+        const name = path.split(/[\\/]/).pop();
+        const kind = /\.(png|jpe?g)$/.test(name) ? "picture" : /\.pdf$/.test(name) ? "pdf" : name.includes(".") ? "text" : "folder";
+        const bad = /\.exe$/.test(name);
+        return { id: Date.now() + i, name, path, kind: bad ? "" : kind, size: kind === "folder" ? 0 : 23456, error: bad ? "读不了这种文件" : null };
+      }),
+    ai_picture: () => ({ id: Date.now(), name: "粘贴的图片", path: "粘贴的图片 1", kind: "picture", size: 34567, error: null }),
+    copied_files: () => [],
+    ai_chat: () => "",
     menu_items: () => [
-      { id: "toggle_visible", text: "隐藏桌宠" },
       { id: "random", text: "随机来一段" },
       { id: "peek", text: "躲到屏幕边上" },
       { id: "quiet", text: "安静一小时" },
       null,
       { id: "recap", text: "回顾…" },
+      { id: "claude", text: "打开 Claude" },
       { id: "settings", text: "设置…" },
       null,
+      { id: "toggle_visible", text: "隐藏桌宠" },
       { id: "quit", text: "退出" },
     ],
   };
@@ -143,7 +158,8 @@
     core: { invoke },
     event: { listen, emit: async (e, p) => emit(e, p), emitTo: async (_t, e, p) => emit(e, p) },
     window: { getCurrentWindow: () => win },
-    webview: { getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) },
+    // A test drags files over the pet with __preview.emit("tauri://drag-drop", { type, paths }).
+    webview: { getCurrentWebview: () => ({ onDragDropEvent: (handler) => listen("tauri://drag-drop", handler) }) },
   };
   window.__preview = {
     emit,

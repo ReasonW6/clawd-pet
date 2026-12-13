@@ -13,6 +13,8 @@ const WORDS = {
   look: { head: "正在看屏幕", row: "看一眼屏幕", failed: "没看成屏幕" },
   recall: { head: "正在翻笔记", row: "翻翻笔记", failed: "没翻成笔记" },
   setting: { head: "正在改设置", row: "改设置", failed: "没改成设置" },
+  file: { head: "正在读文件", row: "读文件", failed: "没读成文件" },
+  claude: { head: "要交给 Claude", row: "交给 Claude 去做", failed: "没交给 Claude" },
   shorten: { head: "聊得太长，正在压缩", row: "压缩太长的内容", failed: "没压缩成" },
   retry: { head: "出错了，正在重试", row: "重试", failed: "重试没成" },
 };
@@ -43,7 +45,8 @@ function sites(urls) {
 }
 
 /** What a step was about: what it searched for, the sites it read, the notes it looked up,
- *  the setting it changed (`what`, as the backend tells it). */
+ *  the setting it changed, the file it read, where the work went (`what`, as the backend
+ *  tells it). */
 export function detailOf({ how, what = [], note }) {
   if (note) return note;
   return how === "read" || how === "link" ? sites(what) : what.join("、");
@@ -71,6 +74,9 @@ const INK = {
   T: "#3f6f78", // a screen
   C: "#8fc5c4", // what's on it
   M: "#a79a8c",
+  Y: "#ffe27a", // a folder, the sun
+  F: "#e9ac45",
+  R: "#cc4b37",
 };
 
 const SIZE = 9;
@@ -114,6 +120,15 @@ function sliders(a, b) {
   return [BLANK, knob(a), knob(a, true), knob(a), BLANK, knob(b), knob(b, true), knob(b), BLANK];
 }
 
+/** A page being read: its lines go by, `at` of them gone. */
+function scrolled(at) {
+  const lines = ["LLLWW", "WWWWW", "LLLLW", "WWWWW"];
+  return [".KKKKKKK.", ...Array.from({ length: 7 }, (_, i) => `.K${lines[(i + at) % lines.length]}K.`), ".KKKKKKK."];
+}
+
+/** Clawd, off with something to do. */
+const CLAWD = [".OOOOOOO.", ".OKOOOKO.", "OOKOOOKOO", "OOOOOOOOO", ".OOOOOOO.", ".O.O.O.O.", ".O.O.O.O.", BLANK, BLANK];
+
 const SPARK = [
   [BLANK, BLANK, BLANK, "....O....", "...OOO...", "....O....", BLANK, BLANK, BLANK],
   [BLANK, "....O....", "....O....", "...OOO...", ".OOOOOOO.", "...OOO...", "....O....", "....O....", BLANK],
@@ -152,6 +167,14 @@ const ART = {
     [BLANK, "..OOOOO..", "...OOO...", "....O....", "KKKKKKKKK", "....O....", "...OOO...", "..OOOOO..", BLANK],
   ],
   retry: [TURN, turned(TURN)],
+  file: [scrolled(0), scrolled(1), scrolled(2), scrolled(3)],
+  claude: [moved(CLAWD, 0, 2), CLAWD],
+  // What the user gave it, by kind (files.js).
+  doc: [PAGE],
+  pdf: [redrawn(PAGE, { 5: ".KRRRRRK.", 6: ".KRRRRRK." })],
+  picture: [["KKKKKKKKK", "KBBBBBBBK", "KBYYBBBBK", "KBYYBBBBK", "KBBBBBGBK", "KBGBBGGGK", "KGGGGGGGK", "KGGGGGGGK", "KKKKKKKKK"]],
+  folder: [[BLANK, "FFFF.....", "FFFFFFFFF", "FYYYYYYYF", "FYYYYYYYF", "FYYYYYYYF", "FYYYYYYYF", "FFFFFFFFF", BLANK]],
+  broken: [redrawn(PAGE, { 2: ".KWWWWWK.", 3: ".KRWWWRK.", 4: ".KWRWRWK.", 5: ".KWWRWWK.", 6: ".KWRWRWK.", 7: ".KRWWWRK." })],
   done: [[BLANK, ".......GG", "......GGG", "GG...GGG.", "GGG.GGG..", ".GGGGG...", "..GGG....", "...G.....", BLANK]],
   stopped: [[BLANK, "..MMMMM..", ".MMMMMMM.", ".MMMMMMM.", ".MMMMMMM.", ".MMMMMMM.", ".MMMMMMM.", "..MMMMM..", BLANK]],
 };

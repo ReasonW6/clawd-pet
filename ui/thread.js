@@ -82,11 +82,12 @@ export function trimCount(items, asks, max) {
 export const replyKept = (r) => !r.error && Boolean(r.full?.trim()) && !r.refused && !r.stopped;
 
 /** Whether an open box keeps the chat from closing itself: something typed in it (for a
- *  message being edited, something other than what it said), or the pet has the focus. */
+ *  message being edited, something other than what it said), files in the one for the next
+ *  message, or the pet has the focus. */
 export function boxHolds(box, editing, focused) {
   if (!box) return false;
   const typed = box.input?.value.trim() ?? "";
-  return focused || (box === editing ? typed !== box.words : Boolean(typed));
+  return focused || (box === editing ? typed !== box.words : Boolean(typed || box.files?.length));
 }
 
 // Blocks as markdown.js reads them: a fence has up to 3 spaces before it, or inside a list

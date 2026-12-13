@@ -146,6 +146,9 @@ test("a message being edited holds the chat open only once changed, or with the 
   const next = box("", undefined);
   assert.equal(boxHolds(next, null, false), false);
   assert.equal(boxHolds(box("在打字", undefined), null, false), true);
+  // Files waiting in the box for the next message hold it too.
+  assert.equal(boxHolds({ ...next, files: [{ name: "a.txt" }] }, null, false), true);
+  assert.equal(boxHolds({ ...next, files: [] }, null, false), false);
   assert.equal(boxHolds(null, null, true), false);
 });
 
