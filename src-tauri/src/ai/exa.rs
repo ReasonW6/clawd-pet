@@ -519,14 +519,17 @@ fn lay_out_results(v: &Value, chat: u64, limit: usize) -> Found {
             block += &clip(said.trim(), RESULT_CHARS);
             clip(&block, limit - used)
         };
+        let shows = |block: &str| !url.is_empty() && block.contains(&format!("网址：{url}\n"));
         // The number it would get; it only gets it once its link goes in.
         let mut n = numbered(chat, url, false);
         let mut block = lay(n);
-        let whole = !url.is_empty() && block.contains(&format!("网址：{url}\n"));
+        let mut whole = shows(&block);
         if whole {
             n = number(chat, url);
         } else if n.take().is_some() {
+            // Without the number in front, the link may just fit: the page opens, unnumbered.
             block = lay(None);
+            whole = shows(&block);
         }
         used += block.chars().count();
         // Cut off before its link, the model never saw the page.
@@ -808,6 +811,10 @@ mod tests {
         // Seen once, it keeps its number, but a block cut off before its address shows none.
         let cut = lay_out_results(&json!({ "results": [result("https://c.com/3", "三")] }), 72, 8);
         assert!(cut.sources.is_empty() && !cut.text.contains('['), "{}", cut.text);
+        // Its link fits only without the number in front: unnumbered, the page still opens.
+        let just = lay_out_results(&json!({ "results": [result("https://d.com/4", "四")] }), 72, 27);
+        assert!(just.sources.is_empty() && just.text.contains("网址：https://d.com/4\n"), "{}", just.text);
+        assert_eq!(just.urls, norm("https://d.com/4").into_iter().collect::<Vec<_>>());
     }
 
     #[test]

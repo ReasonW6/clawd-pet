@@ -23,7 +23,7 @@ import { MIN, now, pick, el, clamp } from "./util.js";
 import { cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn } from "./thread.js";
 import { art, headWords, rowWords, detailOf, stateOf, countOf, took, triedLast } from "./steps.js";
 import { chips, mayNameFile, nameOf } from "./files.js";
-import { labels, withLinks } from "./cites.js";
+import { labels, withLinks, spotIn, atSpot } from "./cites.js";
 import { tell, report } from "./trouble.js";
 import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, swapWords, drawSources, drawTrouble } from "./peek.js";
 
@@ -2357,8 +2357,7 @@ function look(at, now = false) {
  *  pointed at more than once). */
 function spotOf(at) {
   const msg = at.closest(".msg");
-  const same = msg ? [...msg.querySelectorAll(".cite")].filter((c) => c.dataset.cites === at.dataset.cites) : [];
-  return { msg, i: same.indexOf(at) };
+  return { msg, i: msg ? spotIn([...msg.querySelectorAll(".cite")], at) : -1 };
 }
 
 /** The card for `at` drawn again, if it is up: there is more to it now. */
@@ -2377,10 +2376,10 @@ const pagesOf = (at) => at.dataset.cites.split(" ").map((n) => chat.sources.get(
  *  one of those for its pages. */
 function sameCite(was) {
   const { msg, i } = was.spot ?? {};
-  if (!msg?.isConnected || i < 0) return null;
-  const now = [...msg.querySelectorAll(".cite")].filter((c) => c.dataset.cites === was.dataset.cites)[i];
+  if (!msg?.isConnected) return null;
+  const now = atSpot([...msg.querySelectorAll(".cite")], was.dataset.cites, i);
   if (now) Object.assign(now, { card: was.card, spot: was.spot });
-  return now || null;
+  return now;
 }
 
 /** A click on what went wrong copies it, the card saying so. */

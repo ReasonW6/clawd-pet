@@ -67,3 +67,9 @@ export function withLinks(text, find) {
     return list ? `（${list.map((s) => `[${siteOf(s.url)}](${s.url})`).join("、")}）` : run;
   });
 }
+
+/** Which of the labels in `all` for the same pages as `at` it is: `-1` when it isn't there. */
+export const spotIn = (all, at) => all.filter((c) => c.dataset.cites === at.dataset.cites).indexOf(at);
+
+/** The `i`th of the labels in `all` for pages `cites`, if there is one. */
+export const atSpot = (all, cites, i) => (i < 0 ? null : (all.filter((c) => c.dataset.cites === cites)[i] ?? null));

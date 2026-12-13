@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const { hostOf, siteOf, label, labels, withLinks } = await import("../ui/cites.js");
+const { hostOf, siteOf, label, labels, withLinks, spotIn, atSpot } = await import("../ui/cites.js");
 
 const window = {};
 new Function("window", "document", readFileSync(new URL("../ui/markdown.js", import.meta.url), "utf8"))(window, {});
@@ -79,4 +79,20 @@ test("copied, the marks are links", () => {
   assert.equal(withLinks("早点去[1][2]。", find), "早点去（[zhihu](https://zhuanlan.zhihu.com/p/1)、[japan-guide](https://www.japan-guide.com/e.html)）。");
   assert.equal(withLinks("`a[1]` 和 a[7]", find), "`a[1]` 和 a[7]");
   assert.equal(withLinks("早点去[1](https://a.com)", find), "早点去[1](https://a.com)");
+});
+
+test("a label drawn again is found again by which of those for the same pages it was", () => {
+  const cite = (cites) => ({ dataset: { cites } });
+  const was = [cite("1"), cite("2"), cite("1"), cite("1 2"), cite("1")];
+  assert.equal(spotIn(was, was[2]), 1);
+  assert.equal(spotIn(was, was[3]), 0);
+  assert.equal(spotIn(was, cite("1")), -1);
+  // The words drawn again: a label for other pages came in before it.
+  const now = [cite("3"), cite("1"), cite("2"), cite("1"), cite("1 2"), cite("1")];
+  assert.equal(atSpot(now, "1", spotIn(was, was[2])), now[3]);
+  assert.equal(atSpot(now, "1 2", 0), now[4]);
+  // Fewer of them now, or none it was: nothing to point at.
+  assert.equal(atSpot(now, "1", 3), null);
+  assert.equal(atSpot(now, "1", -1), null);
+  assert.equal(atSpot([], "1", 0), null);
 });

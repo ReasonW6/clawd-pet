@@ -95,37 +95,52 @@ export function placePeek(same = () => null) {
   if (!card.about.isConnected) card.about = same(card.about);
   const at = card.about?.getBoundingClientRect();
   if (!at?.width) return drop();
-  const off = edges();
   const { offsetWidth: w, offsetHeight: h } = card.el;
-  const [top, bottom] = [off.top + MARGIN, innerHeight - off.bottom - MARGIN];
+  const size = { width: innerWidth, height: innerHeight };
+  const spot = cardSpot({ at, seen: shown(card.about), off: edges(), w, h, ...size });
+  if (!spot) return drop();
+  const { x, above, edge, arrow } = spot;
+  card.el.classList.toggle("under", !above);
+  card.el.style.left = `${x}px`;
+  card.el.style.top = above ? "" : `${edge}px`;
+  card.el.style.bottom = above ? `${innerHeight - edge}px` : "";
+  card.el.style.setProperty("--at", `${arrow}px`);
+  card.el.style.setProperty("--gap", `${GAP}px`);
+}
+
+/** Where a card `w` by `h` goes for a thing at `at` (a rect), seen only between `seen.top` and
+ *  `seen.bottom`, in a window `width` by `height` with `off` of each side off the screen: `x`
+ *  its left; `above` it or under it; `edge`, the side next to the thing, from the top; `arrow`,
+ *  where it points, from the card's left. Nothing when the thing is out of sight. */
+export function cardSpot({ at, seen, off, w, h, width, height }) {
+  const [top, bottom] = [off.top + MARGIN, height - off.bottom - MARGIN];
   // Scrolled out of what it is in, or off the screen: nothing to point at.
-  const seen = shown(card.about);
-  if (at.bottom <= Math.max(seen.top, off.top) || at.top >= Math.min(seen.bottom, innerHeight - off.bottom)) return drop();
+  if (at.bottom <= Math.max(seen.top, off.top) || at.top >= Math.min(seen.bottom, height - off.bottom)) return null;
   // Over it, where there is room: under it the hand is in the way.
   const above = at.top - h >= top || at.top - top > bottom - at.bottom;
   const left = off.left + MARGIN;
   const mid = at.left + Math.min(at.width, 120) / 2;
-  const x = clamp(mid - w / 2, left, Math.max(left, innerWidth - off.right - MARGIN - w));
-  card.el.classList.toggle("under", !above);
-  card.el.style.left = `${x}px`;
+  const x = clamp(mid - w / 2, left, Math.max(left, width - off.right - MARGIN - w));
   // By the edge next to it, so that what changes in the card moves the other one; on the
   // screen all the same.
   const edge = above ? clamp(at.top, top + h, bottom) : clamp(at.bottom, top, Math.max(top, bottom - h));
-  card.el.style.top = above ? "" : `${edge}px`;
-  card.el.style.bottom = above ? `${innerHeight - edge}px` : "";
-  card.el.style.setProperty("--at", `${clamp(mid - x, 16, w - 16)}px`);
-  card.el.style.setProperty("--gap", `${GAP}px`);
+  return { x, above, edge, arrow: clamp(mid - x, 16, w - 16) };
 }
 
 /** The part of the window `node` can be seen in: inside every box round it that cuts off what
  *  goes past it. */
 function shown(node) {
-  let [top, bottom] = [-Infinity, Infinity];
+  const boxes = [];
   for (let up = node.parentElement; up; up = up.parentElement) {
-    if (getComputedStyle(up).overflowY === "visible") continue;
-    const r = up.getBoundingClientRect();
-    [top, bottom] = [Math.max(top, r.top), Math.min(bottom, r.bottom)];
+    if (getComputedStyle(up).overflowY !== "visible") boxes.push(up.getBoundingClientRect());
   }
+  return within(boxes);
+}
+
+/** What is inside all of `boxes` (rects), top to bottom. */
+export function within(boxes) {
+  let [top, bottom] = [-Infinity, Infinity];
+  for (const r of boxes) [top, bottom] = [Math.max(top, r.top), Math.min(bottom, r.bottom)];
   return { top, bottom };
 }
 
