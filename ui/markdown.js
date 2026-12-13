@@ -9,6 +9,9 @@
 // first time one turns up, as MathML: the WebView draws that with the system's math
 // font, so no stylesheet or fonts come with it.
 //
+// Marks that point at pages ("[3]") become labels that open them, where the caller knows
+// the pages (cites.js `labels`).
+//
 // A plain script like the others: it defines window.renderMarkdown.
 
 (function () {
@@ -100,17 +103,17 @@
   }
 
   /**
-   * One line of text, with its marks turned into tags. `kept` is shared with the call
-   * this one is for a link's text in, whose placeholders that text may carry; `inLink`
-   * keeps bare links out of a link's text.
+   * One line of text, with its marks turned into tags. `to`: what renderMarkdown was given
+   * for it. `kept` is shared with the call this one is for a link's text in, whose
+   * placeholders that text may carry; `inLink` keeps bare links out of a link's text.
    */
-  function inline(text, onReady, kept = [], inLink = false) {
+  function inline(text, to, kept = [], inLink = false) {
     // Bits already turned into HTML wait behind a marker that escaping leaves alone
     // (renderMarkdown takes any such marker out of the source first).
     const keep = (html) => `\u0000${kept.push(html) - 1}\u0000`;
     if (text.length > MAX_LINE) return esc(text);
     // A formula with code in it, or a link with a marker in its address, stays text.
-    const formula = (display, test) => (m, tex) => (PLACEHOLDER.test(tex) || (test && !texy(tex)) ? m : keep(math(tex, display, onReady)));
+    const formula = (display, test) => (m, tex) => (PLACEHOLDER.test(tex) || (test && !texy(tex)) ? m : keep(math(tex, display, to.onReady)));
     let s = text;
     // A "`" that is a face's eye, not code: after a mark that isn't Latin or Chinese,
     // before the closing bracket, and with no code open before it on the line, as in
@@ -141,8 +144,17 @@
     s = s.replace(/^(\s*\d*)\\([#+\-.>!])/, (_, lead, c) => lead + keep(esc(c)));
     s = s.replace(/\\([\\`*_{}[\]~|]|!(?=\[))/g, (_, c) => keep(esc(c)));
     const url = String.raw`((?:[^\s()\u0000]|\([^\s()\u0000]*\))+)(?:\s+"[^"\n]*")?\)`;
-    s = s.replace(new RegExp(String.raw`!\[([^\[\]\n]{0,300})\]\(` + url, "g"), (_, alt, href) => keep(link(href, `图片：${alt ? inline(alt, onReady, kept, true) : "（没写名字）"}`)));
-    s = s.replace(new RegExp(String.raw`\[([^\[\]\n]{1,300})\]\(` + url, "g"), (_, label, href) => keep(link(href, inline(label, onReady, kept, true))));
+    s = s.replace(new RegExp(String.raw`!\[([^\[\]\n]{0,300})\]\(` + url, "g"), (_, alt, href) => keep(link(href, `图片：${alt ? inline(alt, to, kept, true) : "（没写名字）"}`)));
+    s = s.replace(new RegExp(String.raw`\[([^\[\]\n]{1,300})\]\(` + url, "g"), (_, label, href) =>
+      // A number for a link's words says nothing: the site's name does.
+      keep(to.cites && /^\d{1,3}$/.test(label) && /^https?:/i.test(href) ? to.cites.link(href) : link(href, inline(label, to, kept, true))),
+    );
+    if (to.cites && !inLink) {
+      s = s.replace(to.cites.run, (run) => {
+        const html = to.cites.draw(run);
+        return html ? keep(html) : run;
+      });
+    }
     if (!inLink) {
       s = s.replace(/<((?:https?:\/\/|mailto:)[^\s<>\u0000]+)>/gi, (_, href) => keep(link(href, esc(href))));
       // Chinese text and full-width punctuation right after a link aren't part of it.
@@ -204,11 +216,11 @@
     return line.slice(i);
   }
 
-  function blocks(lines, onReady, depth = 0) {
+  function blocks(lines, to, depth = 0) {
     let out = "";
     let para = [];
     const flush = () => {
-      if (para.length) out += `<p>${para.map((l) => inline(l, onReady)).join("<br>")}</p>`;
+      if (para.length) out += `<p>${para.map((l) => inline(l, to)).join("<br>")}</p>`;
       para = [];
     };
     for (let i = 0; i < lines.length; i++) {
@@ -226,11 +238,11 @@
         out += `<div class="code"><pre><code>${esc(code.join("\n"))}</code></pre><button class="code-copy" type="button" title="复制代码">${COPY}</button></div>`;
       } else if ((m = MATH_OPEN.exec(line)) && (m = displayMath(lines, i, m))) {
         flush();
-        out += `<div class="math">${math(m.tex, true, onReady)}</div>`;
+        out += `<div class="math">${math(m.tex, true, to.onReady)}</div>`;
         i = m.end;
       } else if ((m = HEADING.exec(line))) {
         flush();
-        out += `<div class="h h${m[1].length}">${inline(headingText(m[2]), onReady)}</div>`;
+        out += `<div class="h h${m[1].length}">${inline(headingText(m[2]), to)}</div>`;
       } else if (RULE.test(line)) {
         flush();
         out += "<hr>";
@@ -239,13 +251,13 @@
         const quoted = [];
         for (; i < lines.length && (m = QUOTE.exec(lines[i])); i++) quoted.push(m[1]);
         i--;
-        out += `<blockquote>${blocks(quoted, onReady, depth + 1)}</blockquote>`;
+        out += `<blockquote>${blocks(quoted, to, depth + 1)}</blockquote>`;
       } else if (depth < MAX_DEPTH && ITEM.test(line)) {
         flush();
-        i = items(lines, i, (html) => (out += html), onReady, depth);
+        i = items(lines, i, (html) => (out += html), to, depth);
       } else if (isTable(line, lines[i + 1] || "")) {
         flush();
-        const cells = (l) => cellsOf(l).map((c) => inline(c.trim().replace(/\\\|/g, "|"), onReady));
+        const cells = (l) => cellsOf(l).map((c) => inline(c.trim().replace(/\\\|/g, "|"), to));
         let t = `<div class="table"><table><thead><tr>${cells(line).map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>`;
         for (i += 2; i < lines.length && lines[i].includes("|"); i++) t += `<tr>${cells(lines[i]).map((c) => `<td>${c}</td>`).join("")}</tr>`;
         i--;
@@ -294,7 +306,7 @@
    * blocks of their own: code, formulas, tables and quotes inside an item stay what
    * they are. A fence inside an item runs to its close whatever is in it.
    */
-  function items(lines, i, emit, onReady, depth) {
+  function items(lines, i, emit, to, depth) {
     const found = [];
     let m;
     for (; i < lines.length; i++) {
@@ -329,12 +341,12 @@
         break;
       }
     }
-    emit(list(found, onReady, depth));
+    emit(list(found, to, depth));
     return i - 1;
   }
 
   /** List items, nested by how far each is indented compared with the one before. */
-  function list(items, onReady, depth) {
+  function list(items, to, depth) {
     let html = "";
     const open = []; // { indent, tag }
     for (const it of items) {
@@ -351,13 +363,14 @@
         html += "</li>";
       }
       // Text right after the marker reads on from it rather than as a paragraph.
-      html += `<li>${blocks(it.lines, onReady, depth + 1).replace(/^<p>([\s\S]*?)<\/p>/, "$1")}`;
+      html += `<li>${blocks(it.lines, to, depth + 1).replace(/^<p>([\s\S]*?)<\/p>/, "$1")}`;
     }
     while (open.length) html += `</li></${open.pop().tag}>`;
     return html;
   }
 
   /** `onReady`: called once if formulas showed as source while KaTeX loads, to draw again.
+   *  `cites`: the marks that point at pages, and their labels (cites.js `labels`).
    *  A NUL in the source would pass for inline()'s marker, so none is let in. */
-  window.renderMarkdown = (src, onReady) => blocks(src.replace(/\u0000/g, "\uFFFD").replace(/\r\n?/g, "\n").split("\n"), onReady);
+  window.renderMarkdown = (src, onReady, cites = null) => blocks(src.replace(/\u0000/g, "\uFFFD").replace(/\r\n?/g, "\n").split("\n"), { onReady, cites });
 })();

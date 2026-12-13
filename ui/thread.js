@@ -226,6 +226,19 @@ export function partsOf(text, steps) {
   return parts;
 }
 
+/** `parts` with the steps taken together where they are of one kind with nothing said in
+ *  between, as `{ steps }`, the first of them standing for them all. Each try of what went
+ *  wrong stays on its own, with what went wrong that time. */
+export function grouped(parts) {
+  const out = [];
+  for (const p of parts) {
+    const last = out.at(-1)?.steps;
+    if (p.step && p.step.how !== "retry" && last?.[0].how === p.step.how) last.push(p.step);
+    else out.push(p.step ? { steps: [p.step] } : p);
+  }
+  return out;
+}
+
 /** Which of `parts` is the answer, -1 when none is: the last thing said, all else being
  *  how it got there. Until the reply has `ended`, only with no step after it yet. */
 export function answerIn(parts, ended) {

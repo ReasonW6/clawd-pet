@@ -1,0 +1,71 @@
+// The labels for the pages a reply points at (ui/cites.js), and in its Markdown
+// (ui/markdown.js, a plain script that only needs a `window`). Run with `npm test`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const { hostOf, siteOf, label, labels, withLinks } = await import("../ui/cites.js");
+
+const window = {};
+new Function("window", "document", readFileSync(new URL("../ui/markdown.js", import.meta.url), "utf8"))(window, {});
+
+const PAGES = [
+  { n: 1, url: "https://zhuanlan.zhihu.com/p/1" },
+  { n: 2, url: "https://www.japan-guide.com/e.html" },
+  { n: 12, url: "https://sports.sina.com.cn/a(b)" },
+];
+const find = (n) => PAGES.find((p) => p.n === n);
+const at = (url) => PAGES.find((p) => p.url === url) ?? { n: 1000, url };
+const draw = (src) => window.renderMarkdown(src, () => {}, labels(find, at));
+const cited = (html) => [...html.matchAll(/data-cites="([\d ]+)"/g)].map((m) => m[1]);
+
+test("a site goes by its name", () => {
+  assert.equal(hostOf("https://www.japan-guide.com/e"), "japan-guide.com");
+  const names = {
+    "https://zhuanlan.zhihu.com/p/1": "zhihu",
+    "https://sports.sina.com.cn/": "sina",
+    "https://www.bbc.co.uk/news": "bbc",
+    "https://github.com/a/b": "github",
+    "https://go.dev/": "go",
+    "http://192.168.1.2:8080/": "192.168.1.2",
+    "http://localhost/": "localhost",
+    "no address": "no address",
+  };
+  for (const [url, name] of Object.entries(names)) assert.equal(siteOf(url), name);
+});
+
+test("marks in a row are one label, for pages there are", () => {
+  assert.deepEqual(cited(draw("早点去[1][2]。")), ["1 2"]);
+  assert.deepEqual(cited(draw("早点去 [1, 2]，人少【12】")), ["1 2", "12"]);
+  assert.deepEqual(cited(draw("- 早点去[1][1]\n- 人少[^2]")), ["1", "2"]);
+  assert.match(draw("早点去[1][2]。"), /早点去<button [^>]*><span>zhihu<\/span><small>\+1<\/small><\/button>。/);
+  // Not one of the pages: something else in brackets, left as it is.
+  assert.equal(draw("a[7] = 1"), "<p>a[7] = 1</p>");
+  assert.deepEqual(cited(draw("`a[1]`，[ ] 待办")), []);
+  assert.deepEqual(cited(draw("```\na[1]\n```")), []);
+});
+
+test("links stay links, but for one with only a number for its words", () => {
+  const html = draw("见[官方指南](https://kyoto.travel/)[2]");
+  assert.match(html, /<a href="https:\/\/kyoto\.travel\/"[^>]*>官方指南<\/a>/);
+  assert.deepEqual(cited(html), ["2"]);
+  assert.deepEqual(cited(draw("早点去[1](https://zhuanlan.zhihu.com/p/1)")), ["1"]);
+  assert.doesNotMatch(draw("早点去[1](javascript:alert)"), /data-cites|href/);
+});
+
+test("without pages to point at, marks are just text", () => {
+  assert.equal(
+    window.renderMarkdown("早点去[1]", () => {}),
+    "<p>早点去[1]</p>",
+  );
+});
+
+test("a site's name is no HTML", () => {
+  assert.doesNotMatch(label([{ n: 1, url: '"><img src=x>' }]), /<img/);
+});
+
+test("copied, the marks are links", () => {
+  assert.equal(withLinks("早点去[1][2]。", find), "早点去（[zhihu](https://zhuanlan.zhihu.com/p/1)、[japan-guide](https://www.japan-guide.com/e.html)）。");
+  assert.equal(withLinks("`a[1]` 和 a[7]", find), "`a[1]` 和 a[7]");
+  assert.equal(withLinks("早点去[1](https://a.com)", find), "早点去[1](https://a.com)");
+});

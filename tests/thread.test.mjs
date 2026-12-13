@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { turnsOf, cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, partsOf, answerIn } = await import("../ui/thread.js");
+const { turnsOf, cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, grouped, partsOf, answerIn } = await import("../ui/thread.js");
 
 const asks = (m) => m.kind === "me";
 const me = (n) => ({ kind: "me", n });
@@ -264,4 +264,13 @@ test("the answer is the last thing said; until it is over, only with no step aft
   assert.equal(answer("", [{ how: "look", at: 0 }], true), undefined);
   // Tools that ran with nothing to show for it still part what was said around them.
   assert.equal(answer("我查一下没查到", [{ how: "round", at: 4 }], true), "没查到");
+});
+
+test("steps of a kind in a row are one, unless something was said in between", () => {
+  const step = (how, at) => ({ how, at });
+  const laid = (text, steps) => grouped(partsOf(text, steps)).map((p) => (p.steps ? `${p.steps[0].how}×${p.steps.length}` : p.text));
+  assert.deepEqual(laid("查到了", [step("search", 0), step("round", 0), step("search", 0), step("read", 0), step("search", 0)]), ["search×2", "read×1", "search×1", "查到了"]);
+  assert.deepEqual(laid("再查查看", [step("search", 0), step("search", 3)]), ["search×1", "再查查", "search×1", "看"]);
+  // Each request that went wrong tells of its own tries.
+  assert.deepEqual(laid("", [step("retry", 0), step("round", 0), step("retry", 0)]), ["retry×1", "retry×1"]);
 });
