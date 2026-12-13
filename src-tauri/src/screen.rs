@@ -21,10 +21,10 @@ pub fn fit(w: f64, h: f64, most: f64) -> (i32, i32) {
 /// A JPEG of BGRA pixels, how see-through they are left aside.
 #[cfg(windows)]
 pub fn jpeg(pixels: &[u8], w: i32, h: i32) -> Result<Vec<u8>, String> {
+    let side = |n: i32| u16::try_from(n).map_err(|_| format!("图太大了：{w}×{h}"));
+    let (w, h) = (side(w)?, side(h)?);
     let mut jpeg = Vec::new();
-    jpeg_encoder::Encoder::new(&mut jpeg, QUALITY)
-        .encode(pixels, w as u16, h as u16, jpeg_encoder::ColorType::Bgra)
-        .map_err(|e| e.to_string())?;
+    jpeg_encoder::Encoder::new(&mut jpeg, QUALITY).encode(pixels, w, h, jpeg_encoder::ColorType::Bgra).map_err(|e| e.to_string())?;
     Ok(jpeg)
 }
 

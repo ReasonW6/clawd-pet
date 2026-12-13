@@ -1492,6 +1492,8 @@ function drawBubble() {
 // `ends`: those there are.
 let claudeAsk = null;
 let claudeAskTimer = null;
+/** Asks so far, for each to draw its own card even when one follows another with the same id. */
+let claudeAsks = 0;
 /** The menu's card goes by itself after this long. */
 const CLAUDE_ASK_MS = 60 * 1000;
 
@@ -1499,11 +1501,12 @@ const CLAUDE_ASK_MS = 60 * 1000;
 const claudeCard = () => (claudeAsk && (claudeAsk.id === undefined || chat?.req === claudeAsk.id) ? claudeAsk : null);
 
 function askClaude(ask) {
-  claudeAsk = ask;
+  claudeAsk = { ...ask, n: ++claudeAsks };
   clearTimeout(claudeAskTimer);
   if (ask.id === undefined) {
     playOnce(ANIMS.chatAsk[0], { force: true, minMs: 2500 });
-    claudeAskTimer = setTimeout(() => claudeAsk === ask && answerClaude(ask, null, false), CLAUDE_ASK_MS);
+    const asked = claudeAsk;
+    claudeAskTimer = setTimeout(() => claudeAsk === asked && answerClaude(asked, null, false), CLAUDE_ASK_MS);
   }
   render();
 }
@@ -1518,7 +1521,7 @@ function answerClaude(ask, end, remember) {
 }
 
 function drawClaude(ask) {
-  const key = `claude-${ask.id ?? "menu"}`;
+  const key = `claude-${ask.id ?? "menu"}-${ask.n}`;
   if (bubbleKey === key) return;
   bubbleKey = key;
   bubble.innerHTML = "";
@@ -1526,7 +1529,9 @@ function drawClaude(ask) {
   const both = ask.ends.length > 1;
   const card = el("div", "perm claude");
   if (ask.task) card.append(el("div", "who", "这件事要交给 Claude Code"));
-  card.append(el("div", "what", both ? "在哪边打开 Claude？" : "Claude 没开着，打开它吗？"));
+  // `check`: the chat read a page or a file, which may have put the task in its mouth.
+  const what = ask.check ? "这次聊天读过网页或文件，交过去之前先看一眼任务" : both ? "在哪边打开 Claude？" : "Claude 没开着，打开它吗？";
+  card.append(el("div", "what", what));
   if (ask.task) card.append(el("pre", "", ask.task));
   const keep = el("label", "keep");
   const box = document.createElement("input");
@@ -1536,9 +1541,11 @@ function drawClaude(ask) {
   actions.append(button("先不了", "deny", () => answerClaude(ask, null, false)));
   // The desktop app last, where the hand goes first.
   for (const end of [...ask.ends].reverse()) {
-    actions.append(button(both ? END_NAMES[end] : "打开", end === ask.ends[0] ? "allow" : "", () => answerClaude(ask, end, box.checked)));
+    actions.append(button(both ? END_NAMES[end] : "打开", end === ask.ends[0] ? "allow" : "", () => answerClaude(ask, end, !ask.check && box.checked)));
   }
-  card.append(keep, actions);
+  // Where it goes is already settled; only this once is asked.
+  if (!ask.check) card.append(keep);
+  card.append(actions);
   bubble.append(card);
   bubble.hidden = false;
 }
@@ -2528,7 +2535,7 @@ function onFileDrag({ type, paths }) {
     return playOnce(pick(ANIMS.fileDrop), { force: true, minMs: 0 });
   }
   playOnce(pick(ANIMS.fileHug), { force: true, minMs: 2500 });
-  toast("接住啦～想让我看看里面写了什么，点这里打开 AI 聊天", { ms: 6000, onClick: () => invoke("open_settings") });
+  toast("接住啦～想让我看看里面写了什么，点这里去设置里打开 AI 聊天", { ms: 6000, onClick: () => invoke("open_settings") });
 }
 
 // ---------------------------------------------------------------- boot

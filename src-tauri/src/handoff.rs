@@ -113,10 +113,12 @@ impl Work {
         if task.is_empty() {
             return Err("没写要 Claude 做什么".into());
         }
-        // Not one on another computer, where just looking tells it who is asking.
-        let local = |f: &str| f.as_bytes().get(1) == Some(&b':') && Path::new(f).is_absolute() && Path::new(f).is_dir();
-        if let Some(folder) = folder.filter(|f| !local(f)) {
-            return Err(format!("这台电脑上没有 {folder} 这个文件夹"));
+        // Not one on another computer, where just looking tells it who is asking. Whether it
+        // is there is looked at only once it goes (`give`): else the model could ask after any
+        // folder just to find out.
+        let local = |f: &str| f.as_bytes().get(1) == Some(&b':') && Path::new(f).is_absolute() && !crate::ai::files::remote(f);
+        if folder.is_some_and(|f| !local(f)) {
+            return Err("folder 要写这台电脑上的完整路径，比如 D:\\项目".into());
         }
         if [End::Desktop, End::Cli].iter().any(|end| link(*end, task, folder).is_none()) {
             return Err("task 太长了，写短一点（最多约 1500 个汉字）".into());
@@ -124,11 +126,14 @@ impl Work {
         Ok(Work { task: task.to_owned(), folder: folder.map(str::to_owned) })
     }
 
-    /// Opens a new session at `end` with it typed in.
-    pub fn give(&self, end: End) {
-        if let Some(link) = link(end, &self.task, self.folder.as_deref()) {
+    /// Opens a new session at `end` with it typed in, in its folder if that is there: whether
+    /// it was, of one it was given.
+    pub fn give(&self, end: End) -> bool {
+        let folder = self.folder.as_deref().filter(|f| Path::new(f).is_dir());
+        if let Some(link) = link(end, &self.task, folder) {
             crate::shell_open(link);
         }
+        folder.is_some() || self.folder.is_none()
     }
 }
 
@@ -179,6 +184,14 @@ mod tests {
         assert!(of(End::Desktop, &"a".repeat(6000), None).is_some() && of(End::Cli, &"a".repeat(6000), None).is_none());
         assert!(Work::new("x", Some(" ")).is_ok() && Work::new(" ", None).is_err());
         assert!(Work::new(&"字".repeat(1800), None).is_err() && Work::new("x", Some("\\\\server\\share")).is_err());
+        assert!(Work::new("x", Some("项目")).is_err());
+    }
+
+    /// Whether a folder is there is found out only by handing work over in it.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_that_isnt_there_is_said_the_same_as_one_that_is() {
+        assert!(Work::new("x", Some("D:\\没有这个文件夹")).is_ok() && Work::new("x", Some("C:\\Windows")).is_ok());
     }
 
     #[cfg(windows)]

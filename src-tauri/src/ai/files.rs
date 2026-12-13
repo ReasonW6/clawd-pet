@@ -12,7 +12,8 @@ use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 /// Characters of a text read at a time, with the message or by the tool.
 pub const READ_CHARS: usize = 20_000;
@@ -31,6 +32,13 @@ const ENTRIES: usize = 200;
 /// Files in one chat, and paths looked for in one message.
 const MAX_GIVEN: usize = 60;
 const MAX_PATHS: usize = 10;
+/// Pictures that go with the chat's messages, at most, the latest first: a request takes 100 at
+/// most at Anthropic, and the tools may add some.
+pub const MAX_PICTURES: usize = 40;
+/// The biggest picture pasted into the chat that is taken, in bytes.
+pub const MAX_PASTED: usize = 50 << 20;
+/// Places on the disk looked at for one path in a message, at most.
+const MAX_LOOKS: usize = 40;
 
 const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "heic", "avif"];
 pub const NO_PICTURES: &str = "现在用的模型不支持看图";
@@ -73,6 +81,8 @@ enum Source {
 struct Given {
     shown: Shown,
     source: Source,
+    /// How big the file was, and when it was last changed, as it was read.
+    stamp: Option<(u64, SystemTime)>,
     content: Result<Content, String>,
     /// Instead of pictures, once a model that takes none was asked (`recognise`).
     words: Option<Result<Content, String>>,
@@ -80,44 +90,72 @@ struct Given {
 
 /// The files of a chat.
 struct Shelf {
-    /// The chat's number.
+    /// The chat's number. They only go up: one opened after another has a bigger one.
     chat: u64,
     files: Vec<Given>,
     /// Which of `ROOMS` they have to fit in.
     room: usize,
+    /// The latest chat that is over; none up to it takes files any more.
+    gone: u64,
 }
 
-static SHELF: Mutex<Shelf> = Mutex::new(Shelf::of(0));
+static SHELF: Mutex<Shelf> = Mutex::new(Shelf::of(0, 0));
 
 impl Shelf {
-    const fn of(chat: u64) -> Shelf {
-        Shelf { chat, files: Vec::new(), room: 0 }
+    const fn of(chat: u64, gone: u64) -> Shelf {
+        Shelf { chat, files: Vec::new(), room: 0, gone }
     }
 
     fn find(&self, id: u64) -> Option<&Given> {
         self.files.iter().find(|g| g.shown.id == id)
     }
+
+    /// Chat number `chat` is the one open, unless it is over or a later one is: whether it is.
+    fn open(&mut self, chat: u64) -> bool {
+        if chat <= self.gone || chat < self.chat {
+            return false;
+        }
+        if chat > self.chat {
+            *self = Shelf::of(chat, self.gone.max(self.chat));
+        }
+        true
+    }
 }
 
-/// Chat number `chat` is the one open; the files of another are gone.
+/// No chat yet, for a test that starts from there.
+#[cfg(test)]
+pub(crate) fn fresh() {
+    *SHELF.locked() = Shelf::of(0, 0);
+}
+
+/// Chat number `chat` is the one open; the files of an earlier one are gone.
 pub fn open(chat: u64) {
-    let mut shelf = SHELF.locked();
-    if shelf.chat != chat {
-        *shelf = Shelf::of(chat);
-    }
+    SHELF.locked().open(chat);
 }
 
 /// Chat number `chat` is over.
 pub fn close(chat: u64) {
     let mut shelf = SHELF.locked();
     if shelf.chat == chat {
-        *shelf = Shelf::of(0);
+        *shelf = Shelf::of(0, shelf.gone.max(chat));
+    } else {
+        shelf.gone = shelf.gone.max(chat.min(shelf.chat));
     }
 }
 
 /// Takes a file or a folder the user gave `chat`, reading how it starts. Waits for the disk.
+/// Given again as it was, it is the one already there.
 pub fn attach(chat: u64, path: &Path) -> Shown {
-    let content = content(path, 0, true);
+    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let stamp = stamp(&real);
+    {
+        let shelf = SHELF.locked();
+        let same = |g: &&Given| matches!(&g.source, Source::At(r) if *r == real) && g.stamp == stamp && stamp.is_some();
+        if let Some(given) = shelf.files.iter().find(same).filter(|_| shelf.chat == chat) {
+            return given.shown.clone();
+        }
+    }
+    let content = content(&real, 0, true);
     let shown = Shown {
         id: 0,
         name: path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy()).into_owned(),
@@ -132,8 +170,13 @@ pub fn attach(chat: u64, path: &Path) -> Shown {
         size: fs::metadata(path).ok().filter(|m| m.is_file()).map_or(0, |m| m.len()),
         error: content.as_ref().err().cloned(),
     };
-    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    put(chat, shown, Source::At(real), content)
+    put(chat, shown, Source::At(real), stamp, content)
+}
+
+/// How big the file at `path` is and when it was last changed; none for a folder.
+fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = fs::metadata(path).ok().filter(|m| m.is_file())?;
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 /// Takes a picture the user pasted into `chat`.
@@ -149,21 +192,29 @@ pub fn paste(chat: u64, picture: Vec<u8>) -> Shown {
         size: picture.len() as u64,
         error: content.as_ref().err().cloned(),
     };
-    put(chat, shown, Source::Pasted(picture), content)
+    put(chat, shown, Source::Pasted(picture), None, content)
 }
 
-/// Puts it on the shelf, with a number to find it by.
-fn put(chat: u64, mut shown: Shown, source: Source, content: Result<Content, String>) -> Shown {
+/// Puts it on the shelf, with a number to find it by. Not for a chat that is over by now, or
+/// one that another opened since (it was read slowly): the files of that one stay.
+fn put(chat: u64, mut shown: Shown, source: Source, stamp: Option<(u64, SystemTime)>, content: Result<Content, String>) -> Shown {
     static IDS: AtomicU64 = AtomicU64::new(1);
     shown.id = IDS.fetch_add(1, Ordering::Relaxed);
-    open(chat);
     let mut shelf = SHELF.locked();
-    if shelf.files.len() >= MAX_GIVEN {
-        shown.error = Some("这次聊天给的文件太多了，重新开一次聊天再给".into());
+    let refused = if !shelf.open(chat) {
+        Some("这次聊天已经关了")
+    } else if shelf.files.len() >= MAX_GIVEN {
+        Some("这次聊天给的文件太多了，重新开一次聊天再给")
+    } else {
+        None
+    };
+    if let Some(why) = refused {
+        shown.error = Some(why.into());
         shown.kind = "";
+        shown.id = 0;
         return shown;
     }
-    shelf.files.push(Given { shown: shown.clone(), source, content, words: None });
+    shelf.files.push(Given { shown: shown.clone(), source, stamp, content, words: None });
     shown
 }
 
@@ -193,14 +244,14 @@ pub fn recognise(ids: &[u64]) {
 }
 
 /// What goes to the model with a message that came with files `ids`: how each starts, and the
-/// pictures among them. `sees`: it takes pictures; if not, the words in them go instead, which
-/// `recognise` has ready.
-pub fn beside(ids: &[u64], sees: bool) -> (String, Vec<String>) {
-    SHELF.locked().beside(ids, sees)
+/// pictures among them, no more than `room` (taken from it). `sees`: it takes pictures; if not,
+/// the words in them go instead, which `recognise` has ready.
+pub fn beside(ids: &[u64], sees: bool, room: &mut usize) -> (String, Vec<String>) {
+    SHELF.locked().beside(ids, sees, room)
 }
 
 impl Shelf {
-    fn beside(&self, ids: &[u64], sees: bool) -> (String, Vec<String>) {
+    fn beside(&self, ids: &[u64], sees: bool, room: &mut usize) -> (String, Vec<String>) {
         let files: Vec<&Given> = ids.iter().filter_map(|id| self.find(*id)).collect();
         let each = READ_CHARS.min(ROOMS[self.room] / files.len().max(1));
         let full = self.room + 1 == ROOMS.len();
@@ -213,9 +264,13 @@ impl Shelf {
             match content {
                 Ok(Content::Pictures { .. }) if !sees => told.push(unread(&g.shown.path, NO_PICTURES)),
                 Ok(Content::Pictures { .. }) if full => told.push(unread(&g.shown.path, "聊天太长，模型装不下图了")),
+                Ok(Content::Pictures { jpegs, .. }) if jpegs.len() > *room => {
+                    told.push(unread(&g.shown.path, "这次聊天的图太多了，这张这次没发"));
+                }
                 Ok(content) => {
                     told.push(tell(&g.shown.path, content, each));
                     if let Content::Pictures { jpegs, .. } = content {
+                        *room -= jpegs.len();
                         pictures.extend(jpegs.iter().cloned());
                     }
                 }
@@ -232,7 +287,7 @@ pub fn less(turns: &[&[u64]]) -> bool {
     let mut shelf = SHELF.locked();
     // With pictures or with the words in them: whichever the model gets is in there.
     let size = |s: &Shelf| {
-        let both = turns.iter().flat_map(|ids| [s.beside(ids, true), s.beside(ids, false)]);
+        let both = turns.iter().flat_map(|ids| [s.beside(ids, true, &mut { usize::MAX }), s.beside(ids, false, &mut 0)]);
         both.map(|(text, pictures)| text.len() + pictures.len() * 1000).sum::<usize>()
     };
     let before = size(&shelf);
@@ -252,31 +307,35 @@ pub fn paths(ids: &[u64]) -> Vec<String> {
 }
 
 /// What the tool reads: `path`, which the user gave or which is in a folder they gave, from
-/// character (or page of a PDF) `from` on. `sees`: the model takes pictures. Waits for the
+/// character (or page of a PDF) `from` on. `given`: the files that went with the user's
+/// messages still in the chat, by number; one taken out before it was sent, or that went with
+/// a message since edited, isn't among them. `sees`: the model takes pictures. Waits for the
 /// disk.
-pub fn read(chat: u64, path: &str, from: usize, sees: bool) -> Result<Content, String> {
+pub fn read(chat: u64, given: &[u64], path: &str, from: usize, sees: bool) -> Result<Content, String> {
     let path = path.trim();
     // By name before anything on the disk is looked up: a path to another computer would tell
     // it who is asking, and whatever the path says.
-    let named = |p: &str| p.replace('/', "\\").to_lowercase();
+    let named = |p: &str| p.replace('/', "\\").trim_end_matches('\\').to_lowercase();
     let within = |g: &Given| {
         let rest = named(path).strip_prefix(&named(&g.shown.path)).map(str::to_owned);
         rest.is_some_and(|rest| rest.is_empty() || (g.shown.kind == "folder" && rest.starts_with('\\')))
     };
-    let given: Vec<PathBuf> = {
+    let mine: Vec<PathBuf> = {
         let shelf = SHELF.locked();
         let real = |g: &Given| match &g.source {
             Source::At(real) => Some(real.clone()),
             Source::Pasted(_) => None,
         };
-        shelf.files.iter().filter(|g| shelf.chat == chat && within(g)).filter_map(real).collect()
+        let usable = |g: &&Given| shelf.chat == chat && given.contains(&g.shown.id) && within(g);
+        shelf.files.iter().filter(usable).filter_map(real).collect()
     };
-    // Then by where it really is: ".." and links lead elsewhere.
-    let path = Path::new(path);
-    if given.is_empty() || !fs::canonicalize(path).is_ok_and(|real| given.iter().any(|g| real.starts_with(g))) {
+    // Then by where it really is: ".." and links lead elsewhere. What is read is what was
+    // looked at, not whatever the path leads to by the time it is read.
+    let real = fs::canonicalize(Path::new(path)).ok().filter(|real| mine.iter().any(|g| real.starts_with(g)));
+    let Some(real) = real else {
         return Err("没有这个文件，或者用户没给过它。只能读用户消息里写了完整路径的、附上来的，和用户给的文件夹里的".into());
-    }
-    content(path, from, sees)
+    };
+    content(&real, from, sees)
 }
 
 /// The file as the model gets it: where it is, what part of it this is, and, of a text, no
@@ -313,7 +372,20 @@ pub fn tell(path: &str, content: &Content, most: usize) -> String {
             format!("<file path=\"{path}\"{part}{short}>\n{}\n</file>", &text[..cut])
         }
         Content::Pictures { .. } => format!("<picture path=\"{path}\" />"),
-        Content::Folder(list) => format!("<folder path=\"{path}\">\n{list}\n</folder>"),
+        Content::Folder(list) => {
+            // Whole lines, as many as there is room for.
+            let mut left = most;
+            let fits = |line: &&str| {
+                let long = line.chars().count() + 1;
+                let fits = long <= left;
+                left = left.saturating_sub(long);
+                fits
+            };
+            let lines: Vec<&str> = list.lines().take_while(fits).collect();
+            let all = list.lines().count();
+            let more = if lines.len() < all { format!("\n……还有 {} 个没列出来", all - lines.len()) } else { String::new() };
+            format!("<folder path=\"{path}\">\n{}{more}\n</folder>", lines.join("\n"))
+        }
     }
 }
 
@@ -352,15 +424,34 @@ fn content(path: &Path, from: usize, sees: bool) -> Result<Content, String> {
         }
         return Ok(Content::Pictures { jpegs: pages.into_iter().map(base64).collect(), from, all });
     }
-    let text = match office::text(&kind, &bytes) {
+    let text = match office_text(&kind, &bytes) {
         Some(text) => text?,
-        None => decode(&bytes).ok_or(UNREADABLE)?,
+        None => Arc::new(decode(&bytes).ok_or(UNREADABLE)?),
     };
     let all = text.chars().count();
     if from > 0 && from >= all {
         return Err(format!("一共只有 {all} 个字"));
     }
     Ok(Content::Text { text: text.chars().skip(from).take(READ_CHARS).collect(), from, all })
+}
+
+/// The text of a Word, Excel or PowerPoint file: as it was taken out the last few times, for the
+/// same file read on from further down (unpacking it again each time takes long).
+fn office_text(kind: &str, bytes: &[u8]) -> Option<Result<Arc<String>, String>> {
+    type Read = (u64, Result<Arc<String>, String>);
+    static READ: Mutex<Vec<Read>> = Mutex::new(Vec::new());
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (kind, bytes).hash(&mut hash);
+    let key = hash.finish();
+    if let Some((_, text)) = READ.locked().iter().find(|(k, _)| *k == key) {
+        return Some(text.clone());
+    }
+    let text = office::text(kind, bytes)?.map(Arc::new);
+    let mut read = READ.locked();
+    read.insert(0, (key, text.clone()));
+    read.truncate(4);
+    Some(text)
 }
 
 /// What a picture has to say: itself, or the words in it.
@@ -456,7 +547,8 @@ fn gb18030(_bytes: &[u8]) -> Option<String> {
 /// The files and folders written out in `text` with their whole path (`D:\a\b.txt`,
 /// `~/b.txt`), which may have spaces in it and other words right after it: the longest there
 /// is. Not one that stops within a name (the folder of a file that isn't there), not a whole
-/// drive, and not one on another computer, where just looking tells it who is asking.
+/// drive, not the user's own folder or one it is in (all they have), and not one on another
+/// computer, where just looking tells it who is asking, nor on a drive that is one.
 fn paths_in(text: &str) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     for line in text.lines() {
@@ -495,6 +587,12 @@ fn path_start(s: &str) -> Option<(usize, Option<PathBuf>)> {
 
 /// The longest start of `said` that is there, as a path, and how much of `said` it is.
 fn longest(said: &str, home: Option<&Path>) -> Option<(PathBuf, usize)> {
+    if remote(said) {
+        return None;
+    }
+    let user = std::env::home_dir();
+    let all_they_have = |path: &Path| user.as_deref().is_some_and(|user| user.starts_with(path));
+    let mut looks = 0;
     let ends = said.char_indices().map(|(i, c)| i + c.len_utf8()).rev().take_while(|end| *end > 2);
     ends.filter(|end| {
         // Not in the middle of a name, as far as can be told.
@@ -514,8 +612,28 @@ fn longest(said: &str, home: Option<&Path>) -> Option<(PathBuf, usize)> {
             None => PathBuf::from(name),
         };
         // A drive on its own has no name.
-        (path.file_name().is_some() && path.exists()).then_some((path, end))
+        if path.file_name().is_none() || all_they_have(&path) {
+            return None;
+        }
+        // Each look may wait for the disk: a long message only has so many.
+        looks += 1;
+        (looks <= MAX_LOOKS && path.exists()).then_some((path, end))
     })
+}
+
+/// Whether the path `said` starts with is on a drive that is another computer's.
+#[cfg(windows)]
+pub fn remote(said: &str) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_REMOTE: u32 = 4;
+    let Some(drive) = said.get(..2).filter(|d| d.ends_with(':')) else { return false };
+    let root: Vec<u16> = format!("{drive}\\").encode_utf16().chain([0]).collect();
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+}
+
+#[cfg(not(windows))]
+pub fn remote(_said: &str) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -561,38 +679,74 @@ mod tests {
     #[test]
     fn only_what_the_user_gave_can_be_read() {
         let _alone = crate::ai::tests::ONE_AT_A_TIME.locked();
+        fresh();
         let dir = Dir::new("given");
         let long = dir.file("长文.txt", "字".repeat(READ_CHARS + 5));
         let inside = dir.file("项目/src/a.rs", "fn main() {}");
         let other = dir.file("别的.txt", "秘密");
         let chat = 7;
         let said = |p: &Path| p.to_string_lossy().into_owned();
+        let room = || usize::MAX;
         let shown = attach(chat, &long);
         assert_eq!((shown.name.as_str(), shown.kind, shown.error.is_none()), ("长文.txt", "text", true));
+        // Given again as it was, it is the same one.
+        assert_eq!(attach(chat, &long).id, shown.id);
         // With the message goes as much as there is room for, and what part that is.
-        let (text, pictures) = beside(&[shown.id], true);
+        let (text, pictures) = beside(&[shown.id], true, &mut room());
         assert!(text.contains(&format!("chars=\"{}\" shown=\"0-{READ_CHARS}\"", READ_CHARS + 5)) && pictures.is_empty());
         // On from there, and no further than it goes.
-        let on = read(chat, &said(&long), READ_CHARS, true).ok().unwrap();
+        let given = [shown.id];
+        let on = read(chat, &given, &said(&long), READ_CHARS, true).ok().unwrap();
         assert!(tell("x", &on, READ_CHARS).ends_with("\n字字字字字\n</file>"));
-        assert!(read(chat, &said(&long), READ_CHARS + 5, true).is_err());
+        assert!(read(chat, &given, &said(&long), READ_CHARS + 5, true).is_err());
+        // Not with a message any more (taken out, or the message edited since).
+        assert!(read(chat, &[], &said(&long), 0, true).is_err());
         // Less of it once the chat is too long for the model, as long as that helps.
-        assert!(less(&[&[shown.id]]) && beside(&[shown.id], true).0.contains("shown=\"0-10000\""));
+        assert!(less(&[&[shown.id]]) && beside(&[shown.id], true, &mut room()).0.contains("shown=\"0-10000\""));
         assert!(less(&[&[shown.id]]) && !less(&[&[shown.id]]));
-        // Not given; in a folder that was; by way of one that was; in another chat.
-        assert!(read(chat, &said(&other), 0, true).is_err());
+        // Not given; in a folder that was, however its name ends; by way of one that was; in
+        // another chat.
         let folder = attach(chat, &dir.0.join("项目"));
-        assert!(folder.kind == "folder" && beside(&[folder.id], true).0.contains("src\\"));
-        assert!(read(chat, &said(&inside), 0, true).is_ok());
-        assert!(read(chat, &said(&dir.0.join("项目/../别的.txt")), 0, true).is_err());
-        assert!(read(chat + 1, &said(&long), 0, true).is_err());
+        let given = [shown.id, folder.id];
+        assert!(read(chat, &given, &said(&other), 0, true).is_err());
+        assert!(folder.kind == "folder" && beside(&[folder.id], true, &mut room()).0.contains("src\\"));
+        assert!(read(chat, &given, &said(&inside), 0, true).is_ok());
+        assert!(read(chat, &given, &said(&dir.0.join("项目/../别的.txt")), 0, true).is_err());
+        assert!(read(chat + 1, &given, &said(&long), 0, true).is_err());
         // One that isn't text says so.
         let bad = attach(chat, &dir.file("a.bin", b"\0\x01"));
         assert!(bad.kind.is_empty() && bad.error.as_deref() == Some(UNREADABLE));
-        assert!(beside(&[bad.id], true).0.contains("error=\""));
-        // Another chat starts with none.
-        attach(chat + 1, &other);
-        assert!(read(chat, &said(&long), 0, true).is_err() && beside(&[shown.id], true).0.is_empty());
+        assert!(beside(&[bad.id], true, &mut room()).0.contains("error=\""));
+        // Another chat starts with none, and an earlier one, read slowly, takes none from it.
+        let next = attach(chat + 1, &other);
+        assert!(read(chat, &given, &said(&long), 0, true).is_err() && beside(&[shown.id], true, &mut room()).0.is_empty());
+        let late = attach(chat, &long);
+        assert!(late.id == 0 && late.error.is_some());
+        assert!(read(chat + 1, &[next.id], &said(&other), 0, true).is_ok());
+        // Nor does one that is over.
+        close(chat + 1);
+        assert!(attach(chat + 1, &other).id == 0);
+    }
+
+    #[test]
+    fn a_folder_named_with_a_separator_at_the_end_is_the_same() {
+        let _alone = crate::ai::tests::ONE_AT_A_TIME.locked();
+        fresh();
+        let dir = Dir::new("ended");
+        let inside = dir.file("项目/a.txt", "a");
+        let chat = 100;
+        let folder = attach(chat, &dir.0.join("项目"));
+        // As the message had it.
+        SHELF.locked().files.last_mut().unwrap().shown.path.push(std::path::MAIN_SEPARATOR);
+        assert!(read(chat, &[folder.id], &inside.to_string_lossy(), 0, true).is_ok());
+        close(chat);
+    }
+
+    #[test]
+    fn a_folder_is_told_in_whole_lines() {
+        let folder = Content::Folder("aaa\nbbb\nccc".into());
+        assert_eq!(tell("d", &folder, 8), "<folder path=\"d\">\naaa\nbbb\n……还有 1 个没列出来\n</folder>");
+        assert_eq!(tell("d", &folder, 100), "<folder path=\"d\">\naaa\nbbb\nccc\n</folder>");
     }
 
     #[test]
@@ -636,6 +790,7 @@ mod tests {
     #[test]
     fn a_pasted_picture_is_given_but_is_no_path() {
         let _alone = crate::ai::tests::ONE_AT_A_TIME.locked();
+        fresh();
         // A 24-bit BMP of one black pixel.
         let mut bmp = b"BM".to_vec();
         for n in [58u32, 0, 54, 40, 1, 1, 1 | 24 << 16, 0, 4, 0, 0, 0, 0] {
@@ -644,9 +799,12 @@ mod tests {
         bmp.resize(58, 0);
         let (first, second) = (paste(77, bmp.clone()), paste(77, bmp));
         assert!(first.kind == "picture" && first.error.is_none() && first.path != second.path);
-        let (told, pictures) = beside(&[first.id, second.id], true);
+        let (told, pictures) = beside(&[first.id, second.id], true, &mut 2);
         assert!(told.contains(&format!("<picture path=\"{}\" />", second.path)) && pictures.len() == 2);
-        assert!(read(77, &first.path, 0, true).is_err());
+        // No more than there is room for.
+        let (told, pictures) = beside(&[first.id, second.id], true, &mut 1);
+        assert!(told.contains("这张没再发") && pictures.len() == 1);
+        assert!(read(77, &[first.id], &first.path, 0, true).is_err());
         assert!(!paste(77, b"nothing".to_vec()).error.unwrap().is_empty());
         close(77);
     }

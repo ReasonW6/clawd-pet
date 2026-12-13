@@ -4,7 +4,7 @@
 //! only drawn.
 
 #[cfg(windows)]
-pub use imp::{page_words, pages, picture, picture_words};
+pub use imp::{page_words, pages, picture, picture_words, serve_written, SERVE_WRITTEN};
 
 /// The words on a page of a PDF.
 pub struct Page {
@@ -16,6 +16,8 @@ pub struct Page {
 #[cfg(windows)]
 mod imp {
     use super::Page;
+    use crate::lock::Locked;
+    use crate::log::OrLog;
     use crate::screen::{fit, jpeg};
     use windows::core::{Interface, GUID, PWSTR};
     use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
@@ -41,6 +43,9 @@ mod imp {
 
     /// What Windows' own search reads PDFs with ("Reader Search Handler", Windows.Data.Pdf.dll).
     const PDF_FILTER: GUID = GUID::from_u128(0x6c337b26_3e38_4f98_813b_fba18bab64f5);
+
+    /// Run with this, the pet only takes the text out of the PDF given it (`serve_written`).
+    pub const SERVE_WRITTEN: &str = "--pdf-text";
 
     /// BGRA pixels, and how wide and high.
     type Pixels = (Vec<u8>, i32, i32);
@@ -82,7 +87,7 @@ mod imp {
     fn words_on(bytes: &[u8], from: usize, room: usize, most: usize) -> windows::core::Result<Option<(Vec<Page>, usize)>> {
         let pdf = open(bytes)?;
         let all = pdf.PageCount()? as usize;
-        let mut written = written(bytes).unwrap_or_default();
+        let mut written = written(bytes);
         // One piece a page; were it not so, there would be no telling whose the words are.
         if written.len() != all {
             written.clear();
@@ -113,11 +118,84 @@ mod imp {
         Ok((!blind).then_some((pages, all)))
     }
 
-    /// The text in a PDF, a piece for each page: empty for one that is only a picture.
-    fn written(bytes: &[u8]) -> windows::core::Result<Vec<String>> {
-        // Safety: plain COM calls. The WinRT ones before this have put the thread in an apartment
-        // (the process-wide one, if it had none).
+    /// The text in a PDF, a piece for each page: empty for one that is only a picture; none if
+    /// it can't be had. As it was taken out the last few times, for the same PDF read on from
+    /// further down.
+    fn written(bytes: &[u8]) -> Vec<String> {
+        use std::hash::{Hash, Hasher};
+        use std::sync::{Arc, Mutex};
+        static KEPT: Mutex<Vec<(u64, Arc<Vec<String>>)>> = Mutex::new(Vec::new());
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hash);
+        let key = hash.finish();
+        if let Some((_, pages)) = KEPT.locked().iter().find(|(k, _)| *k == key) {
+            return pages.to_vec();
+        }
+        let pages = Arc::new(written_apart(bytes).unwrap_or_default());
+        let mut kept = KEPT.locked();
+        kept.insert(0, (key, pages.clone()));
+        kept.truncate(4);
+        pages.to_vec()
+    }
+
+    /// The same by another run of the pet (`serve_written`): the filter is someone else's code
+    /// reading whatever the PDF has in it, and if that goes wrong, only that one goes with it.
+    #[cfg(not(test))]
+    fn written_apart(bytes: &[u8]) -> Result<Vec<String>, String> {
+        use std::io::{Read, Write};
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+            .arg(SERVE_WRITTEN)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let (mut input, mut output) = (child.stdin.take().ok_or("no stdin")?, child.stdout.take().ok_or("no stdout")?);
+        let bytes = bytes.to_vec();
+        // Each on a thread of its own: one that hangs is let go of with the run.
+        std::thread::spawn(move || input.write_all(&bytes).or_log("hand a PDF over"));
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            tell.send(output.read_to_end(&mut said).map(|_| said)).ok();
+        });
+        // How long that has.
+        let said = told.recv_timeout(std::time::Duration::from_secs(30));
+        child.kill().ok(); // done by now, or never to be
+        child.wait().or_log("wait for the PDF text");
+        let said = said.map_err(|_| "taking the text out took too long".to_owned())?.map_err(|e| e.to_string())?;
+        serde_json::from_slice(&said).map_err(|e| e.to_string())
+    }
+
+    /// A test is no pet to run, so it's done here.
+    #[cfg(test)]
+    fn written_apart(bytes: &[u8]) -> Result<Vec<String>, String> {
+        written_here(bytes).map_err(|e| e.to_string())
+    }
+
+    /// What a run with `SERVE_WRITTEN` does: the PDF comes in, the pieces of its text go out.
+    pub fn serve_written() {
+        use std::io::{Read, Write};
+        let mut bytes = Vec::new();
+        if std::io::stdin().read_to_end(&mut bytes).is_err() {
+            return;
+        }
+        let pages = written_here(&bytes).unwrap_or_default();
+        let said = serde_json::to_vec(&pages).unwrap_or_default();
+        std::io::stdout().write_all(&said).ok();
+    }
+
+    /// The same as `written`, done in this run.
+    fn written_here(bytes: &[u8]) -> windows::core::Result<Vec<String>> {
+        // Safety: plain COM calls, in the process-wide apartment, kept for the rest of the run.
         unsafe {
+            static MTA: std::sync::Once = std::sync::Once::new();
+            MTA.call_once(|| {
+                windows::Win32::System::Com::CoIncrementMTAUsage().or_log("join COM's process-wide apartment");
+            });
             let filter: IFilter = CoCreateInstance(&PDF_FILTER, None, CLSCTX_INPROC_SERVER)?;
             let stream = SHCreateMemStream(Some(bytes)).ok_or(E_FAIL)?;
             filter.cast::<IInitializeWithStream>()?.Initialize(&stream, STGM_READ.0)?;
@@ -300,11 +378,16 @@ mod tests {
 
     /// A PDF of three pages, the last on its side, each with its number written on it.
     fn three_pages() -> String {
+        pdf_of(None)
+    }
+
+    /// The same, with nothing written on page `blank`, as on one that was scanned.
+    fn pdf_of(blank: Option<usize>) -> String {
         let page = |n: usize, size: &str| {
             format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 {size}]/Contents {} 0 R/Resources<</Font<</F 9 0 R>>>>>>", n + 5)
         };
         let words = |n: usize| {
-            let draw = format!("BT /F 24 Tf 72 400 Td (This is page {n}) Tj ET");
+            let draw = if blank == Some(n) { String::new() } else { format!("BT /F 24 Tf 72 400 Td (This is page {n}) Tj ET") };
             format!("<</Length {}>>stream\n{draw}\nendstream ", draw.len())
         };
         let objects = [
@@ -352,5 +435,19 @@ mod tests {
         assert_eq!(read(1, 5), ["This is page 1"]);
         assert!(read(4, 100).is_empty());
         assert!(page_words(b"nothing", 1, 100, 0).is_err());
+    }
+
+    #[test]
+    fn a_page_with_no_words_moves_none_of_the_others() {
+        let pdf = pdf_of(Some(2));
+        // None recognised: it stops at the page that has no words, or, with no telling whose
+        // the words are, at the first.
+        let read = |from| {
+            page_words(pdf.as_bytes(), from, 100, 0).unwrap().map(|(pages, _)| pages.into_iter().map(|p| p.text).collect::<Vec<_>>())
+        };
+        let first = read(1).unwrap_or_default();
+        assert!(first.is_empty() || first == ["This is page 1"], "{first:?}");
+        let last = read(3).unwrap_or_default();
+        assert!(last.is_empty() || last == ["This is page 3"], "{last:?}");
     }
 }

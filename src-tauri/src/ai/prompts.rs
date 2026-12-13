@@ -114,8 +114,9 @@ pub const PERSONAS: &[Persona] = &[
 
 /// The persona the pet chats as, with the user's own words where they rewrote it.
 pub fn persona_prompt(ai: &AiConfig) -> String {
+    // One of their own left empty says no more than who the pet is.
     if let Some(mine) = ai.custom_personas.iter().find(|p| p.id == ai.persona) {
-        return mine.prompt.clone();
+        return if mine.prompt.trim().is_empty() { PERSONAS[0].prompt.to_owned() } else { mine.prompt.clone() };
     }
     let preset = PERSONAS.iter().find(|p| p.id == ai.persona).unwrap_or(&PERSONAS[0]);
     // A rewrite left empty means the preset as it is.

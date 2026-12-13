@@ -310,9 +310,16 @@ fn focus_claude(title: Option<String>) {
 }
 
 /// The user said where to open Claude, or not to (`end`): for the work answer `id` wants to
-/// hand over, or with none for the menu's "打开 Claude". `remember`: there from now on.
-#[tauri::command]
-fn claude_answer(id: Option<u64>, end: Option<handoff::End>, remember: bool, app: AppHandle, state: State<AppState>) {
+/// hand over, or with none for the menu's "打开 Claude". `remember`: there from now on. Off
+/// the main thread: remembering it waits for the disk.
+#[tauri::command(async)]
+fn claude_answer(
+    id: Option<u64>,
+    end: Option<handoff::End>,
+    remember: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     if let Some(end) = end.filter(|_| remember) {
         let mut config = state.config.locked().clone();
         config.claude_end = end.name().into();
@@ -326,6 +333,7 @@ fn claude_answer(id: Option<u64>, end: Option<handoff::End>, remember: bool, app
             }
         }
     }
+    Ok(())
 }
 
 /// The system's notification sound, as the user's sound scheme has it (none if it has
@@ -621,7 +629,7 @@ fn ai_files(chat: u64, paths: Vec<PathBuf>, text: String) -> Vec<ai::files::Show
 }
 
 /// The files and folders in the clipboard, pasted into the chat.
-#[tauri::command]
+#[tauri::command(async)]
 fn copied_files() -> Vec<PathBuf> {
     drops::copied()
 }
@@ -632,6 +640,9 @@ fn copied_files() -> Vec<PathBuf> {
 fn ai_picture(request: tauri::ipc::Request) -> Result<ai::files::Shown, String> {
     let chat = request.headers().get("chat").and_then(|v| v.to_str().ok()?.parse().ok()).ok_or("no chat")?;
     let tauri::ipc::InvokeBody::Raw(picture) = request.body() else { return Err("no picture".into()) };
+    if picture.len() > ai::files::MAX_PASTED {
+        return Err("这张图太大了".into());
+    }
     Ok(ai::files::paste(chat, picture.clone()))
 }
 
@@ -1072,7 +1083,11 @@ fn on_menu(app: &AppHandle, id: &str) {
             come_out(app);
             app.emit_to("main", "open-chat", ()).or_log("emit open-chat");
         }
-        "claude" => open_claude(app),
+        // Off the main thread: finding where Claude is waits for the disk.
+        "claude" => {
+            let app = app.clone();
+            std::thread::spawn(move || open_claude(&app));
+        }
         "quiet" => toggle_quiet(app),
         // This week's.
         "recap" => recap::open(app, String::new()),
@@ -1357,6 +1372,11 @@ fn main() {
     if std::env::args().any(|a| a == "--uninstall") {
         return clean_up();
     }
+    // Run only to take the text out of a PDF for the pet that is running.
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(ai::pictures::SERVE_WRITTEN) {
+        return ai::pictures::serve_written();
+    }
     // Before there is a window, whose page would go on without the rest, or a port for Claude
     // Code's hooks to wait on.
     while let Some(file) = std::env::home_dir().and_then(|home| store::held(&home.join(".clawd-pet"))) {
@@ -1454,7 +1474,8 @@ fn main() {
             std::fs::create_dir_all(&data_dir).or_log("create the data folder");
             log::init(&data_dir);
             let config_path = data_dir.join("config.json");
-            let mut cfg = Config::load(&config_path);
+            let presets: Vec<(&str, &str)> = ai::PERSONAS.iter().map(|p| (p.id, p.prompt)).collect();
+            let mut cfg = Config::load(&config_path, &presets);
             secrets::load_bindings(&data_dir);
             if cfg.sys.folders.is_none() {
                 cfg.sys.folders = Some(default_folders(&handle));

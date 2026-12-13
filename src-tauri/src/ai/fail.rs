@@ -327,12 +327,15 @@ pub fn rejects_search(f: &Fail, model: &str) -> bool {
 }
 
 /// A model that doesn't take images turns down a request carrying one, and says so. One
-/// too long for the model may count the images in.
+/// too long for the model may count the images in, and one that takes images turns down too
+/// many, or too big a one: neither means it takes none.
 pub fn rejects_images(f: &Fail) -> bool {
+    const TOO_MUCH: &[&str] = &["too many", "too large", "exceed", "maximum", "max ", "at most", "limit", "太多", "太大", "超过", "上限"];
     match f {
         Fail::Status(code, msg) if turned_down(*code) && !too_long(f) => {
             let m = msg.to_lowercase();
-            ["image", "vision", "multimodal", "multi-modal", "图片", "图像"].iter().any(|w| m.contains(w))
+            let said = ["image", "vision", "multimodal", "multi-modal", "图片", "图像"].iter().any(|w| m.contains(w));
+            said && !TOO_MUCH.iter().any(|w| m.contains(w))
         }
         _ => false,
     }
@@ -408,6 +411,12 @@ mod tests {
             assert!(!refuses_tools(&status(msg), "m") && !rejects_images(&status(msg)), "{msg}");
         }
         assert!(too_long(&Fail::Status(413, String::new())));
+        // Taking images, just not so many of them.
+        for msg in ["messages: Number of images exceeds maximum of 100", "Too many images in request. Max is 50.", "图片数量超过上限"]
+        {
+            assert!(!rejects_images(&status(msg)), "{msg}");
+        }
+        assert!(rejects_images(&status("This model does not support image input")));
         for msg in ["max_tokens must be at most 8192", "this model does not support tools", "Invalid effort level"] {
             assert!(!too_long(&status(msg)), "{msg}");
         }

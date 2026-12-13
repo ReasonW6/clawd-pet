@@ -32,6 +32,9 @@ function about(f) {
   return f.kind === "folder" ? "文件夹" : sizeText(f.size);
 }
 
+/** The files whose chips have been drawn. */
+const SHOWN = new WeakSet();
+
 const DRAWN = { text: "doc", picture: "picture", pdf: "pdf", folder: "folder" };
 
 /** The chips for `files`; null when there are none. `drop`, if they can be taken out: called
@@ -41,6 +44,9 @@ export function chips(files, drop = null) {
   const box = el("div", "files");
   for (const f of files) {
     const chip = el("span", "chip");
+    // Pops in once, not each time the row is drawn again.
+    chip.classList.toggle("fresh", !SHOWN.has(f));
+    SHOWN.add(f);
     chip.classList.toggle("bad", Boolean(f.error));
     chip.classList.toggle("pending", Boolean(f.pending));
     chip.title = [f.path, f.error].filter(Boolean).join("\n");

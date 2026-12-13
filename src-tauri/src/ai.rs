@@ -32,7 +32,7 @@ mod exa;
 mod fail;
 pub mod files;
 mod office;
-mod pictures;
+pub mod pictures;
 mod prompts;
 mod providers;
 mod shorten;
@@ -658,7 +658,7 @@ async fn converse(
                 (SETTING_TOOL | FILE_TOOL | CLAUDE_TOOL, _, _) if !basic => Err("现在用不了这个工具".into()),
                 (FILE_TOOL, _, _) if read + files::PICTURE_CHARS > files::TURN_CHARS => Err("这一轮读得够多了，用读到的回答吧".into()),
                 (FILE_TOOL, _, _) => {
-                    let r = read_file(app, id, chat, &call.input, sees).await;
+                    let r = read_file(app, id, chat, history, &call.input, sees).await;
                     read += match &r {
                         Ok(Output::Text(s)) => s.chars().count(),
                         Ok(Output::Pictures(_, jpegs)) => jpegs.len() * files::PICTURE_CHARS,
@@ -668,7 +668,9 @@ async fn converse(
                 }
                 (CLAUDE_TOOL, _, _) if handed => Err("这一轮已经交给过 Claude 一次了".into()),
                 (CLAUDE_TOOL, _, _) => {
-                    let r = hand_over(app, id, &call.input).await;
+                    // What it read may have put the task in its mouth: the user looks first.
+                    let wary = looked || shots > 0 || calls > 0 || read > 0 || out.online;
+                    let r = hand_over(app, id, &call.input, wary).await;
                     handed = r.is_ok();
                     r.map(Output::Text)
                 }
@@ -710,8 +712,9 @@ async fn converse(
     Ok(Ended { refused: false, outside: true })
 }
 
-/// What `FILE_TOOL` gives back. `sees`: the model takes pictures.
-async fn read_file(app: &AppHandle, id: u64, chat: u64, input: &Value, sees: bool) -> Result<Output, String> {
+/// What `FILE_TOOL` gives back, of the files that went with the messages in `history`. `sees`:
+/// the model takes pictures.
+async fn read_file(app: &AppHandle, id: u64, chat: u64, history: &[Turn], input: &Value, sees: bool) -> Result<Output, String> {
     let path = input["path"].as_str().unwrap_or("").trim().to_owned();
     if path.is_empty() {
         return Err("没写要读哪个文件，path 写完整路径".into());
@@ -722,7 +725,8 @@ async fn read_file(app: &AppHandle, id: u64, chat: u64, input: &Value, sees: boo
     };
     emit(app, id, "file", path.rsplit(['\\', '/']).next().unwrap_or(&path));
     let asked = path.clone();
-    let content = match tauri::async_runtime::spawn_blocking(move || files::read(chat, &asked, from, sees)).await {
+    let given: Vec<u64> = history.iter().flat_map(|h| h.files.iter().copied()).collect();
+    let content = match tauri::async_runtime::spawn_blocking(move || files::read(chat, &given, &asked, from, sees)).await {
         Ok(content) => content,
         Err(e) => Err(e.to_string()),
     };
@@ -745,28 +749,36 @@ static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
 /// What the user said of opening Claude for answer `id` ("claude-ask"): where, or not at all.
 pub fn answer_claude(id: u64, end: Option<End>) {
     if let Some((_, tell)) = ASKED.locked().take_if(|(asked, _)| *asked == id) {
-        // Closed since: nobody waits for it any more.
-        let _ = tell.try_send(end);
+        // Fails only once the chat is closed, and then nobody waits for it any more.
+        tell.try_send(end).ok();
     }
 }
 
 /// Hands the work in `input` over to Claude Code (`CLAUDE_TOOL`), once the user has said where
-/// if that isn't clear. Gives back what became of it.
-async fn hand_over(app: &AppHandle, id: u64, input: &Value) -> Result<String, String> {
+/// if that isn't clear. `wary`: the chat read something someone else wrote (a page, a file, the
+/// screen), so the user sees the task first wherever it goes. Gives back what became of it.
+async fn hand_over(app: &AppHandle, id: u64, input: &Value, wary: bool) -> Result<String, String> {
     // Before the user is asked anything: the model can still put it right.
     let work = handoff::Work::new(input["task"].as_str().unwrap_or(""), input["folder"].as_str())?;
     let chosen = End::parse(&app.state::<crate::AppState>().config.locked().claude_end);
     let way = tauri::async_runtime::spawn_blocking(move || handoff::way(chosen)).await.map_err(|e| e.to_string())?;
-    let end = match way {
+    // Where it may go, and whether the user is asked: as the way to it says, or, settled as
+    // it is, only to look the task over (`check`).
+    let (ends, check) = match way {
         Way::Nowhere => {
             emit(app, id, "claude-fail", "没找到 Claude");
             return Err("这台电脑上没装 Claude 桌面版，也没装命令行版".into());
         }
-        Way::To(end) => end,
-        Way::Ask(ends) => {
+        Way::To(end) if !wary => (vec![end], None),
+        Way::To(end) => (vec![end], Some(true)),
+        Way::Ask(ends) => (ends, Some(false)),
+    };
+    let end = match check {
+        None => ends[0],
+        Some(check) => {
             let (tell, mut told) = tauri::async_runtime::channel(1);
             *ASKED.locked() = Some((id, tell));
-            emit(app, id, "claude-ask", json!({ "ends": ends, "task": input["task"] }));
+            emit(app, id, "claude-ask", json!({ "ends": ends, "task": input["task"], "check": check }));
             match told.recv().await.flatten() {
                 Some(end) => end,
                 None => {
@@ -776,12 +788,13 @@ async fn hand_over(app: &AppHandle, id: u64, input: &Value) -> Result<String, St
             }
         }
     };
-    work.give(end);
+    let in_folder = work.give(end);
     emit(app, id, "claude", end);
-    Ok(match end {
-        End::Desktop => "任务填进 Claude 桌面版的新会话了，用户在那边按发送才会开始。".into(),
-        End::Cli => "打开了一个终端窗口，任务填进 Claude Code 了，用户在那边按回车才会开始。".into(),
-    })
+    let done = match end {
+        End::Desktop => "任务填进 Claude 桌面版的新会话了，用户在那边按发送才会开始。",
+        End::Cli => "打开了一个终端窗口，任务填进 Claude Code 了，用户在那边按回车才会开始。",
+    };
+    Ok(if in_folder { done.into() } else { format!("{done}给的文件夹不在，是在 Claude 默认的地方开的。") })
 }
 
 /// What a chat is answered with, the same for all of it.
@@ -872,11 +885,13 @@ pub async fn ask_after(ai: &AiConfig, last: &Last, history: &[Turn], ask: &str) 
 }
 
 /// The chat as the model gets it: each message with the files it came with and what goes after
-/// it. `sees`: the model takes pictures.
+/// it. `sees`: the model takes pictures, no more of them than `files::MAX_PICTURES`, the latest
+/// first.
 fn chat_messages(wire: Wire, history: &[Turn], sees: bool) -> Vec<Value> {
-    let message = |h: &Turn| {
+    let mut room = files::MAX_PICTURES;
+    let mut message = |h: &Turn| {
         let role = if h.role == "user" { "user" } else { "assistant" };
-        let (files, jpegs) = files::beside(&h.files, sees);
+        let (files, jpegs) = files::beside(&h.files, sees, &mut room);
         if h.text.trim().is_empty() && files.is_empty() {
             return None;
         }
@@ -890,7 +905,9 @@ fn chat_messages(wire: Wire, history: &[Turn], sees: bool) -> Vec<Value> {
         blocks.push(json!({ "type": "text", "text": text }));
         Some(json!({ "role": role, "content": blocks }))
     };
-    history.iter().filter_map(message).collect()
+    let mut msgs: Vec<Value> = history.iter().rev().filter_map(&mut message).collect();
+    msgs.reverse();
+    msgs
 }
 
 /// Whether the provider's search may open links this turn: only one the user just sent, in a
@@ -1453,6 +1470,7 @@ data: [DONE]
     #[test]
     fn files_go_along_with_the_message() {
         let _alone = ONE_AT_A_TIME.locked();
+        files::fresh();
         let mut context = crate::context();
         context.config_mut().app.windows.clear();
         let app = tauri::Builder::default().any_thread().build(context).unwrap();

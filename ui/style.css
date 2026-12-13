@@ -537,8 +537,9 @@ body {
 .perm.claude pre {
   background: #f8ebdd;
   color: var(--ink);
-  font: 12px/1.5 inherit;
   font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .perm.claude pre::-webkit-scrollbar-thumb {
@@ -1389,7 +1390,7 @@ body.tight #quota-card {
   margin-top: 5px;
 }
 
-.chip {
+.files .chip {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1406,41 +1407,45 @@ body.tight #quota-card {
   cursor: default;
   user-select: none;
   -webkit-user-select: none;
+}
+
+/* Only as it comes: the chips are drawn again with every change to the box. */
+.files .chip.fresh {
   animation: step-in 0.3s cubic-bezier(0.22, 0.8, 0.36, 1) backwards;
 }
 
 /* The start of a long name gives way; its end says what kind of file it is. */
-.chip .name {
+.files .chip .name {
   display: flex;
   min-width: 0;
   white-space: pre;
 }
 
-.chip .name span:first-child {
+.files .chip .name span:first-child {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.chip small {
+.files .chip small {
   flex: none;
   color: #94826f;
   font-size: 11px;
 }
 
-.chip.pending .ico {
+.files .chip.pending .ico {
   opacity: 0.5;
 }
 
-.chip.bad {
+.files .chip.bad {
   border-color: var(--bad);
 }
 
-.chip.bad small {
+.files .chip.bad small {
   color: var(--bad);
 }
 
-.chip .drop {
+.files .chip .drop {
   flex: none;
   width: 16px;
   height: 16px;
@@ -1450,13 +1455,23 @@ body.tight #quota-card {
   border-radius: 50%;
   background: none;
   color: #94826f;
-  font: 14px/15px inherit;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 15px;
   cursor: pointer;
 }
 
-.chip .drop:hover {
+.files .chip .drop:hover {
   background: var(--clawd);
   color: #fff;
+}
+
+/* Files the message's words named, just put in the box (chat.js, lookNamed). */
+.files .hint {
+  flex: 0 0 100%;
+  color: #94826f;
+  font-size: 11px;
+  line-height: 16px;
 }
 
 .msg.me .text {
@@ -2407,7 +2422,7 @@ body.tight #quota-card {
   .msg .head .now,
   .msg .head .art,
   .msg .step,
-  .chip,
+  .files .chip,
   .art g {
     animation: none !important;
   }

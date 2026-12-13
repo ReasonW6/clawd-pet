@@ -1489,6 +1489,11 @@ const PROMPT_NOW = {
   webLocked: () => false,
 };
 
+/** What was done for the user with their rewrite of a part no longer sent, if anything. */
+const RETIRED_NOTES = {
+  identity: "已经替你写进了当时用的人设和你改过的人设的开头，不用再搬",
+};
+
 /** What parts that are no longer sent were called, for showing the user's rewrites of them. */
 const RETIRED_NAMES = {
   notes: "怎么记事",
@@ -1610,7 +1615,8 @@ function showRetired() {
     text.readOnly = true;
     text.value = config.ai.prompts[key];
     text.rows = Math.min(8, Math.max(2, text.value.split("\n").length));
-    row.append(el("small", "", RETIRED_NAMES[key] || key), text);
+    const name = RETIRED_NAMES[key] || key;
+    row.append(el("small", "", RETIRED_NOTES[key] ? `${name}（${RETIRED_NOTES[key]}）` : name), text);
   }
   const done = el("button", "", "看过了，删掉它们");
   done.onclick = () => {
@@ -1721,7 +1727,7 @@ function promptPart(p) {
 let personas = [];
 /** Shown in an empty persona of the user's own: the parts a character prompt needs.
  *  Only as a placeholder, so none of it reaches the model unless they write it. A new one
- *  starts with what the first preset says: who the pet is. */
+ *  starts empty, for this to show; left so, it chats as the first preset (who the pet is). */
 const NEW_PERSONA =
   "你是……（它是谁）\n" +
   "内核：（它是谁、图什么，带点反差更好，比如“嘴硬心软，怕被看出来在意”）\n" +
@@ -1802,11 +1808,11 @@ function showPersonaNote() {
   const empty = !$("ai-persona-prompt").value.trim();
   const edited = !custom && preset.id in config.ai.personaPrompts;
   $("ai-persona-reset").hidden = !!custom || (!edited && !empty);
-  $("ai-persona-note").textContent = !custom && empty ? "空着就按预设的人设" : "";
+  $("ai-persona-note").textContent = !empty ? "" : custom ? "空着就只告诉它是 Clawd" : "空着就按预设的人设";
 }
 
 function addPersona() {
-  const p = { id: `my-${Date.now().toString(36)}`, name: "新人设", prompt: personas[0].prompt };
+  const p = { id: `my-${Date.now().toString(36)}`, name: "新人设", prompt: "" };
   config.ai.customPersonas.push(p);
   config.ai.persona = p.id;
   showPersona();

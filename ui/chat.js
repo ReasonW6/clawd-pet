@@ -445,10 +445,11 @@ function fillCompose(m, text, files = []) {
 
 /** Whether what is in box `m` can be sent: words, or files that could be read, once all of
  *  them have been. */
-const ready = (m) => !m.files.some((f) => f.pending) && Boolean(m.input.value.trim() || m.files.some((f) => f.kind));
+const ready = (m) => !m.checking && !m.files.some((f) => f.pending) && Boolean(m.input.value.trim() || m.files.some((f) => f.kind));
 
-/** The files in box `m`, over what is typed. */
-function drawFiles(m) {
+/** The files in box `m`, over what is typed. `named`: some just came from what is typed, and
+ *  are said to have. */
+function drawFiles(m, named = false) {
   m.body.querySelector(".files")?.remove();
   const drop = (f) => {
     m.files = m.files.filter((x) => x !== f);
@@ -456,6 +457,7 @@ function drawFiles(m) {
     layoutChat();
   };
   const row = chips(m.files, drop);
+  if (row && named) row.append(el("div", "hint", "消息里提到的文件附上了，看过再按一次发送"));
   if (row) m.body.prepend(row);
   m.body.querySelector(".send").disabled = !ready(m);
 }
@@ -478,8 +480,11 @@ async function pasteFiles(pictures) {
   const paths = await invoke("copied_files").catch(() => []);
   if (paths.length) return takeFiles(paths);
   if (!pictures.length) return take([{ name: "粘贴的内容" }], async () => [{ error: "不是文件也不是图片" }]);
+  const seq = chat?.seq;
   for (const picture of pictures) {
     const bytes = new Uint8Array(await picture.arrayBuffer());
+    // Closed meanwhile: the rest go with it, rather than opening another.
+    if (seq !== undefined && chat?.seq !== seq) return;
     await take([{ name: "粘贴的图片" }], async (seq) => [await invoke("ai_picture", bytes, { headers: { chat: String(seq) } })]);
   }
 }
@@ -543,8 +548,10 @@ function editMsg(m) {
   chat.stack = chat.stack.filter((x) => x.kind !== "compose");
   m.kind = "compose";
   m.el.classList.replace("me", "compose");
-  // Those its words name are looked for again as it is sent.
-  fillCompose(m, m.words, m.gave.filter((f) => !f.named));
+  // Those its words named stay, to be taken out like any other; words changed are looked
+  // through again as it is sent.
+  fillCompose(m, m.words, [...m.gave]);
+  m.checked = m.words;
   layoutChat();
   reveal(m);
   focusCompose(m).then(() => m.input?.setSelectionRange(m.words.length, m.words.length));
@@ -554,6 +561,8 @@ function editMsg(m) {
 /** Esc in a message being edited: it goes back to what it said. */
 function endEdit(m) {
   chat.editing = null;
+  // Given while it was being edited: they wait for the next box rather than going.
+  chat.held.push(...m.files.filter((f) => !m.gave.includes(f)));
   m.kind = "me";
   m.el.classList.replace("compose", "me");
   m.input = null;
@@ -562,7 +571,7 @@ function endEdit(m) {
   // The box for the next message is back as it was before the edit: on show, or unseen,
   // waiting for the first key typed.
   chat.attended = document.hasFocus();
-  if (chat.hadBox) openCompose();
+  if (chat.hadBox || chat.held.length) openCompose();
   else if (chat.attended && !chat.standby) openCompose(true);
   pet.render();
 }
@@ -648,6 +657,9 @@ function sendChat(m) {
   if (chatEl.classList.contains("away")) return;
   const text = m.input.value.trim();
   if (!ready(m) || chat.phase === "waiting" || chat.phase === "typing") return;
+  // Files and folders its words name go with it, but only once they are in the box to see,
+  // and to take out: it is sent with the next press.
+  if (mayNameFile(text) && m.checked !== text) return lookNamed(m, text);
   // Sent with the pet in front: typing on after the reply carries on the chat, as long
   // as the focus stays.
   chat.attended = true;
@@ -707,23 +719,27 @@ function sendChat(m) {
   pet.render();
 }
 
-/** Message `m` goes to the model, as `asked` in the chat's history, once the files its words
- *  name have been read. */
+/** Looks for the files and folders the words `text` in box `m` name, and puts those not
+ *  there yet in the box. With none new, it goes; otherwise the user sees them first. */
+async function lookNamed(m, text) {
+  const { seq } = chat;
+  m.checking = true;
+  drawFiles(m);
+  const named = await invoke("ai_files", { chat: seq, paths: [], text }).catch(() => []);
+  m.checking = false;
+  m.checked = text;
+  if (chat?.seq !== seq || !m.input) return;
+  const fresh = named.filter((f) => !m.files.some((x) => (f.id && x.id === f.id) || (x.path && x.path === f.path)));
+  m.files.push(...fresh.map((f) => ({ ...f, named: true })));
+  drawFiles(m, fresh.length > 0);
+  layoutChat();
+  if (!fresh.length && m.input.value.trim() === text) sendChat(m);
+}
+
+/** Message `m` goes to the model, as `asked` in the chat's history. */
 async function ask(m, asked) {
   const id = chat.req;
   chat.reading = asked.files.length > 0;
-  if (mayNameFile(asked.text)) {
-    const named = await invoke("ai_files", { chat: chat.seq, paths: [], text: asked.text }).catch(() => null);
-    if (chat?.req !== id) return; // closed, or stopped, meanwhile
-    if (named?.length) {
-      m.gave = [...m.gave, ...named.map((f) => ({ ...f, named: true }))];
-      asked.files = idsOf(m.gave);
-      chat.reading = true;
-      drawSent(m);
-      layoutChat();
-      pet.render();
-    }
-  }
   // What is in them may be in any reply from here on, also once this message has gone from
   // what is sent along.
   if (chat.reading) chat.looked = true;
@@ -1178,9 +1194,10 @@ function finishReply(r) {
   chat.phase = "idle";
   // Typing straight away carries on the chat, unless the focus went elsewhere at any
   // point since the message was sent, or text in the reply is being selected.
-  // Files dropped meanwhile bring the box up.
+  // Files dropped meanwhile bring the box up, on show, wherever the focus is: dropping them
+  // from Explorer doesn't bring the pet forward.
   const free = getSelection().isCollapsed && !chat.standby && !chat.editing;
-  if (free && document.hasFocus() && (chat.attended || chat.held.length)) openCompose(true);
+  if (free && (chat.held.length || (document.hasFocus() && chat.attended))) openCompose(true);
   // Stopped for an edit of its message, which stays up, as it was, if the edit is let go.
   // Not answered, it stays up too, over the error, to be tried again.
   const asked = chat.stack.find((m) => m.kind === "me");
@@ -1769,7 +1786,8 @@ export function tidyChat(t) {
   // An open box counts only while something is typed in it (a message being edited:
   // changed) or the pet has focus: opened and then clicked away from, it would hold the
   // chat open forever.
-  if (chat.phase !== "idle" || boxHolds(composing(), chat.editing, document.hasFocus())) chat.quietSince = t;
+  // Files given and waiting for a box hold it too.
+  if (chat.phase !== "idle" || chat.held.length || boxHolds(composing(), chat.editing, document.hasFocus())) chat.quietSince = t;
   else if (t - chat.quietSince >= CHAT_IDLE_MS) closeChat();
 }
 

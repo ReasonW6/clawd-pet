@@ -2,12 +2,20 @@
 //! which only the text is taken, with a line for each paragraph or row.
 
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
+use std::cell::Cell;
 
-/// One file of the zip unpacked, at most.
+/// One file of the zip unpacked, at most, and all of them together: a small zip can unpack to
+/// far more than that (a "zip bomb").
 const MAX_PART: usize = 64 * 1024 * 1024;
+const MAX_UNPACKED: usize = 128 * 1024 * 1024;
+/// Characters taken out of a file, at most: more than anyone reads through with the tool.
+const MAX_TEXT: usize = 2_000_000;
 /// Cells left empty before one that isn't, at most, kept as tabs.
 const MAX_GAP: usize = 100;
 const BROKEN: &str = "这个文件打不开，可能坏了或者加了密";
+const TOO_BIG: &str = "这个文件解开以后太大了，读不了";
+/// Put after text that stops short of the end of the file.
+const CUT: &str = "\n……（后面太长，没有读）";
 
 /// The text of a file with extension `kind`; None when it isn't one of these.
 pub fn text(kind: &str, bytes: &[u8]) -> Option<Result<String, String>> {
@@ -17,7 +25,13 @@ pub fn text(kind: &str, bytes: &[u8]) -> Option<Result<String, String>> {
         "pptx" | "pptm" => slides,
         _ => return None,
     };
-    Some(Zip::new(bytes).and_then(|zip| read(&zip)).ok_or_else(|| BROKEN.into()))
+    let Some(zip) = Zip::new(bytes) else { return Some(Err(BROKEN.into())) };
+    Some(match read(&zip) {
+        Some(text) if zip.over.get() => Ok(text + CUT),
+        Some(text) => Ok(text),
+        None if zip.over.get() => Err(TOO_BIG.into()),
+        None => Err(BROKEN.into()),
+    })
 }
 
 fn word(zip: &Zip) -> Option<String> {
@@ -25,15 +39,13 @@ fn word(zip: &Zip) -> Option<String> {
 }
 
 fn slides(zip: &Zip) -> Option<String> {
-    let all: Vec<String> =
-        zip.numbered("ppt/slides/slide").into_iter().map(|(n, xml)| format!("# 第 {n} 页\n{}", paragraphs(&xml))).collect();
-    (!all.is_empty()).then(|| all.join("\n\n"))
+    zip.each("ppt/slides/slide", |n, xml| format!("# 第 {n} 页\n{}", paragraphs(xml)))
 }
 
 fn sheets(zip: &Zip) -> Option<String> {
     // The words in cells, kept apart from the sheets, which have their numbers.
     let mut shared: Vec<String> = Vec::new();
-    for tag in tags(&zip.part("xl/sharedStrings.xml").unwrap_or_default()) {
+    for tag in visible(tags(&zip.part("xl/sharedStrings.xml").unwrap_or_default())) {
         match (tag.name, tag.closes) {
             ("si", false) => shared.push(String::new()),
             ("t", false) => {
@@ -44,25 +56,27 @@ fn sheets(zip: &Zip) -> Option<String> {
             _ => {}
         }
     }
-    let all: Vec<String> =
-        zip.numbered("xl/worksheets/sheet").into_iter().map(|(n, xml)| format!("# 工作表 {n}\n{}", rows(&xml, &shared))).collect();
-    (!all.is_empty()).then(|| all.join("\n\n"))
+    zip.each("xl/worksheets/sheet", |n, xml| format!("# 工作表 {n}\n{}", rows(xml, &shared)))
 }
 
 /// A sheet's rows as lines, with tabs between their cells.
 fn rows(xml: &str, shared: &[String]) -> String {
     let mut out = String::new();
     // What the cell holds ("s": the number of one of `shared`), its column, and the column
-    // the line has got to; the first is 1.
-    let (mut kind, mut column, mut at) = ("", 1, 1);
-    for tag in tags(xml) {
+    // the line has got to; the first is 1. A cell that doesn't say its column is the one after
+    // the cell before it.
+    let (mut kind, mut column, mut at) = ("", 0, 1);
+    for tag in visible(tags(xml)) {
         match (tag.name, tag.closes) {
-            ("row", false) => at = 1,
+            ("row", false) => (at, column) = (1, 0),
             ("row", true) => out.push('\n'),
             ("c", false) => {
                 kind = tag.attribute("t");
                 let letters = tag.attribute("r").bytes().take_while(u8::is_ascii_alphabetic).take(3);
-                column = letters.fold(0, |n, b| n * 26 + (b & 31) as usize).max(1);
+                column = match letters.fold(0, |n, b| n * 26 + (b & 31) as usize) {
+                    0 => column + 1,
+                    n => n,
+                };
             }
             // Its value, or the words in it; how it was worked out ("f") is left out.
             ("v" | "t", false) => {
@@ -84,21 +98,46 @@ fn rows(xml: &str, shared: &[String]) -> String {
 /// What is written in a document, a line for each paragraph.
 fn paragraphs(xml: &str) -> String {
     let mut out = String::new();
-    for tag in tags(xml) {
+    for tag in visible(tags(xml)) {
         match (tag.name, tag.closes) {
             ("t", false) => out.push_str(&plain(tag.text)),
             ("tab", false) => out.push('\t'),
             ("p", true) | ("br" | "cr", false) => out.push('\n'),
+            // An empty paragraph, written as one tag.
+            ("p", false) if tag.empty => out.push('\n'),
             _ => {}
         }
     }
     out.trim_end().to_owned()
 }
 
+/// What is in these isn't part of the text: how to read the words above them (`rPh` in a
+/// sheet, `rt` of ruby in a document), where tab stops are (`tabs`, whose `tab`s are no tabs),
+/// and the same again for programs that can't show the way it is drawn (`Fallback`).
+const UNSEEN: &[&str] = &["rPh", "rt", "tabs", "Fallback"];
+
+/// The tags not inside one of `UNSEEN`.
+fn visible<'a>(tags: impl Iterator<Item = Tag<'a>>) -> impl Iterator<Item = Tag<'a>> {
+    let mut within = 0usize;
+    tags.filter(move |tag| {
+        if UNSEEN.contains(&tag.name) && !tag.empty {
+            if tag.closes {
+                within = within.saturating_sub(1);
+            } else {
+                within += 1;
+            }
+            return false;
+        }
+        within == 0
+    })
+}
+
 /// A tag of the XML, its name without its namespace, and the text right after it.
 struct Tag<'a> {
     name: &'a str,
     closes: bool,
+    /// Opens and closes at once (`<w:p/>`).
+    empty: bool,
     attributes: &'a str,
     text: &'a str,
 }
@@ -120,9 +159,10 @@ impl<'a> Tag<'a> {
 fn tags(xml: &str) -> impl Iterator<Item = Tag<'_>> {
     xml.split('<').skip(1).filter_map(|piece| {
         let (tag, text) = piece.split_once('>')?;
+        let empty = tag.ends_with('/');
         let (name, attributes) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
         let bare = name.trim_start_matches('/').trim_end_matches('/');
-        Some(Tag { name: bare.rsplit(':').next().unwrap_or(bare), closes: name.starts_with('/'), attributes, text })
+        Some(Tag { name: bare.rsplit(':').next().unwrap_or(bare), closes: name.starts_with('/'), empty, attributes, text })
     })
 }
 
@@ -163,6 +203,9 @@ struct Entry<'a> {
 struct Zip<'a> {
     bytes: &'a [u8],
     files: Vec<Entry<'a>>,
+    /// How much more may be unpacked, and whether something was left packed for want of it.
+    left: Cell<usize>,
+    over: Cell<bool>,
 }
 
 fn half(bytes: &[u8], at: usize) -> Option<usize> {
@@ -193,28 +236,56 @@ impl<'a> Zip<'a> {
             });
             at += 46 + name + extra + comment;
         }
-        Some(Zip { bytes, files })
+        Some(Zip { bytes, files, left: Cell::new(MAX_UNPACKED), over: Cell::new(false) })
     }
 
+    /// The file `name` unpacked, as long as there is room for it.
     fn part(&self, name: &str) -> Option<String> {
         let Entry { how, at, len, .. } = *self.files.iter().find(|f| f.name == name)?;
         // Its name is written again before it, with something of its own after that.
         let start = at + 30 + half(self.bytes, at + 26)? + half(self.bytes, at + 28)?;
         let packed = self.bytes.get(start..start.checked_add(len)?)?;
+        let room = MAX_PART.min(self.left.get());
         let bytes = match how {
-            0 => packed.to_vec(),
-            8 => decompress_to_vec_with_limit(packed, MAX_PART).ok()?,
+            0 if packed.len() <= room => packed.to_vec(),
+            8 => match decompress_to_vec_with_limit(packed, room) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    self.over.set(self.over.get() || e.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput);
+                    return None;
+                }
+            },
+            0 => {
+                self.over.set(true);
+                return None;
+            }
             _ => return None,
         };
+        self.left.set(self.left.get() - bytes.len());
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// The files called `start`, a number and ".xml", in the order of their numbers.
-    fn numbered(&self, start: &str) -> Vec<(u32, String)> {
-        let number = |f: &Entry| f.name.strip_prefix(start)?.strip_suffix(".xml")?.parse().ok();
-        let mut all: Vec<u32> = self.files.iter().filter_map(number).collect();
+    /// The text of the files called `start`, a number and ".xml", made by `say` with each
+    /// number, in the order of the numbers; each number once. Until it is long enough, or
+    /// there is no more room to unpack them.
+    fn each(&self, start: &str, say: impl Fn(u32, &str) -> String) -> Option<String> {
+        let number = |f: &Entry<'a>| Some((f.name.strip_prefix(start)?.strip_suffix(".xml")?.parse::<u32>().ok()?, f.name));
+        let mut all: Vec<(u32, &str)> = self.files.iter().filter_map(number).collect();
         all.sort_unstable();
-        all.into_iter().filter_map(|n| Some((n, self.part(&format!("{start}{n}.xml"))?))).collect()
+        all.dedup_by_key(|(n, _)| *n);
+        let mut out: Vec<String> = Vec::new();
+        let mut long = 0;
+        for (n, name) in all {
+            if long > MAX_TEXT {
+                self.over.set(true);
+                break;
+            }
+            let Some(xml) = self.part(name) else { continue };
+            let text = say(n, &xml);
+            long += text.len();
+            out.push(text);
+        }
+        (!out.is_empty()).then(|| out.join("\n\n"))
     }
 }
 
@@ -286,5 +357,38 @@ mod tests {
         let (a, b, j) = (slide("一"), slide("二"), slide("十"));
         let show = zip(&[("ppt/slides/slide10.xml", &j), ("ppt/slides/slide2.xml", &b), ("ppt/slides/slide1.xml", &a)]);
         assert_eq!(text("pptx", &show).unwrap().unwrap(), "# 第 1 页\n一\n\n# 第 2 页\n二\n\n# 第 10 页\n十");
+        // A number written two ways is one slide.
+        let twice = zip(&[("ppt/slides/slide1.xml", &a), ("ppt/slides/slide01.xml", &b)]);
+        assert_eq!(text("pptx", &twice).unwrap().unwrap(), "# 第 1 页\n一");
+    }
+
+    #[test]
+    fn what_is_not_part_of_the_text_is_left_out() {
+        let doc = concat!(
+            r#"<w:document><w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>甲</w:t></w:r></w:p><w:p/>"#,
+            r#"<w:p><w:ruby><w:rt><w:r><w:t>hàn</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>汉</w:t></w:r></w:rubyBase></w:ruby></w:p>"#,
+            r#"<w:p><mc:AlternateContent><mc:Choice><w:t>框</w:t></mc:Choice><mc:Fallback><w:t>框</w:t></mc:Fallback></mc:AlternateContent></w:p></w:document>"#
+        );
+        assert_eq!(text("docx", &zip(&[("word/document.xml", doc)])).unwrap().unwrap(), "甲\n\n汉\n框");
+        let strings = "<sst><si><t>漢字</t><rPh sb=\"0\" eb=\"2\"><t>カンジ</t></rPh></si></sst>";
+        let sheet =
+            r#"<worksheet><sheetData><row><c t="s"><v>0</v></c><c><v>2</v></c><c r="E1"><v>5</v></c></row></sheetData></worksheet>"#;
+        let book = zip(&[("xl/sharedStrings.xml", strings), ("xl/worksheets/sheet1.xml", sheet)]);
+        assert_eq!(text("xlsx", &book).unwrap().unwrap(), "# 工作表 1\n漢字\t2\t\t\t5");
+    }
+
+    #[test]
+    fn a_file_that_unpacks_to_too_much_is_read_only_so_far() {
+        // Each sheet small packed, big unpacked: together more than may be unpacked.
+        let big = format!("<worksheet><sheetData><row><c><v>1</v></c></row></sheetData>{}</worksheet>", " ".repeat(MAX_PART - 100));
+        let names: Vec<String> = (1..=3).map(|n| format!("xl/worksheets/sheet{n}.xml")).collect();
+        let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), big.as_str())).collect();
+        // Packed, every one of them.
+        let packed: Vec<(&str, &str)> = files.iter().flat_map(|f| [*f, ("skip", "")]).collect();
+        let read = text("xlsx", &zip(&packed)).unwrap().unwrap();
+        assert!(read.starts_with("# 工作表 1\n1\n\n# 工作表 2\n1") && read.ends_with(CUT) && !read.contains("工作表 3"), "{read}");
+        // Nothing at all: too big, not broken.
+        let one = format!("<w:document>{}</w:document>", " ".repeat(MAX_PART + 1));
+        assert_eq!(text("docx", &zip(&[("word/document.xml", &one)])).unwrap(), Err(TOO_BIG.into()));
     }
 }
