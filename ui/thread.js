@@ -1,5 +1,5 @@
-// How the chat's bubbles (chat.js) group into turns, and what looking back through them
-// and editing an earlier message do to them. No page state in here.
+// How the chat's bubbles (chat.js) group into turns, what editing an earlier message does
+// to them, and where looking back through them stays. No page state in here.
 
 /** The bubbles of a chat, oldest first, as turns: a question with its reply, or a bubble
  *  on its own (what the pet opened with). `asks`: whether a bubble is the user's. */
@@ -14,22 +14,27 @@ export function turnsOf(items, asks) {
 }
 
 /**
- * The turn on show after one step back (`dir` -1) or on (1) from `at`, the turn on show,
- * or null while following the chat as it goes. `count`: how many turns there are;
- * `whole`: following the chat already shows all of the last one, so stepping back from
- * there skips it, and stepping on onto it goes back to following. Undefined: no further
- * that way.
+ * How far back a chat being looked back through is after its bubbles changed size, so that
+ * what is being read stays where it is on the screen. `was` and `is`: where each bubble lay
+ * and lies along the chat, as `{ m, near, far }`, the px from its newest end to the bubble's
+ * nearer and farther edge; `back`: how far from that end the view starts, `view` px long;
+ * `below`: the chat goes down from the pet, newest on top, rather than up from it.
+ *
+ * The bubble at the top of the view keeps its top edge: what comes in or opens up further
+ * down doesn't move it. With its top out of view and how the reply got to its answer folding
+ * up there (`folding`, the bubble), it keeps where the answer starts instead (`seam`, px from
+ * the chat's newest end as well).
  */
-export function stepTurn(at, dir, count, whole) {
-  if (at === null) {
-    if (dir > 0) return undefined;
-    const k = count - (whole ? 2 : 1);
-    return k >= 0 ? k : undefined;
-  }
-  const k = at + dir;
-  if (k < 0) return undefined;
-  if (k >= count || (whole && k === count - 1)) return null;
-  return k;
+export function keepPlace(was, is, back, view, below, folding = null) {
+  const seen = was.filter((s) => s.far > back && s.near < back + view);
+  if (!seen.length) return back;
+  const top = seen.reduce((a, s) => (s.near < a.near === below ? s : a));
+  const now = is.find((s) => s.m === top.m);
+  if (!now) return back;
+  const cut = below ? top.near < back : top.far > back + view;
+  const bySeam = top.m === folding && cut && top.seam !== undefined && now.seam !== undefined;
+  const at = (s) => (bySeam ? s.seam : below ? s.near : s.far);
+  return back + at(now) - at(top);
 }
 
 /**
@@ -69,18 +74,6 @@ export function boxHolds(box, editing, focused) {
   if (!box) return false;
   const typed = box.input?.value.trim() ?? "";
   return focused || (box === editing ? typed !== box.words : Boolean(typed));
-}
-
-/**
- * Whether a turn of the wheel `dy`, coming while the wheel rests after a step, is still
- * the coast of the flick that stepped, `last` being the turn before it. A touchpad's coast
- * dies away: each turn the same way as the last and smaller, down to a few px at the end.
- * A mouse wheel's notches are all the same size, and a finger sliding on slowly comes in
- * turns now bigger, now smaller, so neither is held up past the first turn that isn't.
- */
-export function wheelHolds(dy, last) {
-  if (!dy || Math.sign(dy) !== Math.sign(last)) return false;
-  return Math.abs(dy) < Math.abs(last) || Math.abs(dy) <= 2;
 }
 
 // Blocks as markdown.js reads them: a fence has up to 3 spaces before it, or inside a list
