@@ -8,7 +8,8 @@ use std::cell::Cell;
 /// far more than that (a "zip bomb").
 const MAX_PART: usize = 64 * 1024 * 1024;
 const MAX_UNPACKED: usize = 128 * 1024 * 1024;
-/// Characters taken out of a file, at most: more than anyone reads through with the tool.
+/// Text taken out of a file, in bytes, at most: more than anyone reads through with the tool.
+/// Checked as it is put together, since a few words a sheet points to many times are many.
 const MAX_TEXT: usize = 2_000_000;
 /// Cells left empty before one that isn't, at most, kept as tabs.
 const MAX_GAP: usize = 100;
@@ -35,11 +36,17 @@ pub fn text(kind: &str, bytes: &[u8]) -> Option<Result<String, String>> {
 }
 
 fn word(zip: &Zip) -> Option<String> {
-    Some(paragraphs(&zip.part("word/document.xml")?))
+    let mut out = Text::new(MAX_TEXT);
+    paragraphs(&zip.part("word/document.xml")?, &mut out);
+    zip.over.set(zip.over.get() || out.cut);
+    Some(out.done())
 }
 
 fn slides(zip: &Zip) -> Option<String> {
-    zip.each("ppt/slides/slide", |n, xml| format!("# 第 {n} 页\n{}", paragraphs(xml)))
+    zip.each("ppt/slides/slide", |n, xml, out| {
+        out.push(&format!("# 第 {n} 页\n"));
+        paragraphs(xml, out);
+    })
 }
 
 fn sheets(zip: &Zip) -> Option<String> {
@@ -56,20 +63,56 @@ fn sheets(zip: &Zip) -> Option<String> {
             _ => {}
         }
     }
-    zip.each("xl/worksheets/sheet", |n, xml| format!("# 工作表 {n}\n{}", rows(xml, &shared)))
+    zip.each("xl/worksheets/sheet", |n, xml, out| {
+        out.push(&format!("# 工作表 {n}\n"));
+        rows(xml, &shared, out);
+    })
+}
+
+/// Text put together, no longer than the room it was given; what doesn't fit is left out.
+struct Text {
+    out: String,
+    room: usize,
+    /// Whether something was left out.
+    cut: bool,
+}
+
+impl Text {
+    fn new(room: usize) -> Text {
+        Text { out: String::new(), room, cut: false }
+    }
+
+    fn push(&mut self, s: &str) {
+        let fits = self.room.saturating_sub(self.out.len());
+        if s.len() <= fits {
+            self.out.push_str(s);
+            return;
+        }
+        let end = (0..=fits).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0);
+        self.out.push_str(&s[..end]);
+        self.cut = true;
+    }
+
+    /// The text, without what is blank at its end.
+    fn done(mut self) -> String {
+        self.out.truncate(self.out.trim_end().len());
+        self.out
+    }
 }
 
 /// A sheet's rows as lines, with tabs between their cells.
-fn rows(xml: &str, shared: &[String]) -> String {
-    let mut out = String::new();
+fn rows(xml: &str, shared: &[String], out: &mut Text) {
     // What the cell holds ("s": the number of one of `shared`), its column, and the column
     // the line has got to; the first is 1. A cell that doesn't say its column is the one after
     // the cell before it.
     let (mut kind, mut column, mut at) = ("", 0, 1);
     for tag in visible(tags(xml)) {
+        if out.cut {
+            return;
+        }
         match (tag.name, tag.closes) {
             ("row", false) => (at, column) = (1, 0),
-            ("row", true) => out.push('\n'),
+            ("row", true) => out.push("\n"),
             ("c", false) => {
                 kind = tag.attribute("t");
                 let letters = tag.attribute("r").bytes().take_while(u8::is_ascii_alphabetic).take(3);
@@ -81,34 +124,34 @@ fn rows(xml: &str, shared: &[String]) -> String {
             // Its value, or the words in it; how it was worked out ("f") is left out.
             ("v" | "t", false) => {
                 let gap = column.saturating_sub(at).min(MAX_GAP);
-                out.extend(std::iter::repeat_n('\t', gap));
+                out.push(&"\t".repeat(gap));
                 at = at.max(column);
                 let said = plain(tag.text);
                 match kind {
-                    "s" => out.push_str(said.trim().parse().ok().and_then(|i: usize| shared.get(i)).map_or("", String::as_str)),
-                    _ => out.push_str(&said),
+                    "s" => out.push(said.trim().parse().ok().and_then(|i: usize| shared.get(i)).map_or("", String::as_str)),
+                    _ => out.push(&said),
                 }
             }
             _ => {}
         }
     }
-    out.trim_end().to_owned()
 }
 
 /// What is written in a document, a line for each paragraph.
-fn paragraphs(xml: &str) -> String {
-    let mut out = String::new();
+fn paragraphs(xml: &str, out: &mut Text) {
     for tag in visible(tags(xml)) {
+        if out.cut {
+            return;
+        }
         match (tag.name, tag.closes) {
-            ("t", false) => out.push_str(&plain(tag.text)),
-            ("tab", false) => out.push('\t'),
-            ("p", true) | ("br" | "cr", false) => out.push('\n'),
+            ("t", false) => out.push(&plain(tag.text)),
+            ("tab", false) => out.push("\t"),
+            ("p", true) | ("br" | "cr", false) => out.push("\n"),
             // An empty paragraph, written as one tag.
-            ("p", false) if tag.empty => out.push('\n'),
+            ("p", false) if tag.empty => out.push("\n"),
             _ => {}
         }
     }
-    out.trim_end().to_owned()
 }
 
 /// What is in these isn't part of the text: how to read the words above them (`rPh` in a
@@ -265,10 +308,10 @@ impl<'a> Zip<'a> {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// The text of the files called `start`, a number and ".xml", made by `say` with each
-    /// number, in the order of the numbers; each number once. Until it is long enough, or
-    /// there is no more room to unpack them.
-    fn each(&self, start: &str, say: impl Fn(u32, &str) -> String) -> Option<String> {
+    /// The text of the files called `start`, a number and ".xml", put by `say` with each
+    /// number into the room left, in the order of the numbers; each number once. Until it is
+    /// long enough, or there is no more room to unpack them.
+    fn each(&self, start: &str, say: impl Fn(u32, &str, &mut Text)) -> Option<String> {
         let number = |f: &Entry<'a>| Some((f.name.strip_prefix(start)?.strip_suffix(".xml")?.parse::<u32>().ok()?, f.name));
         let mut all: Vec<(u32, &str)> = self.files.iter().filter_map(number).collect();
         // The first in the file of those with one number, whatever the name sorts as.
@@ -277,13 +320,17 @@ impl<'a> Zip<'a> {
         let mut out: Vec<String> = Vec::new();
         let mut long = 0;
         for (n, name) in all {
-            if long > MAX_TEXT {
+            if long >= MAX_TEXT {
                 self.over.set(true);
                 break;
             }
             let Some(xml) = self.part(name) else { continue };
-            let text = say(n, &xml);
-            long += text.len();
+            let mut text = Text::new(MAX_TEXT - long);
+            say(n, &xml, &mut text);
+            self.over.set(self.over.get() || text.cut);
+            let text = text.done();
+            // With the blank line before the next.
+            long += text.len() + 2;
             out.push(text);
         }
         (!out.is_empty()).then(|| out.join("\n\n"))
@@ -391,5 +438,20 @@ mod tests {
         // Nothing at all: too big, not broken.
         let one = format!("<w:document>{}</w:document>", " ".repeat(MAX_PART + 1));
         assert_eq!(text("docx", &zip(&[("word/document.xml", &one)])).unwrap(), Err(TOO_BIG.into()));
+    }
+
+    #[test]
+    fn words_a_sheet_points_to_many_times_stop_where_the_text_does() {
+        // A long string, and more cells pointing to it than there is room for.
+        let strings = format!("<sst><si><t>{}</t></si></sst>", "字".repeat(100_000));
+        let cell = r#"<c t="s"><v>0</v></c>"#;
+        let sheet = format!("<worksheet><sheetData><row>{}</row></sheetData></worksheet>", cell.repeat(1000));
+        let book = zip(&[("xl/sharedStrings.xml", &strings), ("xl/worksheets/sheet1.xml", &sheet), ("xl/worksheets/sheet2.xml", &sheet)]);
+        let read = text("xlsx", &book).unwrap().unwrap();
+        assert!(read.ends_with(CUT) && read.len() <= MAX_TEXT + CUT.len() && !read.contains("工作表 2"), "{}", read.len());
+        // A cut in the middle of a character leaves the whole of it out.
+        let mut out = Text::new(4);
+        out.push("一二");
+        assert!(out.cut && out.done() == "一");
     }
 }

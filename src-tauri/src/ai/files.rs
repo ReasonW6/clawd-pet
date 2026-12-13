@@ -136,10 +136,12 @@ pub fn open(chat: u64) {
 /// Chat number `chat` is over.
 pub fn close(chat: u64) {
     let mut shelf = SHELF.locked();
+    // One chat is open at a time: once one is closed, so are all before it, also one whose
+    // first file is still being read.
     if shelf.chat == chat {
         *shelf = Shelf::of(0, shelf.gone.max(chat));
     } else {
-        shelf.gone = shelf.gone.max(chat.min(shelf.chat));
+        shelf.gone = shelf.gone.max(chat);
     }
 }
 
@@ -726,6 +728,9 @@ mod tests {
         // Nor does one that is over.
         close(chat + 1);
         assert!(attach(chat + 1, &other).id == 0);
+        // Nor one closed while its first file was still being read.
+        close(chat + 2);
+        assert!(attach(chat + 2, &other).id == 0 && attach(chat + 3, &other).id != 0);
     }
 
     #[test]

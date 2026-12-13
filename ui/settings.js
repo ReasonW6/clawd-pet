@@ -1494,6 +1494,11 @@ const RETIRED_NOTES = {
   identity: "已经替你写进了当时用的人设和你改过的人设的开头，不用再搬",
 };
 
+/** The same, for one the user had left empty. */
+const RETIRED_EMPTY = {
+  identity: "你把它清空了，人设里也就没写身份",
+};
+
 /** What parts that are no longer sent were called, for showing the user's rewrites of them. */
 const RETIRED_NAMES = {
   notes: "怎么记事",
@@ -1611,11 +1616,16 @@ function showRetired() {
   head.append(el("b", "", "这几段已经不用了"), el("small", "", "新版本不再发这几段，你改过的写法也就不发了。还想要的话，把用得着的话搬到「人设」或「自定义指令」里。"));
   row.append(head);
   for (const key of keys) {
+    const name = RETIRED_NAMES[key] || key;
+    const value = config.ai.prompts[key];
+    if (!value.trim()) {
+      row.append(el("small", "", `${name}（${RETIRED_EMPTY[key] || "你把它清空了"}）`));
+      continue;
+    }
     const text = el("textarea");
     text.readOnly = true;
-    text.value = config.ai.prompts[key];
-    text.rows = Math.min(8, Math.max(2, text.value.split("\n").length));
-    const name = RETIRED_NAMES[key] || key;
+    text.value = value;
+    text.rows = Math.min(8, Math.max(2, value.split("\n").length));
     row.append(el("small", "", RETIRED_NOTES[key] ? `${name}（${RETIRED_NOTES[key]}）` : name), text);
   }
   const done = el("button", "", "看过了，删掉它们");

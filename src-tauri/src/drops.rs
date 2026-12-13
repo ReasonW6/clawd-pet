@@ -31,7 +31,8 @@ mod imp {
     use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
     use windows::Win32::UI::Shell::{DragQueryFileW, IShellItemArray, SHCreateShellItemArrayFromDataObject, HDROP, SIGDN_FILESYSPATH};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, EnumChildWindows, GetPropW, GetWindowThreadProcessId, SetWindowLongPtrW, GWLP_WNDPROC, WM_DESTROY, WNDPROC,
+        CallWindowProcW, EnumChildWindows, GetPropW, GetWindowLongPtrW, GetWindowThreadProcessId, SetWindowLongPtrW, GWLP_WNDPROC,
+        WM_DESTROY, WM_NCDESTROY, WNDPROC,
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
@@ -95,12 +96,25 @@ mod imp {
     /// The window procedure `watch` puts in front of the window's own.
     unsafe extern "system" fn destroyed(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         unsafe {
-            let before = if msg == WM_DESTROY {
-                RevokeDragDrop(hwnd).or_log("let go of a window's drop target");
-                REFUSED.with_borrow_mut(|r| r.remove(&(hwnd.0 as isize)));
-                BEFORE.with_borrow_mut(|b| b.remove(&(hwnd.0 as isize)))
-            } else {
-                BEFORE.with_borrow(|b| b.get(&(hwnd.0 as isize)).copied())
+            let key = hwnd.0 as isize;
+            let before = match msg {
+                WM_DESTROY => {
+                    RevokeDragDrop(hwnd).or_log("let go of a window's drop target");
+                    REFUSED.with_borrow_mut(|r| r.remove(&key));
+                    BEFORE.with_borrow(|b| b.get(&key).copied())
+                }
+                // The last message the window gets: its own procedure goes back in front, and
+                // has this one too.
+                WM_NCDESTROY => {
+                    let before = BEFORE.with_borrow_mut(|b| b.remove(&key));
+                    // Unless another has come in front of this one since.
+                    let ours: WNDPROC = Some(destroyed);
+                    if GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == ours.map_or(0, |f| f as usize as isize) {
+                        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, before.flatten().map_or(0, |f| f as usize as isize));
+                    }
+                    before
+                }
+                _ => BEFORE.with_borrow(|b| b.get(&key).copied()),
             };
             CallWindowProcW(before.flatten(), hwnd, msg, wparam, lparam)
         }

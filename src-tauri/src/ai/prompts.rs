@@ -17,6 +17,7 @@ pub struct Persona {
 }
 
 /// What the pet is, at the start of every preset (`config::WHO`).
+// The same line as `config::WHO`, which a test checks.
 macro_rules! who {
     ($($rest:literal)?) => {
         concat!("你是 Clawd，住在用户电脑桌面上的橙色像素小螃蟹。", $("\n", $rest)?)
@@ -416,6 +417,14 @@ mod tests {
 
     fn prompt(setting: bool, sight: Sight, web: Web) -> String {
         system_prompt(&AiConfig::default(), "", &Facts::default(), setting, sight, web).whole()
+    }
+
+    #[test]
+    fn the_presets_start_with_what_moving_the_identity_takes_off() {
+        // `who!` can only take a literal, so the line is written twice; moving an old identity
+        // into a persona takes off `WHO`, and would leave a second one if they differed.
+        assert_eq!(PERSONAS[0].prompt, crate::config::WHO);
+        assert!(PERSONAS.iter().all(|p| p.prompt.starts_with(crate::config::WHO)));
     }
 
     #[test]

@@ -1530,7 +1530,7 @@ function drawClaude(ask) {
   const card = el("div", "perm claude");
   if (ask.task) card.append(el("div", "who", "这件事要交给 Claude Code"));
   // `check`: the chat read a page or a file, which may have put the task in its mouth.
-  const what = ask.check ? "这次聊天读过网页或文件，交过去之前先看一眼任务" : both ? "在哪边打开 Claude？" : "Claude 没开着，打开它吗？";
+  const what = ask.check ? "这次聊天读过网页、文件或屏幕，交过去之前先看一眼任务" : both ? "在哪边打开 Claude？" : "Claude 没开着，打开它吗？";
   card.append(el("div", "what", what));
   if (ask.task) card.append(el("pre", "", ask.task));
   const keep = el("label", "keep");
