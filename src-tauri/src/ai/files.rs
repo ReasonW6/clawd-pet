@@ -803,7 +803,7 @@ mod tests {
         assert!(told.contains(&format!("<picture path=\"{}\" />", second.path)) && pictures.len() == 2);
         // No more than there is room for.
         let (told, pictures) = beside(&[first.id, second.id], true, &mut 1);
-        assert!(told.contains("这张没再发") && pictures.len() == 1);
+        assert!(told.contains("这张这次没发") && pictures.len() == 1);
         assert!(read(77, &[first.id], &first.path, 0, true).is_err());
         assert!(!paste(77, b"nothing".to_vec()).error.unwrap().is_empty());
         close(77);

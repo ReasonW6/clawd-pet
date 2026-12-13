@@ -271,7 +271,8 @@ impl<'a> Zip<'a> {
     fn each(&self, start: &str, say: impl Fn(u32, &str) -> String) -> Option<String> {
         let number = |f: &Entry<'a>| Some((f.name.strip_prefix(start)?.strip_suffix(".xml")?.parse::<u32>().ok()?, f.name));
         let mut all: Vec<(u32, &str)> = self.files.iter().filter_map(number).collect();
-        all.sort_unstable();
+        // The first in the file of those with one number, whatever the name sorts as.
+        all.sort_by_key(|(n, _)| *n);
         all.dedup_by_key(|(n, _)| *n);
         let mut out: Vec<String> = Vec::new();
         let mut long = 0;
