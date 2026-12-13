@@ -63,12 +63,14 @@ const SCROLLBAR = 8;
  *  the line it was on: the view may be only some eight lines long. */
 const WHEEL_REACH = 0.4;
 /** At the end of a long reply the wheel tugs at it, up to TUG_REACH px, and it springs back
- *  after TUG_MS; turned on by this much, though no sooner than HOLD_MS after getting there,
- *  it goes on to the rest of the chat. What it was turned counts for TUG_KEPT_MS. */
+ *  after TUG_MS; turned on by this much, it goes on to the rest of the chat. Only once the
+ *  turn of the wheel that got there is over, though: a flick, or a trackpad's glide, goes on
+ *  for a second or two, but with no break of GESTURE_GAP_MS between its steps. What it was
+ *  turned counts for TUG_KEPT_MS. */
 const TUG = 150;
 const TUG_REACH = 30;
 const TUG_MS = 260;
-const HOLD_MS = 250;
+const GESTURE_GAP_MS = 120;
 const TUG_KEPT_MS = 1200;
 /** The close button, looking back, is on the furthest reply with this much of it in view. */
 const CLOSE_MIN = 40;
@@ -1231,7 +1233,7 @@ function lookBack(dist) {
     if (dist < 0 ? back < 1 : back > all - 1 && !more && chat.stack[0] === long) return false;
   }
   chat.browse = { back: new Spring(Math.max(0, Math.round(back)), SCROLL), at: 0, edge: null, spans: null, long, pull: null, close: null, wheeled: false };
-  for (const m of chat.items) m.held = false;
+  for (const m of chat.items) m.carded = false;
   layoutChat();
   return true;
 }
@@ -1239,7 +1241,10 @@ function lookBack(dist) {
 /** A turn of the wheel: the chat goes `dist` px further back (or, below 0, on towards its
  *  newest end), a long reply's own words first. */
 function scrollChat(dist) {
-  chat.quietSince = now();
+  const t = now();
+  // A turn of its own, not one more step of the last one.
+  const fresh = t - (chat.wheelAt ?? -Infinity) > GESTURE_GAP_MS;
+  chat.wheelAt = chat.quietSince = t;
   clearTimeout(chat.landing);
   if (!chat.browse && !lookBack(dist)) return nudge(dist);
   const b = chat.browse;
@@ -1254,24 +1259,29 @@ function scrollChat(dist) {
     scrollTo(from + dist);
     if (b.back.to === was) nudge(dist);
   } else if (Math.abs(stop - from) >= 1) {
-    b.pull = { at: stop, way, sum: 0, since: now(), last: now() };
+    b.pull = { at: stop, way, sum: 0, through: 0, open: false, last: t };
     scrollTo(stop);
-  } else tug(b, stop, dist);
+  } else tug(b, stop, dist, fresh);
   // Back at the newest end: the chat is followed from there once the wheel rests.
   landSoon();
 }
 
 /** The wheel turned on at the end of a long reply, `at`: the rest of the chat shows a little,
- *  held back more and more, and springs back; turned far enough, it comes. */
-function tug(b, at, dist) {
+ *  held back more and more, and springs back; turned far enough in a turn of its own
+ *  (`fresh` starts one), it comes. `pull`, as well as where and which way: how much it was
+ *  turned (`sum`), how much of that since the turn that got there was over (`open`,
+ *  `through`), and when last. */
+function tug(b, at, dist, fresh) {
   const t = now();
   const way = Math.sign(dist);
-  const p = (b.pull ??= { at, way, sum: 0, since: t, last: t });
-  if (t - p.last > TUG_KEPT_MS) p.sum = 0;
+  const p = (b.pull ??= { at, way, sum: 0, through: 0, open: false, last: t });
+  if (t - p.last > TUG_KEPT_MS) p.sum = p.through = 0;
+  p.open ||= fresh;
   p.sum += Math.abs(dist);
+  if (p.open) p.through += Math.abs(dist);
   p.last = t;
   const out = TUG_REACH * (1 - Math.exp(-p.sum / TUG));
-  if (p.sum > TUG && t - p.since > HOLD_MS) {
+  if (p.through > TUG) {
     b.pull = null;
     return scrollTo(at + way * out + dist);
   }
@@ -1301,9 +1311,15 @@ function scrollTo(back, spring = SCROLL) {
 /** Whether the view is where following the chat has it: at its newest end, or where a reply
  *  under way is being written, the far end of it when the chat goes down from the pet. */
 function atNewest(b) {
-  const writing = b.spans[0]?.m === chat.reply && !chat.reply.finished;
-  const end = writing && chatEl.classList.contains("below") ? b.spans[0].extra : 0;
-  return Math.abs(b.back.to - end) < 1;
+  return b.back.to < 1 || trailing(b.spans, b.back.to);
+}
+
+/** Whether `at`, along the chat laid out as `spans`, is the far end of a reply under way when
+ *  the chat goes down from the pet: where its newest words are, which following it shows. */
+function trailing(spans, at) {
+  const s = spans?.[0];
+  const writing = s?.m === chat.reply && !chat.reply.finished;
+  return writing && chatEl.classList.contains("below") && Math.abs(at - s.extra) < 1;
 }
 
 function landSoon() {
@@ -1451,8 +1467,15 @@ function layBack(b, height, staying) {
     more += extra;
   }
   const whole = Math.max(0, at - CHAT_GAP);
-  // At the newest end, that is where the view stays; elsewhere, with what is being read.
-  if (!started && b.back.to > 0) {
+  // At the newest end, that is where the view stays; at the far end of a reply under way
+  // below the pet, it stays there as the reply grows, with its newest words; elsewhere, with
+  // what is being read.
+  if (!started && spans[0]?.m === b.spans[0]?.m && trailing(b.spans, b.pull?.at ?? b.back.to)) {
+    const d = spans[0].extra - b.spans[0].extra;
+    b.back.v += d;
+    b.back.to += d;
+    if (b.pull) b.pull.at += d;
+  } else if (!started && b.back.to > 0) {
     const folding = chat.items.find((m) => m.fold && m.foldEnd);
     const d = keepPlace(b.spans, spans, b.back.v, b.view, below, folding) - b.back.v;
     b.back.v += d;
@@ -1461,7 +1484,7 @@ function layBack(b, height, staying) {
     // The view got higher or lower on the pet's side, its drawing or the box taking less or
     // more: the words in a card that fills it stay where they are on the screen.
     const rest = b.pull?.at ?? b.back.to;
-    const full = spans.find((s) => s.m.held && rest >= s.near && rest <= s.far - b.view);
+    const full = spans.find((s) => s.m.carded && rest >= s.near && rest <= s.far - b.view);
     if (full && b.view !== view) {
       const moved = clamp(rest + b.view - view, full.near, full.near + full.extra) - rest;
       b.back.to += moved;
@@ -1477,8 +1500,8 @@ function layBack(b, height, staying) {
     // All as one with the strip, but for what only now joins it, or is pushed along by the
     // box. A card as high as the view goes by that instead.
     const along = staying.has(m) && (!started || (m === b.long && !held));
-    settle(m, { y: edge + y - b.at, w: m.nw + (held ? SCROLLBAR : 0), h: m.nh - extra, s: 1, o: 1 }, along, pushed, held || m.held);
-    m.held = held;
+    settle(m, { y: edge + y - b.at, w: m.nw + (held ? SCROLLBAR : 0), h: m.nh - extra, s: 1, o: 1 }, along, pushed, held || m.carded);
+    m.carded = held;
     m.card.classList.toggle("scroll", held);
     m.card.scrollLeft = 0;
   }
