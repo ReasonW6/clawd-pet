@@ -1,6 +1,6 @@
 //! The two wire formats: OpenAI's chat completions and Anthropic's messages, streamed.
 
-use super::fail::{clip, net, status, Fail, THEY_SAID};
+use super::fail::{in_stream, net, status, Fail};
 use super::prompts::{tool_part, System};
 use super::providers::Reasoning::{Anthropic as Claude, Budget, Effort, OpenRouter as Router, Thinking};
 use super::providers::{Search, Wire};
@@ -197,7 +197,7 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
             _ => {}
         }
         if let Some(e) = v.get("error") {
-            return Err(Fail::Midway(format!("出错了{THEY_SAID}{}", clip(e["message"].as_str().unwrap_or(&e.to_string()), 160))));
+            return Err(in_stream(e));
         }
         // At the end, or so far in every piece.
         if v["usage"].is_object() {
@@ -509,7 +509,7 @@ async fn anthropic_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, 
             "message_stop" => return Ok(true),
             "error" => {
                 let e = &v["error"];
-                return Err(Fail::Midway(format!("出错了{THEY_SAID}{}", clip(e["message"].as_str().unwrap_or(&e.to_string()), 160))));
+                return Err(in_stream(e));
             }
             _ => {}
         }

@@ -34,6 +34,17 @@ pub fn net(e: reqwest::Error) -> Fail {
     })
 }
 
+/// An error in the middle of the stream, with what the provider said: its message, and its
+/// code and type where the message doesn't say them (some say `content_filter` only there).
+pub fn in_stream(e: &Value) -> Fail {
+    let msg = e["message"].as_str().map_or_else(|| e.to_string(), str::to_owned);
+    let mut said = clip(&msg, 160);
+    for w in [&e["code"], &e["type"]].iter().filter_map(|w| w.as_str()).filter(|w| !w.is_empty() && !msg.contains(w)) {
+        said.push_str(&format!("（{}）", clip(w, 40)));
+    }
+    Fail::Midway(format!("出错了{THEY_SAID}{said}"))
+}
+
 /// Where what an error says in the pet's own words ends and what the provider said, in
 /// theirs, begins. The front end (thread.js `fixInSettings`) only goes by what comes before.
 pub const THEY_SAID: &str = "。服务商说：";
@@ -244,6 +255,8 @@ fn stays(said: &str) -> bool {
         "content filter",
         "content_policy",
         "content policy",
+        "content management", // Azure OpenAI
+        "was filtered",
         "moderation",
         "safety",
         "sensitive",
@@ -328,6 +341,7 @@ pub fn rejects_images(f: &Fail) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_redirect_says_where_to_and_no_more() {
@@ -407,12 +421,24 @@ mod tests {
     }
 
     #[test]
+    fn an_error_in_the_stream_says_its_code_once() {
+        let said = |e: Value| describe(in_stream(&e));
+        assert_eq!(said(json!({ "message": "Blocked", "code": "content_filter" })), format!("出错了{THEY_SAID}Blocked（content_filter）"));
+        assert_eq!(
+            said(json!({ "message": "content_filter: blocked", "code": "content_filter" })),
+            format!("出错了{THEY_SAID}content_filter: blocked")
+        );
+        assert_eq!(said(json!("oops")), format!("出错了{THEY_SAID}\"oops\""));
+    }
+
+    #[test]
     fn only_what_may_pass_is_tried_again() {
         let midway = |m: &str| Fail::Midway(format!("出错了{THEY_SAID}{m}"));
         for f in [
             Fail::Midway("连不上服务器，看看网络或代理？".into()),
             midway("Stream ended before a terminal response event"),
             midway("Overloaded"),
+            in_stream(&json!({ "message": "Overloaded", "type": "overloaded_error" })),
             Fail::Status(429, "Rate limit reached for requests".into()),
             Fail::Status(503, String::new()),
             Fail::Status(529, "overloaded_error".into()),
@@ -435,6 +461,9 @@ mod tests {
             midway("Output blocked by content_filter"),
             midway("The response was filtered due to the prompt triggering our safety system"),
             midway("内容涉及敏感信息，未通过审核"),
+            midway("The response was filtered due to the prompt triggering Azure OpenAI's content management policy."),
+            // Saying so only in its code.
+            in_stream(&json!({ "message": "Request blocked", "code": "content_filter" })),
             // An address that isn't one: the request never went out.
             net(reqwest::Client::new().get("not an address").build().unwrap_err()),
             Fail::Cut(false),
