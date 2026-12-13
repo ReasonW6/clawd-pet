@@ -14,18 +14,20 @@
 // A reply has a line on top saying what it is at, and shows what it did on the way (a
 // search, a look at the screen) in among its words, those of one kind in a row as one. Once
 // it is done, all but the answer folds up under that line, which opens it again. One that
-// breaks off keeps what there is of it, and can go on from there.
+// breaks off keeps what there is of it, and can go on from there. Its box comes in three
+// sizes (boxes.js): it starts small, and is blown up like a balloon as it fills.
 //
 // Every bubble moves on springs rather than CSS transitions, so that a bubble pushed
 // again mid-flight carries on smoothly from wherever it is.
 
 import { MIN, now, pick, el, clamp } from "./util.js";
 import { cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn } from "./thread.js";
-import { art, headWords, rowWords, detailOf, stateOf, countOf, took, triedLast } from "./steps.js";
+import { art, headWords, rowWords, detailOf, stateOf, countOf, took, triedLast, online } from "./steps.js";
 import { chips, mayNameFile, nameOf } from "./files.js";
 import { labels, withLinks, spotIn, atSpot } from "./cites.js";
 import { tell, report } from "./trouble.js";
-import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, swapWords, drawSources, drawTrouble } from "./peek.js";
+import { SMALL_ROOM, sizesOn, columnOf, fitting } from "./boxes.js";
+import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, swapWords, drawSources, drawSearches, drawTrouble } from "./peek.js";
 
 const { invoke } = window.__TAURI__.core;
 const chatEl = document.getElementById("chat");
@@ -70,6 +72,18 @@ const AIM_SLACK = 14;
 const AIM_MS = 450;
 /** The scrollbar in the card of a long reply (style.css). */
 const SCROLLBAR = 8;
+/** The part of the column the small bubbles are in, the pet in the middle of it. */
+const LANE = 300;
+/** A reply's box stays a size at least this long (ms) before it gets the next one, so that each
+ *  is seen; and the window is made big enough for all of them once the box is this full. */
+const SIZE_MS = 750;
+const SOON_FULL = 0.6;
+/** What a box is to have to spare once its reply is done, for what comes under it: the box for
+ *  the next message. */
+const NEXT_BOX = 46;
+/** What was opened in a reply under way is stayed with until the cursor has been off the reply
+ *  this long (ms); then its newest words are followed again. */
+const STAY_MS = 2200;
 /** One turn of the wheel goes no further than this much of the view, so that the eye keeps
  *  the line it was on: the view may be only some eight lines long. */
 const WHEEL_REACH = 0.4;
@@ -151,6 +165,8 @@ const PULL = [300, 24, 0.3]; // 0.69: the tug, and back
 const COME = [170, 19, 0.2]; // 0.73: what was folded away, in its own time
 const COME_FADE = [110, 20, 0.002]; // 0.95
 const GLIDE = [420, 38, 0.3]; // 0.93
+const BLOW = [210, 13.5, 0.3]; // 0.47: a box getting another size, well past it and back
+const WOBBLE = [430, 11, 0.002]; // 0.27: and wobbling like jelly
 
 // Tails lean in towards the pet: the reply's, near its left end, bends right; the
 // user's, near its right end, bends left (the same drawing, mirrored by CSS). Each
@@ -266,6 +282,7 @@ export function closeChat() {
   letPull(false);
   chat = null;
   chatEl.classList.remove("looking");
+  if (!msgs.size) makeRoom(false);
   pet.render();
 }
 
@@ -277,7 +294,7 @@ function addMsg(kind, standby = false) {
   card.append(body);
   node.append(card);
   node.insertAdjacentHTML("beforeend", kind === "ai" ? TAIL_RIGHT : TAIL_LEFT);
-  const m = { kind, el: node, card, body, sp: null, gone: false };
+  const m = { kind, el: node, card, body, sp: null, gone: false, size: 0 };
   if (kind !== "me") node.append(closeButton());
   m.aim = el("div", "aim");
   m.acts = actions(m);
@@ -344,6 +361,8 @@ function aimAt(m, e) {
 /** The cursor came onto bubble `m`, or went off it. */
 function hover(m, on) {
   if (!on) clearTimeout(m.aiming);
+  if (on) clearTimeout(m.staying);
+  else if (m.stay) staySome(m);
   if (m.el.classList.contains("hover") === on) return;
   m.el.classList.toggle("hover", on);
   pet.queueHitRects();
@@ -357,7 +376,7 @@ export function cursorOut() {
   for (const m of msgs) any = m.el.classList.contains("hover") || any;
   unpeek(true);
   if (!any) return;
-  for (const m of msgs) m.el.classList.remove("hover");
+  for (const m of msgs) hover(m, false);
   pet.queueHitRects();
 }
 
@@ -801,6 +820,7 @@ function sendChat(m) {
     if (!acts?.children.length) acts?.remove();
   }
   // Back to the chat as it goes: the last reply floats off (layoutChat)...
+  if (chat.reply) goOn(chat.reply);
   follow();
   chat.stack = [m];
   // ...the box turns into the message, moving over to the right...
@@ -1033,6 +1053,10 @@ export function onAi({ id, kind, text }) {
     pet.render();
   } else if (kind === "sources") {
     for (const s of text) keepSource(chat.sources, s);
+    // They come right after the search, or the reading, they are from.
+    const from = r.steps.findLast((s) => (s.how === "search" || s.how === "read") && s.state === "done");
+    if (from) from.found = text.map((s) => s.n);
+    for (const row of r.els.values()) if (row.looked) relookSteps(row);
   } else if (kind === "asked-tail") {
     // The reminder sent with the question, changed on the way (its search turned down).
     const asked = chat.history.findLast((h) => h.role === "user");
@@ -1216,8 +1240,10 @@ function drawStep(row, steps, m) {
   row.classList.toggle("many", many);
   swapWords(words, rowWords({ ...at, state }));
   swapWords(what, about);
-  row.title = many || at.tries ? "" : about;
+  row.title = many || at.tries || online(at) ? "" : about;
   line.tries = at.tries;
+  // What it looked up is in its card (look), from the one it is at on.
+  if (online(at)) [row.looked, row.first] = [steps, steps.indexOf(at)];
   // Only a row with something to it is a button: one alone is read out as what it says.
   if (many || at.tries) {
     line.setAttribute("role", "button");
@@ -1226,7 +1252,7 @@ function drawStep(row, steps, m) {
     line.removeAttribute("role");
     line.removeAttribute("tabindex");
   }
-  if (!many) return;
+  if (!many) return relookSteps(row);
   const [times, lost] = countOf(steps);
   if (count.textContent !== times + lost) {
     row.bits.count = el("small", "count", times); // afresh, so that it pops
@@ -1238,11 +1264,19 @@ function drawStep(row, steps, m) {
     const one = each.children[i] ?? each.appendChild(el("div"));
     one.className = `one ${s.state}`;
     one.textContent = detailOf(s) || rowWords(s);
+    if (online(s)) [one.looked, one.first] = [[s], 0];
   });
+  relookSteps(row);
+}
+
+/** The card for the steps of `row`, or one of them, if it is up: they may have come to more. */
+function relookSteps(row) {
+  for (const at of [row, ...row.bits.each.children]) if (at.looked) relook(at);
 }
 
 function buildStep(row, how, m) {
   row.dataset.how = how;
+  row.classList.toggle("online", online({ how }));
   const line = el("div", "line");
   const [words, what, count] = [el("b"), el("span", "about"), el("small", "count")];
   line.innerHTML = `<span class="ico">${art(how)}</span>`;
@@ -1262,31 +1296,102 @@ function buildStep(row, how, m) {
     e.stopPropagation();
     if (line.role !== "button") return;
     if (line.tries) return copyTrouble(line);
+    unpeek(true); // what its card said is there now
     row.open = !row.open;
     row.classList.toggle("open", row.open);
     line.setAttribute("aria-expanded", row.open);
-    holdStill(m);
+    if (row.open) stayWith(m, row);
     slide(m, each, row.open);
+    if (!row.open && ![...m.els.values()].some((e) => e.open)) goOn(m);
   };
 }
 
-/** What is being looked at in bubble `m` stays where it is while something opens up in it: the
- *  newest words of a reply that doesn't fit, under way, or of the chat being looked back
- *  through, aren't followed any more, until the wheel is turned back to them. */
-function holdStill(m) {
-  if (!chat.browse && (m.finished || !m.card.classList.contains("scroll") || !lookBack(1))) return;
+/** Whether the newest words of reply `m` are what its card shows, as they come. */
+const follows = (m) => Boolean(chat) && m === chat.reply && (!m.finished || m.toEnd) && !m.stay;
+
+/**
+ * `row` opens up in reply `m`, and is what is looked at from here on: all of it comes into view as
+ * it does (showRow), and the newest words of a reply under way aren't followed, until it is closed
+ * again or the cursor has been off the reply for a while (goOn). Looking back through the chat,
+ * that is until the wheel is turned back to them.
+ */
+function stayWith(m, row) {
+  m.opening = row;
   const b = chat.browse;
-  if (!atNewest(b)) return;
-  clearTimeout(chat.landing);
-  b.back.to = clamp(b.back.to + (trailing(b.spans, b.back.to) ? -2 : 2), 0, b.max);
-  b.back.v = b.back.to;
+  if (b) {
+    if (!atNewest(b)) return;
+    clearTimeout(chat.landing);
+    b.back.to = clamp(b.back.to + (trailing(b.spans, b.back.to) ? -2 : 2), 0, b.max);
+    b.back.v = b.back.to;
+  } else if (follows(m) || m.stay) {
+    m.stay = row;
+    m.behind = null;
+    if (!m.el.classList.contains("hover")) staySome(m);
+  }
+}
+
+/** The cursor is off reply `m`: it is stayed with for a little yet, and for as long as it is still
+ *  looked at in other ways, with the keyboard's focus in it or a card about it up. */
+function staySome(m) {
+  clearTimeout(m.staying);
+  m.staying = setTimeout(() => {
+    if (!chat || !m.stay || m.el.classList.contains("hover")) return;
+    if (peekRect() || m.el.querySelector(":focus-visible")) return staySome(m);
+    goOn(m);
+  }, STAY_MS);
+}
+
+/** Back to the newest words of reply `m`, which the view glides down to; done meanwhile, how it got
+ *  to its answer folds up now. */
+function goOn(m) {
+  clearTimeout(m.staying);
+  if (m.stay) {
+    m.stay = m.opening = null;
+    if (follows(m) || m.foldLater) {
+      const { scrollTop, scrollHeight, clientHeight } = m.card;
+      m.behind = new Spring(Math.max(0, scrollHeight - clientHeight - scrollTop), SCROLL);
+      m.behind.to = 0;
+    }
+  }
+  if (m.foldLater) {
+    m.foldLater = false;
+    fold(m, false, true);
+  }
+  animate();
+}
+
+/** How far the words of reply `m` are to have gone by for all of what opens up in it to show in a
+ *  card `room` px high, or as much as there is room for from its top on; no less than they have
+ *  (`gone`). */
+function showRow(m, gone, room) {
+  const { offsetTop: top, offsetHeight: height } = m.opening;
+  // Clear of the line on top, which stays there while the reply is under way.
+  const lead = m.head.classList.contains("live") ? 34 : 8;
+  return Math.max(gone, Math.min(top + height + 9 - room, top - lead));
+}
+
+/** The same looking back, where it is the view that goes there. */
+function showRowBack(m) {
+  const b = chat.browse;
+  const s = b.spans?.find((x) => x.m === m);
+  if (!s || !m.opening.isConnected) return;
+  const below = chatEl.classList.contains("below");
+  // How far down the reply the view starts.
+  const from = below ? b.back.v - s.near : s.far - b.back.v - b.view;
+  const d = showRow(m, from, b.view) - from;
+  if (d < 0.5) return;
+  b.back.v = b.back.to = clamp(b.back.v + (below ? d : -d), m.finished ? 0 : 2, b.max);
+  moveBack(b);
 }
 
 /** Opens up or closes `box` in bubble `m`, the bubble keeping to its size (stepFolds). */
 function slide(m, box, open) {
   const from = box.hidden ? 0 : box.offsetHeight;
-  box.hidden = false;
   box.style.height = "";
+  // Done, the reply gets the size of box it takes like that.
+  box.hidden = !open;
+  if (m.finished) suit(m);
+  box.hidden = false;
   const height = new Spring(from, FOLD);
   height.to = open ? box.offsetHeight : 0;
   box.style.height = `${from}px`;
@@ -1302,6 +1407,9 @@ function fold(m, open, end = false) {
   m.head.classList.toggle("open", open);
   m.head.setAttribute("aria-expanded", open);
   m.head.title = open ? "收起过程" : "看看过程";
+  m.stay = m.opening = null;
+  m.foldLater = false;
+  suit(m);
   const from = m.work.hidden ? 0 : m.work.offsetHeight;
   m.work.hidden = false;
   m.work.style.height = "";
@@ -1313,6 +1421,93 @@ function fold(m, open, end = false) {
   if (m.el.isConnected && m.sp) m.work.style.height = `${from}px`;
   else foldDone(m); // out of sight, looking back through the chat
   animate();
+}
+
+// ---- the sizes of a reply's box
+
+const CALM = matchMedia("(prefers-reduced-motion: reduce)");
+
+/** How high the chat gets, its question and all, with a reply's box of size `i`. */
+function highOf(i) {
+  const there = roomy ? chatEl.clientHeight : Infinity; // or else it grows to have it
+  return Math.min(there, i ? sizes[i].high : pet.chatHeight(SMALL_ROOM, chatEl.classList.contains("below")));
+}
+
+/** How big what is in `m` is, for its card to go around. */
+function gauge(m) {
+  m.nw = Math.ceil(m.body.offsetWidth) + 2 * CARD_BORDER;
+  m.nh = Math.max(m.least || 0, Math.ceil(m.body.offsetHeight) + 2 * CARD_BORDER);
+}
+
+/** A reply under way that doesn't fit its box any more is blown up to the next size, if the window
+ *  has more room than it takes now. `others`: how high what is up with it is. */
+function swell(r, others) {
+  if (!r?.work || r.finished || !r.sp) return;
+  const room = highOf(r.size) - CHAT_TOP_ROOM - others;
+  if (r.nh > room * SOON_FULL) makeRoom();
+  if (r.size === sizes.length - 1 || r.nh <= room) return;
+  clearTimeout(r.swelling);
+  const left = SIZE_MS - (now() - (r.sizedAt ?? r.since));
+  // Too soon after the last time; looked at again then, as nothing more may come in for a while.
+  if (left > 0) return void (r.swelling = setTimeout(() => chat?.reply === r && layoutChat(), left));
+  const wide = (i) => Math.min(sizes[i].words, chatEl.clientWidth - ACTS_ROOM.ai - SCROLLBAR);
+  const high = (i) => Math.min(chatEl.clientHeight, highOf(i));
+  const next = r.size + 1;
+  if (wide(next) >= wide(r.size) + 20 || high(next) >= high(r.size) + 20) resize(r, next);
+}
+
+/** A reply that is done has the smallest size of box that what shows of it fits in. */
+function suit(m) {
+  if (m.kind !== "ai") return;
+  m.least = 0;
+  const { work } = m;
+  const was = work && [work.hidden, work.style.height];
+  if (work) [work.hidden, work.style.height] = [!m.open, ""];
+  const tall = (i) => {
+    m.el.dataset.size = i;
+    return m.body.offsetHeight + 2 * CARD_BORDER;
+  };
+  const size = fitting(sizes, tall, (i) => highOf(i) - CHAT_TOP_ROOM - NEXT_BOX);
+  m.el.dataset.size = m.size;
+  if (work) [work.hidden, work.style.height] = was;
+  if (size) makeRoom();
+  if (size !== m.size) resize(m, size);
+}
+
+/** Box `m` goes over to size `i`, wobbling like a balloon that air is blown into, or let out of;
+ *  what is up with it gets a nudge. */
+function resize(m, i) {
+  const up = i > m.size;
+  // Wider, what is in it takes less height. The box gets no lower for that, and fills up again as
+  // more comes in; done, it is as high as it takes.
+  m.least = up && !m.finished && m.sp ? m.sp.h.to : 0;
+  const at = m.stay && m.stay.offsetTop - m.card.scrollTop;
+  m.size = i;
+  m.sizedAt = now();
+  m.el.dataset.size = i;
+  gauge(m);
+  // What is being read in it stays where it is on the card, as far as it can.
+  if (m.stay) m.card.scrollTop = m.stay.offsetTop - at;
+  if (!m.sp || !m.el.isConnected) return;
+  for (const s of [m.sp.w, m.sp.h]) [s.k, s.c, s.eps] = BLOW;
+  if (!CALM.matches) {
+    m.sp.j.vel += up ? 2.2 : -1.5;
+    for (const x of msgs) if (x !== m && x.sp && !x.gone) x.sp.j.vel += up ? 0.8 : -0.5;
+    if (up) puff(m);
+    // Its words, laid out afresh, come back into focus (style.css).
+    m.body.classList.remove("sized");
+    void m.body.offsetWidth;
+    m.body.classList.add("sized");
+  }
+  animate();
+}
+
+/** Little pixels fly off all round box `m` (style.css). */
+function puff(m) {
+  const box = el("div", "puff");
+  for (let i = 0; i < 10; i++) box.append(el("i"));
+  m.el.append(box);
+  setTimeout(() => box.remove(), 700);
 }
 
 function foldDone(m) {
@@ -1388,8 +1583,11 @@ function finishReply(r) {
     else setHead(r, "done", "已完成", `用时 ${took(now() - r.since)}`);
     r.head.classList.remove("live");
     r.head.disabled = !r.work.childNodes.length;
-    if (!r.head.disabled) fold(r, false, true);
+    // Not from under what is being looked at in there (goOn).
+    if (r.stay) r.foldLater = true;
+    else if (!r.head.disabled) fold(r, false, true);
   }
+  if (!r.foldLater && !r.fold) suit(r);
   chat.phase = "idle";
   // Typing straight away carries on the chat, unless the focus went elsewhere at any
   // point since the message was sent, or text in the reply is being selected.
@@ -1557,6 +1755,7 @@ function stopReply() {
     endReply(r);
     r.stopped = true;
   }
+  r.stay = r.opening = null;
   // What has come in shows all at once.
   typing.delete(r);
   r.shown = r.full;
@@ -1591,12 +1790,14 @@ function leave(m, way) {
   animate();
 }
 
-/** The column the bubbles stack up in: up to 300 px wide, over the pet, inside the part
- *  of the window on screen. */
+/** The column the bubbles stack up in: over the pet, inside the part of the window on screen, as
+ *  wide as the biggest box takes. Small ones keep to the middle of it (laneOf). */
 export function fitChat() {
+  sizes = sizesOn(screen.availWidth, screen.availHeight);
+  sizes.forEach(({ words }, i) => chatEl.style.setProperty(`--box-${i}`, `${words}px`));
   const lo = 8 + pet.edges.left;
   const hi = innerWidth - 8 - pet.edges.right;
-  const width = Math.min(300, hi - lo);
+  const width = Math.min(columnOf(sizes[2]), hi - lo);
   const left = clamp(innerWidth / 2 - width / 2, lo, hi - width);
   chatEl.style.left = `${left}px`;
   chatEl.style.width = `${width}px`;
@@ -1656,6 +1857,7 @@ function lookBack(dist) {
     back = chatEl.classList.contains("below") ? scrollTop : all - scrollTop;
     if (dist < 0 ? back < 1 : back > all - 1 && !more && chat.stack[0] === long) return false;
   }
+  for (const m of chat.items) m.stay = m.opening = m.behind = null;
   chat.browse = { back: new Spring(Math.max(0, Math.round(back)), SCROLL), at: 0, edge: null, spans: null, long, pull: null, close: null, wheeled: false };
   for (const m of chat.items) m.carded = false;
   layoutChat();
@@ -1672,6 +1874,7 @@ function scrollChat(dist) {
   if (chat.reply) chat.reply.toEnd = false;
   clearTimeout(chat.landing);
   unpeek(true);
+  for (const m of msgs) m.opening = null;
   if (!chat.browse && !pulled(dist, t)) return;
   if (!chat.browse && !lookBack(dist)) return nudge(dist);
   const b = chat.browse;
@@ -1818,6 +2021,7 @@ function follow() {
   chat.landed = b.back.v < 1 && !b.spans[0]?.extra ? b.spans[0]?.m : null;
   // What was out of view comes in afresh, not across the pet.
   for (const m of chat.stack) if (m.out && m !== chat.landed) m.sp = null;
+  if (chat.reply?.foldLater) goOn(chat.reply);
 }
 
 /** Brings bubble `m` into view, looking back. */
@@ -1866,16 +2070,17 @@ export function layoutChat() {
     m.wait = b && m.enter === "far" ? Math.min(COME_LAST, (top - order(m) - 1) * COME_EVERY) : 0;
     if (m.stale) drawAgain(m); // a formula's script loaded while it was away
   }
-  for (const m of list) {
-    m.nw = Math.ceil(m.body.offsetWidth) + 2 * CARD_BORDER;
-    m.nh = Math.ceil(m.body.offsetHeight) + 2 * CARD_BORDER;
-  }
-  const total = list.reduce((sum, m) => sum + m.nh + CHAT_GAP, -CHAT_GAP);
-  // Looking back, the chat stays on the side of the pet it was on.
-  if (!b) chat.need = total + CHAT_TOP_ROOM;
+  for (const m of list) gauge(m);
+  const all = () => list.reduce((sum, m) => sum + m.nh + CHAT_GAP, -CHAT_GAP);
+  // Looking back, the chat stays on the side of the pet it was on. Which that is goes by how it
+  // fits with a small box: one that gets bigger doesn't go over to the other side for it.
+  if (!b) chat.need = Math.min(all() + CHAT_TOP_ROOM, pet.chatHeight(SMALL_ROOM));
   pet.pickSide(chatEl, chat.need);
-  const height = chatEl.clientHeight;
   chatWidth = chatEl.clientWidth;
+  if (list.includes(chat.reply)) swell(chat.reply, b ? 0 : all() - chat.reply.nh);
+  const total = all();
+  // As high as the biggest of the boxes brings with it.
+  const height = Math.min(chatEl.clientHeight, highOf(Math.max(0, ...(b ? chat.items : list).map((m) => m.size))));
   // One close button, on the top bubble that has one (looking back, the view has its own);
   // one tail, on the bubble next to the pet.
   const closer = b ? null : list.find((m) => m.el.querySelector(":scope > .x"));
@@ -1994,6 +2199,11 @@ function layBack(b, height, staying) {
   if (box) settle(box, { y: 0, w: box.nw, h: box.nh, s: 1, o: 1 });
   // With the gap between the strip and the box, where the wheel is meant for the strip too.
   const gap = box ? CHAT_GAP : 0;
+  // Beside the widest of the bubbles.
+  const [left, wide] = laneOf(Math.max(0, ...spans.map(({ m }) => m.sp.w.to)));
+  b.left = left;
+  viewEl.style.left = `${left}px`;
+  viewEl.style.width = `${wide}px`;
   viewEl.style.height = `${Math.min(whole - more, view) + gap}px`;
   viewEl.style.top = below ? `${edge - gap}px` : "";
   viewEl.style.bottom = below ? "" : `${edge - gap}px`;
@@ -2041,7 +2251,7 @@ function settle(m, to, along = false, lag = 0, grow = false) {
     m.slow = m.enter === "far";
     const [move, pop, fade] = m.slow ? [COME, [...COME.slice(0, 2), POP[2]], COME_FADE] : [MOVE, POP, FADE];
     const small = { far: 0.88, near: 0.96 }[m.enter] ?? 0.5;
-    m.sp = { y: new Spring(to.y + from, move), w: new Spring(to.w, SIZE), h: new Spring(to.h, SIZE), s: new Spring(small, pop), o: new Spring(0, fade) };
+    m.sp = { y: new Spring(to.y + from, move), w: new Spring(to.w, SIZE), h: new Spring(to.h, SIZE), s: new Spring(small, pop), o: new Spring(0, fade), j: new Spring(0, WOBBLE) };
     m.enter = null;
   } else if (along) {
     m.sp.y.v += to.y - m.sp.y.to - lag;
@@ -2168,7 +2378,7 @@ function placeClose(b, below, dt) {
   c.x = x + c.dx.v;
   c.y = y + c.dy.v;
   const up = c.y - (b.edge - (b.box ? CHAT_GAP : 0)); // from where viewEl starts
-  closeEl.style.translate = `${c.x}px ${below ? up : -up}px`;
+  closeEl.style.translate = `${c.x - b.left}px ${below ? up : -up}px`;
   return moving;
 }
 
@@ -2209,22 +2419,31 @@ export function chatRects() {
  * user's side leftwards; once it reaches CHAT_REACH past the middle it grows out on its
  * own side instead, so long replies stay on the left and long messages on the right.
  * The middle is the pet's (`petX`), which near a side of the screen isn't the column's.
- * Either way its buttons have their room beside it (ACTS_ROOM).
+ * Either way its buttons have their room beside it (ACTS_ROOM). All that is within its lane
+ * (laneOf), so a reply too wide for the small one grows out to both sides.
  * The tail stays put, sliding along the bubble (clear of the rounded corners) only
  * when the bubble can't move any further.
  */
 function placeX(m, w) {
-  const mid = petX;
-  const room = Math.max(0, chatWidth - w);
+  const [from, lane] = laneOf(m.kind === "ai" ? w : 0);
+  const mid = petX - from;
+  const room = Math.max(0, lane - w);
   if (m.kind === "ai") {
     const tail = mid - TAIL_REACH;
     const x = clamp(Math.min(tail - TAIL_INSET, mid + CHAT_REACH - w), 0, Math.max(0, room - ACTS_ROOM.ai));
-    return [x, clamp(tail - x, 21, Math.max(21, w - 17))];
+    return [from + x, clamp(tail - x, 21, Math.max(21, w - 17))];
   }
   const tail = mid + TAIL_REACH;
   const least = m.kind === "me" ? Math.min(ACTS_ROOM.me, room) : 0;
   const x = clamp(Math.max(tail + TAIL_INSET - w, mid - CHAT_REACH), least, room);
-  return [x, clamp(tail - x, 17, Math.max(17, w - 21))];
+  return [from + x, clamp(tail - x, 17, Math.max(17, w - 21))];
+}
+
+/** The part of the column a bubble `w` wide is placed in, where it starts and how wide it is: round
+ *  the pet, as far as the column goes. */
+function laneOf(w) {
+  const lane = Math.min(chatWidth, Math.max(LANE, w + ACTS_ROOM.ai));
+  return [clamp(petX - lane / 2, 0, chatWidth - lane), lane];
 }
 
 let animating = false;
@@ -2233,6 +2452,22 @@ let chatWidth = 0;
 /** The pet's middle across the chat's column. */
 let petX = 150;
 let lastHits = 0;
+
+/** The three sizes of a reply's box on this screen. */
+let sizes = sizesOn(screen.availWidth, screen.availHeight);
+/** The window is to have room for the biggest of them: from when a reply is about to outgrow the
+ *  small one until the chat has gone, so that it is resized no more than once each way. */
+let roomy = false;
+
+/** The room the chat takes, for the window to grow to (pet.js, growRoom): px high and wide, 0 for
+ *  no more than there is anyway. */
+export const chatNeed = () => (roomy ? { high: sizes[2].high, wide: columnOf(sizes[2]) + 16 } : { high: 0, wide: 0 });
+
+function makeRoom(on = true) {
+  if (roomy === on || (on && !chat)) return;
+  roomy = on;
+  pet.growRoom();
+}
 
 function animate() {
   if (animating) return;
@@ -2267,7 +2502,10 @@ function frame(t) {
       m.el.remove();
       msgs.delete(m);
       m.sp = null; // back on show later, it comes in afresh
-      if (!msgs.size) pet.renderBubble(); // whatever the chat kept out of the way comes back
+      if (!msgs.size) {
+        if (!chat) makeRoom(false);
+        pet.renderBubble(); // whatever the chat kept out of the way comes back
+      }
       continue;
     }
     // One on its way out goes as it was, cut where it was cut.
@@ -2278,8 +2516,10 @@ function frame(t) {
       if (m.out) m.el.classList.toggle("out", (m.out = false));
       uncut(m);
     }
-    const { y, w, h, s, o } = m.sp;
-    const [width, height] = [Math.max(0, w.v), Math.max(0, h.v)];
+    const { y, w, h, s, o, j } = m.sp;
+    // At its new size, it goes back to keeping up with its words as ever.
+    if (w.k === BLOW[0] && w.v === w.to && h.v === h.to) for (const x of [w, h]) [x.k, x.c, x.eps] = SIZE;
+    const [width, height] = [clamp(w.v, 0, chatWidth), Math.max(0, h.v)];
     const [x, tail] = placeX(m, width);
     m.el.style.width = `${width}px`;
     m.el.style.height = `${height}px`;
@@ -2287,13 +2527,20 @@ function frame(t) {
     // Grows out of, and shrinks back into, the tip of its tail; stacked up away from the
     // pet, or, below it, down.
     m.el.style.transformOrigin = below ? `${tail}px -14px` : `${tail}px ${height + 14}px`;
-    m.el.style.transform = `translate(${x}px, ${below ? y.v : -y.v}px) scale(${s.v})`;
+    m.el.style.transform = `translate(${x}px, ${below ? y.v : -y.v}px) scale(${s.v * (1 + j.v)}, ${s.v * (1 - 0.8 * j.v)})`;
     m.el.style.opacity = clamp(o.v, 0, 1);
     const held = b && !m.gone && b.spans.find((s) => s.m === m && s.extra);
     if (held) scrollCard(held, below);
-    // Followed as it is written, its last words are what shows.
-    else if (m.fold ? m.foldEnd : chat && m === chat.reply && (!m.finished || m.toEnd)) m.card.scrollTop = m.card.scrollHeight;
-    else if (m.fold) m.card.scrollTop = 0;
+    // Followed as it is written, its last words are what shows, once the view is back with them.
+    else if (m.fold ? m.foldEnd : follows(m)) {
+      if (m.behind?.run(dt)) moving = true;
+      else m.behind = null;
+      m.card.scrollTop = m.card.scrollHeight - m.card.clientHeight - (m.behind?.v ?? 0);
+    } else if (m.fold) m.card.scrollTop = 0;
+    else if (m.opening) {
+      m.card.scrollTop = showRow(m, m.card.scrollTop, h.to - 2 * CARD_BORDER);
+      if (!m.slides?.size) m.opening = null;
+    }
   }
   if (b && placeClose(b, below, dt)) moving = true;
   placePeek(sameCite);
@@ -2322,10 +2569,10 @@ function stepFolds(dt) {
     }
   }
   layoutChat();
-  // It may only now have got too big to fit.
-  for (const m of folding) if (!chat.browse && [...(m.slides?.values() ?? [])].some((s) => s.to)) holdStill(m);
+  for (const m of folding) if (chat.browse && m.opening) showRowBack(m);
   for (const m of folding) {
-    if (!m.sp) continue;
+    // On its way to another size of box, it gets there in its own time.
+    if (!m.sp || now() - (m.sizedAt ?? 0) < SIZE_MS) continue;
     m.sp.h.v = m.sp.h.to;
     m.sp.h.vel = 0;
   }
@@ -2334,15 +2581,32 @@ function stepFolds(dt) {
 
 // ---- the card that says more (peek.js)
 
-/** What has one: the pages a reply points at, and what went wrong. */
-const PEEKS = '.cite, .step[data-how="retry"] .line, .err button.why';
+/** What has one: the pages a reply points at, what it looked up on its way (steps taken together
+ *  as one, or, opened up, each of them), and what went wrong. */
+const PEEKS = '.cite, .step.online:not(.open), .step.online.open .one, .step[data-how="retry"] .line, .err button.why';
 
 /** What draws the card for `at`, one of PEEKS, if it has one. */
 function drawerOf(at) {
   if (at.tries) return (box) => (at.card = drawTrouble(box, at.tries, () => copyOut(report(at.tries))));
-  if (at.dataset.cites) return (box) => (at.card = drawSources(box, pagesOf(at), (url) => invoke("open_link", { url })));
-  return null;
+  const open = (url) => invoke("open_link", { url });
+  if (at.dataset.cites) return (box) => (at.card = drawSources(box, pagesOf(at), open));
+  if (!at.looked) return null;
+  if (at.looked[0].how !== "search") {
+    const pages = at.looked.flatMap(readBy);
+    return pages.length ? (box) => (at.card = drawSources(box, pages, open)) : null;
+  }
+  // Gone through to another search than it came up with, that one still shows as more comes in.
+  const was = cardOf(at)?.at();
+  const i = was === undefined || was === at.shown ? at.first : was;
+  at.shown = at.first;
+  return (box) => (at.card = drawSearches(box, at.looked, foundBy, open, i));
 }
+
+/** The pages search `step` found; nothing when the provider didn't say. */
+const foundBy = (step) => step.found?.map((n) => chat.sources.get(n)).filter(Boolean);
+
+/** The pages `step` opened, with what is known of them from a search. */
+const readBy = (step) => (step.what ?? []).map((url) => [...chat.sources.values()].find((s) => s.url === url) ?? { url, title: "", date: "", about: "" });
 
 /** The card for `at`, one of PEEKS; right away with `now`. */
 function look(at, now = false) {
@@ -2432,10 +2696,21 @@ const closeEl = closeButton();
 barEl.append(el("i"));
 viewEl.append(closeEl, barEl);
 
+/** Whether long lines of code wrap, in every code block; kept for the next time as well. */
+function wrapCode(on) {
+  chatEl.classList.toggle("nowrap", !on);
+  try {
+    localStorage.setItem("codeWrap", on);
+  } catch {}
+}
+
 /** `p`: what the chat does things with (pet.js, `pet`). */
 export function startChat(p) {
   pet = p;
   chatEl.prepend(viewEl, moreEl);
+  try {
+    chatEl.classList.toggle("nowrap", localStorage.getItem("codeWrap") === "false");
+  } catch {}
   startPeek(chatEl, () => pet.edges, pet.queueHitRects);
   barEl.addEventListener("pointerdown", dragBar);
   // As on the copy button: the focus stays in the box.
@@ -2465,7 +2740,7 @@ export function startChat(p) {
     (e) => {
       if (!chat || chatEl.classList.contains("away")) return;
       // What the provider said, when there is more of it than shows, scrolls itself.
-      const said = e.target.closest(".peek .said");
+      const said = e.target.closest(".peek :is(.said, .hits)");
       if (said && said.scrollHeight > said.clientHeight + 1) return;
       if (e.target.closest(".peek")) return e.preventDefault();
       const dy = e.deltaY * ([1, 40, 400][e.deltaMode] ?? 1);
@@ -2489,7 +2764,13 @@ export function startChat(p) {
     const copy = e.target.closest(".code-copy");
     if (copy) {
       e.stopPropagation();
-      copyWith(copy.parentElement.querySelector("pre")?.textContent, copy, "复制代码");
+      copyWith(copy.closest(".code").querySelector("pre")?.textContent, copy, "复制代码");
+      return;
+    }
+    if (e.target.closest(".code-wrap")) {
+      e.stopPropagation();
+      wrapCode(chatEl.classList.contains("nowrap"));
+      layoutChat();
       return;
     }
     const cite = e.target.closest(".cite");
@@ -2515,17 +2796,17 @@ export function startChat(p) {
   });
   chatEl.addEventListener("focusin", (e) => {
     const at = e.target.closest(PEEKS);
-    if (at?.matches(":focus-visible")) look(at, true);
+    if (at && e.target.matches(":focus-visible")) look(at, true);
   });
   chatEl.addEventListener("focusout", (e) => {
     if (e.target.closest(PEEKS) && !e.relatedTarget?.closest?.(".peek")) unpeek();
   });
-  // The arrows go through the pages of a label with the focus on it.
+  // The arrows go through the pages of a label with the focus on it, or the searches of a row.
   chatEl.addEventListener("keydown", (e) => {
     const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-    const cite = way && e.target.closest(".cite");
-    const card = cite && cardOf(cite);
-    if (!card || pagesOf(cite).length < 2) return;
+    const at = way && e.target.closest(".cite, .step.online");
+    const card = at && cardOf(at);
+    if (!card) return;
     e.preventDefault();
     card.go(way);
   });

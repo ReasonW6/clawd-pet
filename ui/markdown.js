@@ -19,7 +19,31 @@
   /** A code block's copy button: two sheets, and a tick once copied (style.css). */
   const COPY =
     '<svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.2A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7"/></svg><svg class="i-ok" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>';
+  /** Its button for whether long lines wrap: a line turning back under itself. */
+  const WRAP = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12M2 8h9.5a2.3 2.3 0 0 1 0 4.6H8.5M2 12.6h3"/><path d="M10.3 10.8 8.5 12.6l1.8 1.8"/></svg>';
   const esc = (s) => s.replace(/[&<>"']/g, (c) => ESC[c]);
+
+  /** Languages by what a fence calls them, where that isn't what they are called. */
+  const LANGS = {
+    js: "JavaScript", javascript: "JavaScript", mjs: "JavaScript", cjs: "JavaScript", node: "JavaScript", jsx: "JSX",
+    ts: "TypeScript", typescript: "TypeScript", tsx: "TSX",
+    py: "Python", python: "Python", python3: "Python", ipynb: "Python",
+    rs: "Rust", rust: "Rust", go: "Go", golang: "Go", java: "Java", kt: "Kotlin", kotlin: "Kotlin", swift: "Swift", scala: "Scala", dart: "Dart",
+    c: "C", h: "C", cpp: "C++", "c++": "C++", cc: "C++", hpp: "C++", cs: "C#", csharp: "C#", "c#": "C#", fs: "F#", fsharp: "F#", objc: "Objective-C",
+    rb: "Ruby", ruby: "Ruby", php: "PHP", pl: "Perl", perl: "Perl", lua: "Lua", r: "R", jl: "Julia", julia: "Julia", hs: "Haskell", haskell: "Haskell", ex: "Elixir", elixir: "Elixir",
+    sh: "Shell", shell: "Shell", bash: "Bash", zsh: "Zsh", console: "终端", terminal: "终端", ps1: "PowerShell", powershell: "PowerShell", pwsh: "PowerShell", bat: "批处理", cmd: "批处理", batch: "批处理",
+    html: "HTML", htm: "HTML", xml: "XML", svg: "SVG", vue: "Vue", svelte: "Svelte", css: "CSS", scss: "SCSS", sass: "Sass", less: "Less",
+    json: "JSON", json5: "JSON5", jsonc: "JSON", yaml: "YAML", yml: "YAML", toml: "TOML", ini: "INI", env: "ENV", csv: "CSV",
+    sql: "SQL", graphql: "GraphQL", md: "Markdown", markdown: "Markdown", tex: "LaTeX", latex: "LaTeX", diff: "Diff", patch: "Diff", regex: "正则",
+    dockerfile: "Dockerfile", docker: "Dockerfile", makefile: "Makefile", make: "Makefile", cmake: "CMake", nginx: "Nginx", mermaid: "Mermaid",
+    text: "文本", txt: "文本", plain: "文本", plaintext: "文本",
+  };
+
+  /** What a code block says its language is, from its fence's info string. */
+  function langOf(info) {
+    const name = /^[^\s{]*/.exec(info.trim().replace(/^\{\s*\.?/, ""))[0].replace(/[},:].*$/, "");
+    return (Object.hasOwn(LANGS, name.toLowerCase()) ? LANGS[name.toLowerCase()] : name.slice(0, 24)) || "代码";
+  }
 
   // ---- formulas
 
@@ -237,9 +261,12 @@
         flush();
         const close = new RegExp(`^ {0,3}\\${m[1][0]}{${m[1].length},}\\s*$`);
         const code = [];
+        // While the fence itself is still being written, half a name is none.
+        const lang = langOf(i < lines.length - 1 ? line.slice(m[0].length) : "");
         for (i++; i < lines.length && !close.test(lines[i]); i++) code.push(lines[i]);
-        // With a button to copy it (chat.js); long lines scroll sideways rather than wrap.
-        out += `<div class="code"><pre><code>${esc(code.join("\n"))}</code></pre><button class="code-copy" type="button" title="复制代码">${COPY}</button></div>`;
+        // Over it, its language, and buttons for whether long lines wrap and to copy it (chat.js).
+        const bar = `<div class="code-bar"><span>${esc(lang)}</span><button class="code-wrap" type="button" title="自动换行">${WRAP}</button><button class="code-copy" type="button" title="复制代码">${COPY}</button></div>`;
+        out += `<div class="code">${bar}<pre><code>${esc(code.join("\n"))}</code></pre></div>`;
       } else if ((m = MATH_OPEN.exec(line)) && (m = displayMath(lines, i, m))) {
         flush();
         out += `<div class="math">${math(m.tex, true, to.onReady)}</div>`;

@@ -96,6 +96,14 @@ pub fn peek(w: &WebviewWindow, side: Option<Side>, cut: f64) -> bool {
     true
 }
 
+/// The window got `by` px wider on either side of the pet (logical; narrower below 0), so
+/// what is to be at the screen's edge is that much further in, until the page says so itself.
+pub fn widened(by: f64) {
+    if let Some((_, Some(cut))) = PEEK.locked().as_mut() {
+        *cut += by;
+    }
+}
+
 /// A drag began: out of peeking, and nothing pushed against yet.
 pub fn drag_started() {
     SLIDE.fetch_add(1, Ordering::SeqCst);

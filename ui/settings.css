@@ -917,7 +917,7 @@ select.native {
   cursor: pointer;
 }
 
-#update-notes .code-copy {
+#update-notes .code-bar {
   display: none;
 }
 

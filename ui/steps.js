@@ -52,6 +52,9 @@ export function detailOf({ how, what = [], note }) {
   return how === "read" || how === "link" ? sites(what) : what.join("、");
 }
 
+/** Whether a step went online, and has a card for what it looked up (peek.js). */
+export const online = ({ how }) => how === "search" || how === "read" || how === "link";
+
 /** How steps taken together (thread.js `grouped`) stand: at it while one is, come to nothing
  *  only if they all did. */
 export function stateOf(steps) {

@@ -100,8 +100,18 @@ const ROOM_STEP: f64 = 40.0;
 /// Not saved: the window starts without it.
 static EXTRA_ROOM: AtomicU64 = AtomicU64::new(0);
 
+/// How much wider than ROOM_WIDTH the room for bubbles is (logical px, as f64 bits), for a
+/// long reply in the chat, whose box gets wider as well. Not saved either.
+static EXTRA_WIDTH: AtomicU64 = AtomicU64::new(0);
+/// The most that gets to.
+const EXTRA_WIDTH_MAX: f64 = 1000.0;
+
 fn extra_room() -> f64 {
     f64::from_bits(EXTRA_ROOM.load(Ordering::SeqCst))
+}
+
+fn extra_width() -> f64 {
+    f64::from_bits(EXTRA_WIDTH.load(Ordering::SeqCst))
 }
 
 /// The room for bubbles above the pet, and under its status line, before it grows.
@@ -134,13 +144,28 @@ fn grown(now: f64, need: f64, base: f64, most: f64) -> f64 {
     }
 }
 
+/// How much wider than ROOM_WIDTH the room for bubbles gets for one that takes `wide` across.
+fn widened(wide: f64) -> f64 {
+    // Not -0.0, as above.
+    if wide > ROOM_WIDTH {
+        (wide - ROOM_WIDTH).min(EXTRA_WIDTH_MAX)
+    } else {
+        0.0
+    }
+}
+
 /// Wide enough that with the pet's body against a side of the screen, the part of the
 /// window still on screen (the body and the half of the rest on its inner side) holds
-/// ROOM_WIDTH: bubbles and the status line keep their width there, against the edge.
+/// `room` px, ROOM_WIDTH or more: bubbles and the status line keep their width there,
+/// against the edge.
+fn window_width(cfg: &Config, room: f64) -> f64 {
+    let s = cfg.size as f64;
+    (s + 40.0).max(2.0 * room - BODY_SHARE * s)
+}
+
 /// From the top: the room for bubbles, the pet, its status line, the room again.
 fn window_size(cfg: &Config) -> LogicalSize<f64> {
-    let s = cfg.size as f64;
-    LogicalSize::new((s + 40.0).max(2.0 * ROOM_WIDTH - BODY_SHARE * s), 2.0 * bubble_room(cfg) + s + LABEL_SPACE)
+    LogicalSize::new(window_width(cfg, ROOM_WIDTH + extra_width()), 2.0 * bubble_room(cfg) + cfg.size as f64 + LABEL_SPACE)
 }
 
 /// What the window's layout hangs on, copied out of the config (logical px).
@@ -1186,10 +1211,11 @@ fn move_anchored(w: &WebviewWindow, old: (LogicalSize<f64>, Layout), new: (Logic
 }
 
 /// From the page: the room the bubble on show takes above the pet (`px`, logical, 0 for
-/// none). The room for bubbles grows for one taller than it, as far as the screen shows
-/// (`grown`), and goes back once it's gone. The pet stays where it is.
+/// none), and across (`wide`, for a chat with a long reply in it, 0 otherwise). The room for
+/// bubbles grows for one taller than it, as far as the screen shows (`grown`), or wider, and
+/// goes back once it's gone. The pet stays where it is.
 #[tauri::command]
-fn set_bubble_need(px: f64, window: WebviewWindow, state: State<'_, AppState>) {
+fn set_bubble_need(px: f64, wide: f64, window: WebviewWindow, state: State<'_, AppState>) {
     // Not while the pet is dragged: the system's move loop goes on from the window's rect
     // as it was, and would cut it short or let the pet jump. The page asks again when
     // it's dropped.
@@ -1203,11 +1229,15 @@ fn set_bubble_need(px: f64, window: WebviewWindow, state: State<'_, AppState>) {
     let most =
         edges::work_span(&window).map_or(f64::INFINITY, |(top, bottom)| (old.room - top).max(bottom - old.room - old.size - LABEL_SPACE));
     let extra = grown(extra_room(), px, base_room(&cfg), most);
+    let wider = widened(wide);
     let before = window_size(&cfg);
-    if EXTRA_ROOM.swap(extra.to_bits(), Ordering::SeqCst) == extra.to_bits() {
+    let same = EXTRA_ROOM.swap(extra.to_bits(), Ordering::SeqCst) == extra.to_bits();
+    if EXTRA_WIDTH.swap(wider.to_bits(), Ordering::SeqCst) == wider.to_bits() && same {
         return;
     }
-    move_anchored(&window, (before, old), (window_size(&cfg), Layout::of(&cfg)));
+    let after = window_size(&cfg);
+    edges::widened((after.width - before.width) / 2.0);
+    move_anchored(&window, (before, old), (after, Layout::of(&cfg)));
 }
 
 fn place_initially(w: &WebviewWindow, cfg: &Config) {
@@ -1583,11 +1613,12 @@ fn main() {
                 let st = window.state::<AppState>();
                 let scale = window.scale_factor().unwrap_or(1.0);
                 let mut cfg = st.config.locked();
-                cfg.x = Some(p.x);
-                // Where it would be without the room grown for a tall bubble, which the
-                // window starts without.
+                // Where it would be without the room grown for a tall or a wide bubble, which
+                // the window starts without.
+                let width = window_width(&cfg, ROOM_WIDTH);
+                cfg.x = Some(p.x + ((window_size(&cfg).width - width) / 2.0 * scale).round() as i32);
                 cfg.y = Some(p.y + (extra_room() * scale).round() as i32);
-                cfg.width = Some(window_size(&cfg).width);
+                cfg.width = Some(width);
                 st.dirty.store(true, Ordering::SeqCst);
             }
             if let Some(w) = main_window(window.app_handle()) {
@@ -1620,6 +1651,19 @@ mod tests {
         // Gone, or never there.
         assert_eq!(grown(320.0, 0.0, 210.0, 800.0), 0.0);
         assert_eq!(grown(320.0, f64::NAN, 210.0, 800.0), 0.0);
+    }
+
+    #[test]
+    fn room_gets_wider_for_a_wide_bubble() {
+        for none in [0.0, 300.0, ROOM_WIDTH, f64::NAN] {
+            assert_eq!(widened(none).to_bits(), 0.0f64.to_bits());
+        }
+        assert_eq!(widened(ROOM_WIDTH + 500.0), 500.0);
+        assert_eq!(widened(f64::INFINITY), EXTRA_WIDTH_MAX);
+        // With the body against a side of the screen, that much is still on it.
+        let cfg = Config::default();
+        let (size, width) = (cfg.size as f64, window_width(&cfg, ROOM_WIDTH + 500.0));
+        assert_eq!(width / 2.0 + BODY_SHARE * size / 2.0, ROOM_WIDTH + 500.0);
     }
 
     #[test]

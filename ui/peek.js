@@ -1,9 +1,10 @@
 // The little card that comes up over the chat with the cursor (or the keyboard's focus) on
-// something that has more to it: the pages a reply points at, and what went wrong with it. One
-// at a time, by what it is about, inside the part of the window on screen.
+// something that has more to it: the pages a reply points at, what it looked up on its way, and
+// what went wrong with it. One at a time, by what it is about, inside the part of the window on
+// screen.
 
 import { el, clamp } from "./util.js";
-import { art } from "./steps.js";
+import { art, rowWords } from "./steps.js";
 import { hostOf, siteOf } from "./cites.js";
 import { tell } from "./trouble.js";
 
@@ -161,26 +162,32 @@ export function swapWords(box, text) {
 
 const TILES = ["#b05025", "#3f6f78", "#6fab74", "#8a6fae", "#c4862b", "#5b7fb5"];
 
-/** Draws pages `list` (`{ url, title, date, about }`) into the card one at a time, with a way
- *  to go through them. `open` opens one. */
-export function drawSources(box, list, open) {
-  let i = 0;
-  box.classList.add("sources");
-  const top = el("div", "top");
-  const tile = el("i", "tile");
-  const site = el("span", "site");
-  top.append(tile, site);
+/** A site's name as a little tile, its first letter on a colour of its own. */
+function tileOf(url, tile = el("i", "tile")) {
+  const name = siteOf(url);
+  tile.textContent = name[0].toUpperCase();
+  tile.style.background = TILES[[...name].reduce((n, c) => n + c.charCodeAt(0), 0) % TILES.length];
+  return tile;
+}
+
+/**
+ * The `count` things of one card, one at a time, with a way to go through them after what else is
+ * on `top`. `draw(i)` gives the page for one, and brings what is on `top` up to date with it;
+ * `what`: what they are called; `i`: the first one shown.
+ */
+function leaf(box, top, count, what, draw, i = 0) {
   const stage = el("div", "stage");
-  const count = el("span", "count");
+  const at = el("span", "count");
   const go = (way) => {
-    i = (i + way + list.length) % list.length;
-    draw(way);
+    if (count < 2) return;
+    i = (i + way + count) % count;
+    show(way);
   };
-  if (list.length > 1) {
+  if (count > 1) {
     const pager = el("div", "pager");
     for (const [cls, title, way] of [
-      ["back", "上一个来源", -1],
-      ["next", "下一个来源", 1],
+      ["back", `上一${what}`, -1],
+      ["next", `下一${what}`, 1],
     ]) {
       const b = el("button", cls);
       b.title = title;
@@ -188,24 +195,14 @@ export function drawSources(box, list, open) {
       b.onclick = () => go(way);
       pager.append(b);
     }
-    pager.firstChild.after(count);
+    pager.firstChild.after(at);
     top.append(pager);
   }
   box.append(top, stage);
 
-  function draw(way = 0) {
-    const s = list[i];
-    const name = siteOf(s.url);
-    tile.textContent = name[0].toUpperCase();
-    tile.style.background = TILES[[...name].reduce((n, c) => n + c.charCodeAt(0), 0) % TILES.length];
-    swapWords(site, hostOf(s.url));
-    count.textContent = `${i + 1}/${list.length}`;
-    const page = el("button", "page");
-    page.title = s.url;
-    page.append(el("b", "", s.title || s.url));
-    if (s.about) page.append(el("span", "about", s.about));
-    page.append(el("small", "", [s.date, "点开看原文 ↗"].filter(Boolean).join(" · ")));
-    page.onclick = () => open(s.url);
+  function show(way = 0) {
+    at.textContent = `${i + 1}/${count}`;
+    const page = draw(i);
     const was = stage.lastElementChild;
     stage.append(page);
     if (!was) return;
@@ -227,8 +224,71 @@ export function drawSources(box, list, open) {
       moved();
     }, 240);
   }
-  draw();
-  return { current: () => list[i], go };
+  show();
+  return { at: () => i, go };
+}
+
+/** Draws pages `list` (`{ url, title, date, about }`) into the card one at a time. `open` opens
+ *  one; `i`: the first one shown. */
+export function drawSources(box, list, open, i) {
+  box.classList.add("sources");
+  const top = el("div", "top");
+  const tile = el("i", "tile");
+  const site = el("span", "site");
+  top.append(tile, site);
+  const draw = (i) => {
+    const s = list[i];
+    tileOf(s.url, tile);
+    swapWords(site, hostOf(s.url));
+    const page = el("button", "page");
+    page.title = s.url;
+    page.append(el("b", "", s.title || s.url));
+    if (s.about) page.append(el("span", "about", s.about));
+    page.append(el("small", "", [s.date, "点开看原文 ↗"].filter(Boolean).join(" · ")));
+    page.onclick = () => open(s.url);
+    return page;
+  };
+  const card = leaf(box, top, list.length, "个来源", draw, i);
+  return { ...card, current: () => list[card.at()] };
+}
+
+// ---- what it looked up on its way
+
+/** Draws searches `steps` (steps.js) into the card one at a time: what for, and what came of it.
+ *  `pages(step)`: the pages it found, or nothing where the provider doesn't say; `open` opens
+ *  one; `i`: the first one shown. */
+export function drawSearches(box, steps, pages, open, i) {
+  box.classList.add("sources", "searches");
+  const top = el("div", "top");
+  const ico = el("span", "ico");
+  ico.innerHTML = art("search");
+  const said = el("span", "site");
+  top.append(ico, said);
+  const draw = (i) => {
+    const s = steps[i];
+    const found = pages(s);
+    const none = found && !found.length;
+    const came = s.state === "busy" ? "正在搜索…" : found?.length ? `搜到 ${found.length} 个网页` : none ? "没搜到能列出来的网页" : rowWords(s);
+    swapWords(said, came);
+    const page = el("div", "page");
+    const what = (s.what ?? []).join("、");
+    page.append(el("b", "", what || "搜索词没给出来"));
+    if (found?.length) {
+      const hits = el("div", "hits");
+      for (const f of found) {
+        const hit = el("button", "hit");
+        hit.title = f.url;
+        const words = el("span", "words");
+        words.append(el("span", "", f.title || f.url), el("small", "", [hostOf(f.url), f.date].filter(Boolean).join(" · ")));
+        hit.append(tileOf(f.url), words);
+        hit.onclick = () => open(f.url);
+        hits.append(hit);
+      }
+      page.append(hits);
+    } else if (s.state === "done" && !found) page.append(el("small", "", "服务商自己搜的，没说搜到了哪些网页"));
+    return page;
+  };
+  return leaf(box, top, steps.length, "次搜索", draw, i);
 }
 
 // ---- what went wrong

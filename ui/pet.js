@@ -32,17 +32,18 @@ import {
   startChat,
   chatRects,
   cursorOut,
+  chatNeed,
   takeFiles,
   END_NAMES,
 } from "./chat.js";
 import {
   QUOTA_STALE_MS,
   QUOTA_HIDE_MS,
-  QUOTA_LEVELS,
   QUOTA_NAMES,
   quotaWindow as mergeQuota,
   quotaStale as staleAt,
-  untilText,
+  quotaLook,
+  resetText,
   agoText,
   quotaWarning,
 } from "./quota.js";
@@ -1058,8 +1059,9 @@ function renderLabel() {
 // ---------------------------------------------------------------- Claude plan usage
 
 // How much of the Claude plan's 5-hour and weekly windows is used (quota.rs): two pixel
-// bars by the status line, the details on hover. The desktop app's numbers come without
-// reset times; the terminal's (through the status line relay) come with them.
+// bars by the status line, the details on hover. The desktop app's numbers come with no more
+// than a guess at when they start over; the terminal's (through the status line relay) with
+// the time itself.
 const quotaEl = $("quota");
 const quotaCard = $("quota-card");
 let quota = { desktop: null, cli: null };
@@ -1109,20 +1111,22 @@ function renderQuota() {
       const bar = quotaEl.querySelector(`.${key}`);
       // Ten pixels of 2 px with 1 px between; anything used shows at least one.
       bar.style.setProperty("--fill", `${w ? Math.ceil(w.pct / 10) * 3 : 0}px`);
-      bar.classList.toggle("stale", !w || quotaStale(w));
-      bar.classList.toggle("hot", Boolean(w) && w.pct >= QUOTA_LEVELS[0]);
-      bar.classList.toggle("full", Boolean(w) && w.pct >= QUOTA_LEVELS[1]);
+      const look = quotaLook(w, t);
+      for (const l of ["stale", "hot", "full"]) bar.classList.toggle(l, look === l);
     }
     quotaEl.classList.toggle("stale", known.every(quotaStale));
-    const near = known.some((w) => !quotaStale(w) && w.pct >= QUOTA_LEVELS[0]);
+    const looks = known.map((w) => quotaLook(w, t));
+    const full = looks.includes("full");
+    const near = full || looks.includes("hot");
     quotaEl.classList.toggle("near", near);
-    // Close to a limit, a mark beside the bars says so, whatever the colours do.
+    // Past blue, a mark beside the bars says so too, whatever the colours do.
     const warn = quotaEl.querySelector(".warn");
     warn.hidden = !near;
+    warn.classList.toggle("full", full);
     if (near && !warn.firstChild) warn.innerHTML = pix("bang");
     // What the bars show, in words, for a screen reader.
     const said = Object.entries(wins).map(([key, w]) => `${QUOTA_NAMES[key]} ${!w ? "还没有数据" : `${Math.round(w.pct)}%${quotaStale(w) ? "（可能已过时）" : ""}`}`);
-    quotaEl.setAttribute("aria-label", `Claude 额度：${said.join("，")}${near ? "，快用完了" : ""}`);
+    quotaEl.setAttribute("aria-label", `Claude 额度：${said.join("，")}${full ? "，快用完了" : near ? "，用了不少" : ""}`);
     if (!quotaCard.hidden) renderQuotaCard(wins);
     warnQuota(wins);
     // Looked at again when something changes by itself: numbers going stale, a window
@@ -1144,15 +1148,14 @@ function renderQuotaCard(wins) {
   const latest = Object.values(wins).filter((w) => w && !w.reset).sort((a, b) => b.at - a.at)[0];
   for (const [key, w] of Object.entries(wins)) {
     const row = el("div", "qrow");
-    const bar = el("span", `qbar${!w || quotaStale(w) ? " stale" : w.pct >= QUOTA_LEVELS[1] ? " hot full" : w.pct >= QUOTA_LEVELS[0] ? " hot" : ""}`);
+    const bar = el("span", `qbar ${quotaLook(w, now())}`);
     const fill = el("b");
     // Twenty pixels of 4 px with 1 px between.
     fill.style.width = `${w ? Math.ceil(w.pct / 5) * 5 : 0}px`;
     bar.append(fill);
     row.append(el("span", "qname", QUOTA_NAMES[key]), bar, el("span", "qpct", w ? `${Math.round(w.pct)}%` : "–"));
     card.append(row);
-    const sub = !w ? "还没有数据" : w.reset ? "已重置" : w.resets ? untilText(w.resets, now()) : "";
-    if (sub) card.append(el("div", "qsub", sub));
+    card.append(el("div", "qsub", resetText(w, now())));
   }
   if (latest) {
     const from = latest.src === "cli" ? "终端" : "桌面版";
@@ -1468,7 +1471,6 @@ function drawBubble() {
     const close = el("button", "fold");
     close.title = "收起到小圆点";
     close.setAttribute("aria-label", close.title);
-    close.innerHTML = pix("fold");
     close.onclick = (e) => {
       e.stopPropagation();
       fold();
@@ -1921,6 +1923,10 @@ const FLIP_SLACK = 40;
 let petSize = 200;
 let contentTop = 0;
 
+/** How high the chat gets with `room` px for bubbles, all of it on screen: above the drawing, or
+ *  `below`. */
+const chatHeight = (room, below) => (below ? room - BELOW_GAP - 6 : room + petSize * contentTop - 16 - 6);
+
 /** How much of the room for bubbles is on screen: above the drawing, and below. */
 function rooms() {
   const below = (innerHeight - petSize - LABEL_SPACE) / 2;
@@ -1946,9 +1952,10 @@ function pickSide(el, need) {
 
 // A bubble taller than the room for it (a long question, a long command) is shown whole:
 // the room grows for it, above the pet and under its status line alike, and goes back
-// once it's gone. The page says how much room the bubble takes; how much the room grows
-// by, in what steps and up to where, is for main.rs (`set_bubble_need`), which knows the
-// room and where the screen ends. The pet stays where it is.
+// once it's gone; for a long reply in the chat, whose box gets bigger (chat.js), it grows
+// wider too. The page says how much room there is to be; how much the room grows by, in what
+// steps and up to where, is for main.rs (`set_bubble_need`), which knows the room and where
+// the screen ends. The pet stays where it is.
 
 /** Above the pet the bubble's tail and margins take this much, and the drawing may start
  *  at the sprite's top. */
@@ -1961,10 +1968,12 @@ function growRoom() {
   // Not while it's dragged: the system's move loop goes by the window's rect as it was,
   // and the most room there is changes with where the pet is (`onDragEnd` asks again).
   if (dragging) return;
-  const need = bubble.hidden ? 0 : Math.ceil(bubbleHeight() + BUBBLE_MARGIN);
+  const { high, wide } = chatNeed();
+  const px = Math.max(bubble.hidden ? 0 : Math.ceil(bubbleHeight() + BUBBLE_MARGIN), high && high + BUBBLE_MARGIN);
+  const need = `${px}x${wide}`;
   if (need === roomAsked) return;
   roomAsked = need;
-  invoke("set_bubble_need", { px: need });
+  invoke("set_bubble_need", { px, wide });
 }
 
 /** The bubble's height with all it has in it, however little room it has now. */
@@ -2508,6 +2517,8 @@ const pet = {
   renderBubble,
   queueHitRects,
   pickSide,
+  chatHeight,
+  growRoom,
   askClaude,
   askingClaude: () => Boolean(claudeCard()),
   /** A chat opens: it is up, and leaves what it was doing. */
