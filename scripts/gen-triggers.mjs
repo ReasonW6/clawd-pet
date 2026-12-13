@@ -175,7 +175,7 @@ const claude = section(
 
 // ------------------------------------------------------------ daily life
 
-const KIND_NAMES = { routine: "作息", hobby: "爱好", music: "音乐", sports: "运动", cosplay: "角色扮演", chores: "家务", project: "折腾小项目", season: "当季", oops: "小意外", surprise: "随机惊喜", mood: "情绪", holiday: "节日" };
+const KIND_NAMES = { routine: "作息", hobby: "爱好", music: "音乐", sports: "运动", cosplay: "角色扮演", chores: "家务", project: "折腾小项目", games: "玩游戏", season: "当季", oops: "小意外", surprise: "随机惊喜", mood: "情绪", holiday: "节日" };
 const SEASON_NAMES = { spring: "春（3–5 月）", summer: "夏（6–8 月）", autumn: "秋（9–11 月）", winter: "冬（12–2 月）" };
 const LIFE_INFO = {
   hobby: "画画、钓鱼、拍照、折纸、拼图这些随时都可能做的小爱好。",
@@ -184,6 +184,7 @@ const LIFE_INFO = {
   cosplay: "变装小剧场：故事、舞台、职业体验。晚间更常见。",
   chores: "扫地、洗衣、洗碗、擦窗。深夜不做。",
   project: "摸鱼折腾自己的小项目。上午更常见。用的都不是「Claude 在干活」的那几个动画。",
+  games: "Clawd 版的两款游戏：方块世界里的苦力怕、末影人、恶魂、骷髅、僵尸、村民、狼和彩虹羊，下界、鞘翅和挖矿翻车；战术射击里的下包拆包、冲 B、叠人偷看、BOT、蹲点、燃烧瓶、360 不开镜、听脚步、喷漆、自己闪自己和小鸡。晚间更常见，早晨很少，上午、午后和深夜少一些。",
 };
 const MOOD_INFO = {
   happy: "Claude 干完一轮 1 分钟以上的活之后，持续 3 分钟。",
@@ -193,7 +194,7 @@ const MOOD_INFO = {
   lonely: "没人理它之后再过 15 分钟（默认设置下即总共 20 分钟没操作），一直到你回来。",
   grumpy: "被连点 5 下惹毛之后，持续 30 秒。这时候摸摸它，会直接变成「被宠着」。",
   down: "一轮里第 3 次工具失败，或 API 出错之后，持续 3 分钟。",
-  sleepy: "离夜间的睡眠时段不到 30 分钟。这时不运动、不出小意外，变装、音乐、家务也少。",
+  sleepy: "离夜间的睡眠时段不到 30 分钟。这时不运动、不出小意外，变装、音乐、家务、玩游戏也少。",
 };
 
 // Share of each kind of scene in a plain hour: no tilt, no mood, no holiday.
@@ -223,7 +224,7 @@ const life = section(
     `<div class="note">按下表的权重抽一个种类，再从这个种类里挑一个最近没演过的场景。两行权重分别对应<b>你在用电脑</b>和<b>键鼠一阵没动静</b>（你可能走开了，也可能在看视频）：后一种情况下它更爱运动和变装，同时会无聊、想你。小字是平常时段里的占比。${weightTable}
     <ul>
       <li><b>看时间</b>：每个作息时段会把某些种类调多或调少（写在下面每个时段里），比如傍晚运动 ×1.8、深夜不运动。</li>
-      <li><b>有连续性</b>：演完爱好、音乐、运动、角色扮演、家务、小项目里的一种，有 40% 的可能接着演同一种（最多连 3 个），所以会出现「连着练几项」「连换几套衣服」。</li>
+      <li><b>有连续性</b>：演完爱好、音乐、运动、角色扮演、家务、小项目、玩游戏里的一种，有 40% 的可能接着演同一种（最多连 3 个），所以会出现「连着练几项」「连换几套衣服」。</li>
       <li><b>有开场</b>：开始运动先${esc(bySlug[SCENE_INTRO.sports].zh)}一遍，开始变装先${esc(bySlug[SCENE_INTRO.cosplay].zh)}一遍；接着演同一种时不再重复。</li>
     </ul></div>`,
     row({ when: "开场动作", how: "见上面第三条，各播一遍。", play: ["scene", ""], code: "SCENE_INTRO", slugs: Object.values(SCENE_INTRO) }),
