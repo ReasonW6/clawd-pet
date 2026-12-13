@@ -22,6 +22,14 @@ const tries = ({ n, of }) => (n ? ` ${n}/${of}` : "");
 export const headWords = (step) => WORDS[step.how].head + tries(step);
 export const rowWords = (step) => WORDS[step.how][step.state === "fail" ? "failed" : "row"] + tries(step);
 
+/** How many times the request that went wrong last was tried again, if it was: its tries are
+ *  the last step, whether or not some of its words came before it went wrong. A step after
+ *  them (the round's tools, the next round) means they came to something. */
+export function triedLast(steps) {
+  const last = steps.at(-1);
+  return last?.how === "retry" ? last.n : undefined;
+}
+
 /** Where pages are, for a step that opens them: their sites, each once. */
 function sites(urls) {
   const hosts = urls.map((u) => {

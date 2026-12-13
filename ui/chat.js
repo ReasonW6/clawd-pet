@@ -18,7 +18,7 @@
 
 import { MIN, now, pick, el, clamp } from "./util.js";
 import { turnsOf, stepTurn, cutAt, trimCount, replyKept, boxHolds, wheelHolds, replyText, fixInSettings, partsOf, answerIn } from "./thread.js";
-import { art, headWords, rowWords, detailOf, took } from "./steps.js";
+import { art, headWords, rowWords, detailOf, took, triedLast } from "./steps.js";
 
 const { invoke } = window.__TAURI__.core;
 const chatEl = document.getElementById("chat");
@@ -622,6 +622,7 @@ function sendChat(m) {
 function startReply(r) {
   r.head = el("button", "head live");
   r.head.disabled = true; // until there is something folded up under it
+  r.head.setAttribute("aria-expanded", true); // open while it is at it (r.open)
   r.icon = el("span", "ico");
   r.words = el("span", "words");
   r.head.append(r.icon, r.words);
@@ -808,7 +809,7 @@ export function onAi({ id, kind, text }) {
     const short = shortening(r);
     if (short) short.kept = true;
   } else if (kind === "done" || kind === "error") {
-    r.tried = trying(r)?.n; // and it still went wrong, if it did
+    r.tried = triedLast(r.steps); // and it still went wrong, if it did
     endReply(r);
     r.error = kind === "error" ? text : null;
     r.refused = kind === "done" && text === "refused";

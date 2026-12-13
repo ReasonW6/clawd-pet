@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { art, drawings, headWords, rowWords, detailOf, took } = await import("../ui/steps.js");
+const { art, drawings, headWords, rowWords, detailOf, took, triedLast } = await import("../ui/steps.js");
 
 const STEPS = ["search", "link", "read", "look", "recall", "setting", "shorten", "retry"];
 
@@ -41,4 +41,14 @@ test("how long it took", () => {
   assert.equal(took(59_700), "1 分钟");
   assert.equal(took(65_000), "1 分 5 秒");
   assert.equal(took(120_000), "2 分钟");
+});
+
+test("the tries told under an error are those of the request that went wrong", () => {
+  // Tried again until it gave up.
+  assert.equal(triedLast([{ how: "retry", n: 3, of: 3, state: "busy" }]), 3);
+  // The last try said something before it went wrong: its step was passed by then.
+  assert.equal(triedLast([{ how: "search" }, { how: "retry", n: 2, of: 3, state: "done" }]), 2);
+  // Tried again and it went through; what went wrong later wasn't tried again.
+  assert.equal(triedLast([{ how: "retry", n: 1, of: 3, state: "done" }, { how: "recall" }, { how: "round" }]), undefined);
+  assert.equal(triedLast([]), undefined);
 });

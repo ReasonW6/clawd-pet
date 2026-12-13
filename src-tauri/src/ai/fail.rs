@@ -21,6 +21,10 @@ pub enum Fail {
 }
 
 pub fn net(e: reqwest::Error) -> Fail {
+    // A request that couldn't even be put together (an address that isn't one) stays so.
+    if e.is_builder() {
+        return Fail::Other(format!("请求没发出去，看看设置里的地址对不对：{e}"));
+    }
     Fail::Midway(if e.is_timeout() {
         "等了半天没回音，网络可能不太好".into()
     } else if e.is_connect() {
@@ -78,7 +82,7 @@ pub fn describe(f: Fail) -> String {
 }
 
 /// A request turned down for asking for a model the provider doesn't have.
-fn no_such_model(msg: &str) -> bool {
+pub fn no_such_model(msg: &str) -> bool {
     let m = msg.to_lowercase();
     m.contains("model_not_found")
         || m.contains("模型不存在")
@@ -212,9 +216,43 @@ pub fn passing(f: &Fail) -> bool {
     match f {
         Fail::Status(408 | 425 | 500..=599, _) => true,
         Fail::Status(429, msg) => !spent(msg),
-        Fail::Midway(msg) => !spent(msg) && !too_long(f),
+        Fail::Midway(msg) => !spent(msg) && !too_long(f) && !msg.split_once(THEY_SAID).is_some_and(|(_, said)| stays(said)),
         _ => false,
     }
+}
+
+/// What a provider says in the stream (some relays and OpenAI-compatible services send
+/// these there rather than as a status) that asking again won't change: a model it doesn't
+/// have, the key or what it may do, or the content turned down, which would only be made
+/// again to be turned down again.
+fn stays(said: &str) -> bool {
+    const SIGNS: &[&str] = &[
+        // The key, or what it may do.
+        "api key",
+        "api_key",
+        "apikey",
+        "unauthorized",
+        "authentication",
+        "permission",
+        "forbidden",
+        "密钥",
+        "鉴权",
+        "认证",
+        "权限",
+        // The content turned down.
+        "content_filter",
+        "content filter",
+        "content_policy",
+        "content policy",
+        "moderation",
+        "safety",
+        "sensitive",
+        "敏感",
+        "审核",
+        "违规",
+    ];
+    let m = said.to_lowercase();
+    no_such_model(said) || SIGNS.iter().any(|w| m.contains(w))
 }
 
 /// A request turned down over thinking: the reasoning setting asks for what the model
@@ -389,6 +427,16 @@ mod tests {
             Fail::Status(429, "You exceeded your current quota, please check your plan and billing details.".into()),
             Fail::Status(429, "账户余额不足，请充值".into()),
             midway("prompt is too long: 208310 tokens > 200000 maximum"),
+            // In the stream too: a model it doesn't have, the key, the content turned down.
+            midway("The model `gpt-9` does not exist"),
+            midway("model_not_found"),
+            midway("Incorrect API key provided"),
+            midway("当前分组无权限访问该模型，权限不足"),
+            midway("Output blocked by content_filter"),
+            midway("The response was filtered due to the prompt triggering our safety system"),
+            midway("内容涉及敏感信息，未通过审核"),
+            // An address that isn't one: the request never went out.
+            net(reqwest::Client::new().get("not an address").build().unwrap_err()),
             Fail::Cut(false),
             Fail::Stopped,
             Fail::Other("聊天太长了，模型又没压缩出来".into()),

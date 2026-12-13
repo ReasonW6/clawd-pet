@@ -281,8 +281,9 @@ impl<'a> Again<'a> {
     }
 
     /// Tells the front end ("retry": which time it is, of how many, and what went wrong),
-    /// and waits for the moment to send it again.
-    async fn wait(&mut self, why: &str) {
+    /// and waits for the moment to send it again. False when the chat was stopped, closed or
+    /// moved on to a new message meanwhile: then nothing is sent again.
+    async fn wait(&mut self, why: &str) -> bool {
         let ms = WAITS[WAITS.len().min(self.done as usize + 1) - 1];
         self.done += 1;
         crate::log::error(format_args!("chat, trying again ({}/{}): {}", self.done, self.most, crate::log::outside(why)));
@@ -290,11 +291,12 @@ impl<'a> Again<'a> {
         let ms = if cfg!(test) { ms / 100 } else { ms };
         let nap = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms)));
         nap.await.or_log("wait to ask again");
+        !stopped(self.id)
     }
 }
 
 /// `send` for a round of the chat's turn, again by itself while what goes wrong may pass. A
-/// turn that said nothing at all counts as gone wrong. Only the round starts over: what
+/// round that said nothing at all and called no tool counts as gone wrong. Only the round starts over: what
 /// tools ran before it stays done.
 #[allow(clippy::too_many_arguments)]
 async fn send_again(
@@ -310,16 +312,20 @@ async fn send_again(
     let mut again = Again::new(app, out.id, retries);
     loop {
         let sent = send(t, system, msgs, kit, last, out).await;
+        // What this round said, not the turn: "let me look" before a tool, then nothing.
+        let said = out.said.len() > out.mark.0;
         let why = match &sent {
             Err(f) if passing(f) => describe(f.clone()),
-            Ok(r) if r.calls.is_empty() && !r.wrote && !r.refused && !r.paused => "模型什么都没回".into(),
+            Ok(r) if r.calls.is_empty() && !said && !r.refused && !r.paused => "模型什么都没回".into(),
             _ => return sent,
         };
         if !again.left() {
             return sent;
         }
         out.over();
-        again.wait(&why).await;
+        if !again.wait(&why).await {
+            return Err(Fail::Stopped);
+        }
     }
 }
 
@@ -828,7 +834,11 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                             let mut again = Again::new(&app, id, ai.retries);
                             let short = loop {
                                 match shorten(&t, &history).await {
-                                    Err(f) if passing(&f) && again.left() => again.wait(&describe(f)).await,
+                                    Err(f) if passing(&f) && again.left() => {
+                                        if !again.wait(&describe(f)).await {
+                                            break Err(Fail::Stopped);
+                                        }
+                                    }
                                     short => break short,
                                 }
                             };
@@ -1315,6 +1325,20 @@ data: [DONE]
             _ => says("在呢"),
         };
         assert_eq!(chat(17, 1, reply), of(&told, 4));
+        // A round that says nothing counts as gone wrong after one that did say something.
+        fn looks() -> String {
+            let function = json!({ "name": MEMORY_TOOL, "arguments": r#"{"names":["习惯/作息"]}"# });
+            let call = json!({ "index": 0, "id": "c1", "type": "function", "function": function });
+            let delta = json!({ "choices": [{ "delta": { "content": "我查一下", "tool_calls": [call] }, "finish_reason": "tool_calls" }] });
+            http("200 OK", &format!("data: {delta}\n\ndata: [DONE]\n\n"))
+        }
+        let told = ["text 我查一下", "recall", "round", "retry 1/3", "text \n", "text 在呢", "done"];
+        let reply = |n| match n {
+            0 => looks(),
+            1 => says(""),
+            _ => says("在呢"),
+        };
+        assert_eq!(chat(18, 3, reply), of(&told, 3));
     }
 
     #[cfg(windows)]
