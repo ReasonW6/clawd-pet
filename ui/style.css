@@ -1307,8 +1307,9 @@ body.tight #quota-card {
 }
 
 .msg.ai .body {
-  /* Room left within the column for the card's border and a scrollbar. */
-  max-width: min(252px, calc(var(--chat-w, 300px) - 12px));
+  /* Room left within the column for the card's border, a scrollbar, and the copy button
+     beside it (chat.js `ACTS_ROOM`). */
+  max-width: min(252px, calc(var(--chat-w, 300px) - 44px));
   min-width: 46px;
   padding: 8px 14px 9px;
   user-select: text;
@@ -1317,7 +1318,7 @@ body.tight #quota-card {
 }
 
 .msg.me .body {
-  max-width: min(224px, calc(var(--chat-w, 300px) - 4px));
+  max-width: min(224px, calc(var(--chat-w, 300px) - 56px));
   padding: 7px 13px 8px;
 }
 
@@ -1811,18 +1812,38 @@ body.tight #quota-card {
   transform: scale(0.9) rotate(90deg);
 }
 
-/* ---- copy and edit: a little pill on the lower edge, with the cursor on the bubble */
+/* ---- copy and edit: a little pill beside the bubble, on the side there is room on (right of a
+   reply, left of a message), level with its last line, with the cursor on the bubble */
 
-/* Over its neighbours, whose edge the pill reaches across the gap to. */
 .msg.hover {
   z-index: 1;
 }
 
+/* With the gap to the bubble, for the cursor to come across. Only the pill in it moves: the
+   fade at the ends of the view covers no more than this box takes. */
 .msg .acts {
   position: absolute;
-  /* Clear of the close badge on the lower corner below the pet. */
-  right: 14px;
-  bottom: -11px;
+  left: 100%;
+  /* Up with the part in view, looking back (chat.js). */
+  bottom: calc(7px + var(--lift, 0px));
+  padding: 0 2px 0 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+
+.msg.me .acts {
+  left: auto;
+  right: 100%;
+  padding: 0 6px 0 2px;
+}
+
+/* Below the pet, clear of the close badge on the lower corner. */
+#chat.below .msg.ai .acts {
+  bottom: calc(15px + var(--lift, 0px));
+}
+
+.msg .acts .pill {
   display: flex;
   gap: 1px;
   padding: 1px;
@@ -1830,18 +1851,23 @@ body.tight #quota-card {
   border-radius: 999px;
   background: var(--paper);
   box-shadow: 1px 2px 0 rgba(0, 0, 0, 0.13);
-  opacity: 0;
-  transform: translateY(-3px) scale(0.8);
-  pointer-events: none;
-  transition:
-    opacity 0.15s,
-    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transform: translateX(-6px) scale(0.8);
+  transform-origin: 0 50%;
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.msg.me .acts .pill {
+  transform: translateX(6px) scale(0.8);
+  transform-origin: 100% 50%;
 }
 
 .msg:is(.hover, :has(:focus-visible)):not(.gone, .noacts, .standby) .acts {
   opacity: 1;
-  transform: none;
   pointer-events: auto;
+}
+
+.msg:is(.hover, :has(:focus-visible)):not(.gone, .noacts, .standby) .acts .pill {
+  transform: none;
 }
 
 /* Edit is on the user's own messages only, and a box has neither. */
@@ -1905,8 +1931,8 @@ body.tight #quota-card {
 /* ---- looking back: all of the chat in one long strip (chat.js), the bubbles at the ends of
    the view cut off there and fading out where it goes on */
 
-/* For the fade chat.js puts on a bubble: it reaches as far around it as its shadow, tail and
-   buttons do (CUT_ROOM). */
+/* For the fade chat.js puts on a bubble: it reaches as far over and under it as its shadow and
+   tail do (CUT_ROOM). */
 .msg {
   mask-position: 0 -24px;
   mask-size: 100% calc(100% + 48px);
@@ -1935,14 +1961,24 @@ body.tight #quota-card {
   display: block;
 }
 
-.view .x {
+/* As far over the corner chat.js puts it on as a bubble's own is (placeClose). */
+#chat .view .x {
   z-index: 2;
+  top: auto;
+  right: auto;
+  bottom: -12px;
+  left: -12px;
 }
 
-/* Where in the chat the view is, down its side under the close button. */
+#chat.below .view .x {
+  top: -12px;
+  bottom: auto;
+}
+
+/* Where in the chat the view is, down its side. */
 .view .bar {
   position: absolute;
-  top: 16px;
+  top: 2px;
   right: -7px;
   bottom: 2px;
   width: 6px;
@@ -1952,11 +1988,6 @@ body.tight #quota-card {
   background: var(--paper);
   cursor: pointer;
   touch-action: none;
-}
-
-#chat.below .view .bar {
-  top: 2px;
-  bottom: 16px;
 }
 
 .view .bar i {
@@ -1970,10 +2001,11 @@ body.tight #quota-card {
 /* ---- what goes in a reply */
 
 /* The line on top: what it is at, then, once it is done, how long it took, and a way to
-   see how it got there. It stays in view while a long reply scrolls under it. */
+   see how it got there. While it is at it, the line stays in view with a long reply going by
+   under it; done, it slides out of the way, and is at the top of the reply. */
 .msg .head {
   position: sticky;
-  top: 0;
+  top: -36px;
   z-index: 1;
   display: flex;
   align-items: center;
@@ -1991,14 +2023,30 @@ body.tight #quota-card {
   text-align: left;
   user-select: none;
   -webkit-user-select: none;
+  transition: top 0.35s ease-in 0.5s;
 }
 
-/* With the words going by under it, it has the paper behind it, all across the card. */
+.msg .head.live {
+  top: 0;
+  transition: none;
+}
+
+/* With the words going by under it, it has the paper behind it, all across the card. That
+   takes no room, so a reply is as high in a card that scrolls as in one that doesn't. */
 .msg .card.scroll .head {
-  width: calc(100% + 28px);
-  max-width: none;
-  margin: -8px -14px 0;
-  padding: 8px 14px 6px;
+  top: -36px;
+  width: 100%;
+}
+
+.msg .card.scroll .head.live {
+  top: 8px;
+}
+
+.msg .card.scroll .head::before {
+  content: "";
+  position: absolute;
+  inset: -8px -14px -6px;
+  z-index: -1;
   background: linear-gradient(var(--paper-top) 75%, transparent);
 }
 

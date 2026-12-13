@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { turnsOf, cutAt, trimCount, replyKept, boxHolds, keepPlace, settledText, replyText, fixInSettings, partsOf, answerIn } = await import("../ui/thread.js");
+const { turnsOf, cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, partsOf, answerIn } = await import("../ui/thread.js");
 
 const asks = (m) => m.kind === "me";
 const me = (n) => ({ kind: "me", n });
@@ -59,6 +59,25 @@ test("a reply folding up over the answer being read keeps the answer in place", 
     const edge = (s, at) => (below ? s[0].near : s[0].far) - at;
     assert.equal(edge(is, keepPlace(was, is, top, 150, below, "reply")), edge(was, top));
   }
+});
+
+test("the wheel stops at the end of a long reply's own words, not on the way into them", () => {
+  // A view of 200 px: the newest reply and an older one don't fit in it.
+  const spans = strip(false, ["reply", 500], ["asked", 40], ["older", 300], ["first", 40]).map((s) => ({ ...s, extra: Math.max(0, s.far - s.near - 200) }));
+  const [reply, , older] = spans;
+  // Further back: through the words of the reply up to its top, and on from there.
+  assert.equal(wheelStop(spans, 0, 100), null);
+  assert.equal(wheelStop(spans, 250, 100), 300);
+  assert.equal(wheelStop(spans, 300, 100), 300);
+  assert.equal(wheelStop(spans, 340, 100), null);
+  // Into the older one without a stop, and to its top at most, however far it was turned.
+  assert.equal(wheelStop(spans, older.near - 20, 60), null);
+  assert.equal(wheelStop(spans, older.near - 20, 500), older.near + older.extra);
+  // On towards the newest: the stops are where each reply ends.
+  assert.equal(wheelStop(spans, older.near + older.extra + 50, -80), null);
+  assert.equal(wheelStop(spans, older.near + 30, -80), older.near);
+  assert.equal(wheelStop(spans, older.near, -80), older.near);
+  assert.equal(wheelStop(spans, 50, -80), reply.near);
 });
 
 test("with nothing left to go by, the view stays as far back as it was", () => {

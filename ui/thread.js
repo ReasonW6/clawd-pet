@@ -52,6 +52,19 @@ export function cutAt(list, items, i, key, folded = -1) {
   return list.slice();
 }
 
+/**
+ * Where along the chat a turn of the wheel by `dist` from `from` comes to the end of a long
+ * reply's own words, which is as far as it goes; null when there is none on the way. `spans`
+ * as keepPlace has them, newest first, with how much of each doesn't fit into its card
+ * (`extra`): its words go by in there from `near` on, over that many px. Going into a long
+ * reply, rather than out of it, is no end.
+ */
+export function wheelStop(spans, from, dist) {
+  const ends = spans.filter((s) => s.extra).map((s) => (dist > 0 ? s.near + s.extra : s.near));
+  if (dist > 0) return ends.find((at) => at > from - 1 && at < from + dist) ?? null;
+  return ends.findLast((at) => at < from + 1 && at > from + dist) ?? null;
+}
+
 /** How many of the oldest bubbles go so that at most `max` are kept, whole turns at a
  *  time (the turn at the front is never split). */
 export function trimCount(items, asks, max) {

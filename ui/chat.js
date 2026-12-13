@@ -3,8 +3,9 @@
 // bubbles stack up from the pet: the user's message on the right, the reply on the
 // left. Following the chat as it goes, two are up at most: a sent message floats off
 // once its reply is in, and the last reply once the next message goes out. The wheel
-// over the bubbles scrolls back through the whole chat, all of it then one long strip with
-// a bar beside it for where in it that is. A bubble can be copied, and a message edited
+// over a long reply scrolls that first, in its card; from its end on, after a tug, and over
+// shorter ones straight away, it scrolls back through the whole chat, which is one long strip
+// then with a bar beside it for where in it that is. A bubble can be copied, and a message edited
 // and sent again, which stops the reply under way and drops what came after the message.
 // The conversation lives here only until the chat is closed.
 //
@@ -16,7 +17,7 @@
 // again mid-flight carries on smoothly from wherever it is.
 
 import { MIN, now, pick, el, clamp } from "./util.js";
-import { cutAt, trimCount, replyKept, boxHolds, keepPlace, replyText, fixInSettings, partsOf, answerIn } from "./thread.js";
+import { cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, answerIn } from "./thread.js";
 import { art, headWords, rowWords, detailOf, took, triedLast } from "./steps.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -49,12 +50,28 @@ const CHAT_REACH = 70;
  *  less in a view so short that little else would be left of it (`fade`, a share of it). */
 const VIEW_FADE = 22;
 const VIEW_FADE_SHARE = 0.14;
-/** What of a bubble is drawn outside it (its shadow, its tail, the buttons on its edges:
- *  style.css) goes no further than this. */
+/** What of a bubble is drawn over and under it (its shadow, its tail: style.css) goes no
+ *  further than this, and what is beside it (its buttons) no further than SIDE_ROOM. */
 const CUT_ROOM = 24;
+const SIDE_ROOM = 60;
+/** What the buttons beside a bubble take: copy on the right of a reply, edit and copy on the
+ *  left of a message (style.css `.acts`, and the bubbles' max-width). */
+const ACTS_ROOM = { ai: 32, me: 52 };
+/** The scrollbar in the card of a long reply (style.css). */
+const SCROLLBAR = 8;
 /** One turn of the wheel goes no further than this much of the view, so that the eye keeps
  *  the line it was on: the view may be only some eight lines long. */
 const WHEEL_REACH = 0.4;
+/** At the end of a long reply the wheel tugs at it, up to TUG_REACH px, and it springs back
+ *  after TUG_MS; turned on by this much, though no sooner than HOLD_MS after getting there,
+ *  it goes on to the rest of the chat. What it was turned counts for TUG_KEPT_MS. */
+const TUG = 150;
+const TUG_REACH = 30;
+const TUG_MS = 260;
+const HOLD_MS = 250;
+const TUG_KEPT_MS = 1200;
+/** The close button, looking back, is on the furthest reply with this much of it in view. */
+const CLOSE_MIN = 40;
 /** Scrolled on to the newest end, the chat is followed as it goes again once the wheel has
  *  rested this long. */
 const LAND_MS = 1000;
@@ -109,6 +126,8 @@ const POP = [560, 21, 0.002]; // 0.44: bouncy
 const FADE = [300, 34, 0.002]; // 0.98: no overshoot
 const FOLD = [260, 32, 0.4]; // 0.99
 const SCROLL = [700, 53, 0.3]; // 1.0: there in about 0.2 s
+const PULL = [300, 24, 0.3]; // 0.69: the tug, and back
+const GLIDE = [420, 38, 0.3]; // 0.93
 
 // Tails lean in towards the pet: the reply's, near its left end, bends right; the
 // user's, near its right end, bends left (the same drawing, mirrored by CSS). Each
@@ -271,9 +290,11 @@ export function cursorOut() {
   pet.queueHitRects();
 }
 
-/** The copy and edit buttons on a bubble's lower edge; edit is on the user's own only. */
+/** The copy and edit buttons beside a bubble; edit is on the user's own only. What is around
+ *  them takes the cursor across from the bubble. */
 function actions(m) {
   const box = el("div", "acts");
+  const pill = el("div", "pill");
   // A click leaves the focus where it was: on a button, it would keep the buttons up
   // (:focus-within) and keys typed next out of the chat.
   box.addEventListener("mousedown", (e) => e.preventDefault());
@@ -291,7 +312,8 @@ function actions(m) {
     e.stopPropagation();
     editMsg(m);
   };
-  box.append(copy, edit);
+  pill.append(edit, copy);
+  box.append(pill);
   return box;
 }
 
@@ -1179,60 +1201,117 @@ function onShow() {
 
 /**
  * Starts looking back through the chat, all of it there to scroll through, from where it is
- * now: a long reply is let out of its card, its words staying where they are. False when
- * there is nothing that way (`dist`, as in scrollChat) that isn't on show already.
+ * now: the words of a long reply stay where they are. False when there is nothing that way
+ * (`dist`, as in scrollChat) that isn't on show already.
+ *
+ * A reply longer than the view keeps its card there too, as high as the view: coming to it,
+ * the strip stops and the words go by in the card until they end. What of the chat is in
+ * view is the same as if the reply lay there at its full height, so that is what all of it is
+ * measured in, but for where the strip is (`at`).
  *
  * `browse`, from then on: back: how far back the view starts, px from the chat's newest end,
- * on a spring; max: the furthest it goes; view: how much of the chat is in view; fade: over
- * how much it fades out at its ends; edge: how far from the pet it starts, past the box for
- * the next message (`box`); height: where it is cut off at its far end; spans: where along the
- * chat each bubble lies (as keepPlace has them), newest first; wheeled: the wheel turned
- * since the cursor came onto the chat.
+ * on a spring; max: the furthest it goes; view: how much of the chat is in view; at, end: how
+ * far the strip has moved for that, and the furthest it does; fade: over how much it fades out
+ * at its ends; edge: how far from the pet it starts, past the box for the next message (`box`);
+ * height: where it is cut off at its far end; spans: where along the chat each bubble lies (as
+ * wheelStop has them), newest first, with where in the strip (`y`) and how far its words have
+ * gone by (`in`); pull: the tug at the end of a long reply: where that is, which way, how much
+ * so far, and since when; close: the bubble the close button is on, and how far it still has
+ * to go there; wheeled: the wheel turned since the cursor came onto the chat.
  */
 function lookBack(dist) {
   const long = chat.stack.find((m) => m.sp && m.card.classList.contains("scroll"));
-  if (!long && (dist < 0 || chat.items.every((m) => chat.stack.includes(m)))) return false;
+  const more = chat.items.some((m) => !chat.stack.includes(m));
+  if (!long && (dist < 0 || !more)) return false;
   let back = 0;
   if (long) {
     const { scrollTop, scrollHeight, clientHeight } = long.card;
-    const below = chatEl.classList.contains("below");
-    back = below ? scrollTop : scrollHeight - clientHeight - scrollTop;
-    if (dist < 0 && back < 1) return false;
-    const was = long.body.offsetHeight;
-    long.card.classList.remove("scroll"); // which leaves its top line less room
-    if (below) back -= was - long.body.offsetHeight;
+    const all = scrollHeight - clientHeight;
+    back = chatEl.classList.contains("below") ? scrollTop : all - scrollTop;
+    if (dist < 0 ? back < 1 : back > all - 1 && !more && chat.stack[0] === long) return false;
   }
-  chat.browse = { back: new Spring(Math.max(0, Math.round(back)), SCROLL), edge: null, spans: null, long, wheeled: false };
+  chat.browse = { back: new Spring(Math.max(0, Math.round(back)), SCROLL), at: 0, edge: null, spans: null, long, pull: null, close: null, wheeled: false };
+  for (const m of chat.items) m.held = false;
   layoutChat();
   return true;
 }
 
 /** A turn of the wheel: the chat goes `dist` px further back (or, below 0, on towards its
- *  newest end). */
+ *  newest end), a long reply's own words first. */
 function scrollChat(dist) {
   chat.quietSince = now();
   clearTimeout(chat.landing);
   if (!chat.browse && !lookBack(dist)) return nudge(dist);
-  const { back, view } = chat.browse;
-  const was = back.to;
-  scrollTo(was + clamp(dist, -view * WHEEL_REACH, view * WHEEL_REACH));
-  if (back.to === was) nudge(dist);
+  const b = chat.browse;
+  const way = Math.sign(dist);
+  dist = clamp(dist, -b.view * WHEEL_REACH, b.view * WHEEL_REACH);
+  if (b.pull && b.pull.way !== way) letGo(b);
+  const from = b.pull?.at ?? b.back.to;
+  const stop = wheelStop(b.spans, from, dist);
+  if (stop === null || stop <= 0 || stop >= b.max) {
+    b.pull = null;
+    const was = b.back.to;
+    scrollTo(from + dist);
+    if (b.back.to === was) nudge(dist);
+  } else if (Math.abs(stop - from) >= 1) {
+    b.pull = { at: stop, way, sum: 0, since: now(), last: now() };
+    scrollTo(stop);
+  } else tug(b, stop, dist);
   // Back at the newest end: the chat is followed from there once the wheel rests.
-  if (dist < 0) landSoon();
+  landSoon();
 }
 
-function scrollTo(back) {
+/** The wheel turned on at the end of a long reply, `at`: the rest of the chat shows a little,
+ *  held back more and more, and springs back; turned far enough, it comes. */
+function tug(b, at, dist) {
+  const t = now();
+  const way = Math.sign(dist);
+  const p = (b.pull ??= { at, way, sum: 0, since: t, last: t });
+  if (t - p.last > TUG_KEPT_MS) p.sum = 0;
+  p.sum += Math.abs(dist);
+  p.last = t;
+  const out = TUG_REACH * (1 - Math.exp(-p.sum / TUG));
+  if (p.sum > TUG && t - p.since > HOLD_MS) {
+    b.pull = null;
+    return scrollTo(at + way * out + dist);
+  }
+  scrollTo(at + way * out, PULL);
+  clearTimeout(p.timer);
+  p.timer = setTimeout(() => {
+    if (chat?.browse !== b || b.pull !== p) return;
+    scrollTo(p.at, PULL);
+    landSoon();
+  }, TUG_MS);
+}
+
+/** No more tug: back to the end it was at. */
+function letGo(b) {
+  clearTimeout(b.pull.timer);
+  b.back.to = b.pull.at;
+  b.pull = null;
+}
+
+function scrollTo(back, spring = SCROLL) {
   const b = chat.browse;
+  [b.back.k, b.back.c] = spring;
   b.back.to = clamp(Math.round(back), 0, b.max);
   animate();
 }
 
+/** Whether the view is where following the chat has it: at its newest end, or where a reply
+ *  under way is being written, the far end of it when the chat goes down from the pet. */
+function atNewest(b) {
+  const writing = b.spans[0]?.m === chat.reply && !chat.reply.finished;
+  const end = writing && chatEl.classList.contains("below") ? b.spans[0].extra : 0;
+  return Math.abs(b.back.to - end) < 1;
+}
+
 function landSoon() {
   const b = chat.browse;
-  if (b.back.to > 0) return;
+  if (!atNewest(b)) return;
   clearTimeout(chat.landing);
   chat.landing = setTimeout(() => {
-    if (!chat || chat.browse !== b || b.back.to > 0) return;
+    if (!chat || chat.browse !== b || !atNewest(b)) return;
     if (chat.editing && !chat.stack.includes(chat.editing)) return; // it would go out of sight
     follow();
     layoutChat();
@@ -1245,8 +1324,9 @@ function follow() {
   if (!b) return;
   clearTimeout(chat.landing);
   chat.browse = null;
-  // At the newest end, a long reply goes back into its card with its words staying put.
-  chat.landed = b.back.v < 1 ? b.spans[0]?.m : null;
+  // At the newest end, a reply that doesn't fit along with its question goes back into a card
+  // that scrolls, its words staying put. One longer than the view never left its card.
+  chat.landed = b.back.v < 1 && !b.spans[0]?.extra ? b.spans[0]?.m : null;
   // What was out of view comes in afresh, not across the pet.
   for (const m of chat.stack) if (m.out && m !== chat.landed) m.sp = null;
 }
@@ -1255,7 +1335,9 @@ function follow() {
 function reveal(m) {
   const b = chat?.browse;
   const at = b?.spans.find((s) => s.m === m);
-  if (at) scrollTo(clamp(b.back.to, at.far - b.view + b.fade, at.near - b.fade));
+  if (!at) return;
+  b.pull = null;
+  scrollTo(clamp(b.back.to, at.far - b.view + b.fade, at.near - b.fade));
 }
 
 /** No further that way: the bubbles give a little tug and settle back. */
@@ -1269,6 +1351,7 @@ export function layoutChat() {
   if (!chat) return;
   showMore();
   const b = chat.browse;
+  const back = !b && chatEl.classList.contains("looking"); // just now
   chatEl.classList.toggle("looking", Boolean(b));
   const list = onShow();
   const on = new Set(list);
@@ -1293,7 +1376,6 @@ export function layoutChat() {
     if (m.stale) drawAgain(m); // a formula's script loaded while it was away
   }
   for (const m of list) {
-    if (b) m.card.classList.remove("scroll"); // as it was when it last went
     m.nw = Math.ceil(m.body.offsetWidth) + 2 * CARD_BORDER;
     m.nh = Math.ceil(m.body.offsetHeight) + 2 * CARD_BORDER;
   }
@@ -1312,6 +1394,13 @@ export function layoutChat() {
     m.el.classList.toggle("tailless", m !== last);
     m.el.classList.toggle("noacts", !copyText(m));
   }
+  if (back && closer) {
+    // It is where the view's own was until now, so it doesn't pop up.
+    const x = closer.el.querySelector(":scope > .x");
+    x.style.transition = "none";
+    void x.offsetWidth;
+    x.style.transition = "";
+  }
   if (b) layBack(b, height, staying);
   else {
     let y = 0;
@@ -1325,12 +1414,11 @@ export function layoutChat() {
       // nothing left to scroll at rest, and setting it here would jump to the top.
       m.card.scrollLeft = 0;
       const landed = m === chat.landed && staying.has(m);
-      settle(m, { y, w: m.nw + (scroll ? 8 : 0), h, s: 1, o: 1 }, landed);
+      settle(m, { y, w: m.nw + (scroll ? SCROLLBAR : 0), h, s: 1, o: 1 }, landed);
       if (landed) {
         m.el.style.height = `${m.sp.h.v}px`;
         m.card.scrollTop = chatEl.classList.contains("below") ? 0 : m.card.scrollHeight;
       }
-      if (scroll && m === chat.reply && !m.finished) m.card.scrollTop = m.card.scrollHeight;
       y += h + CHAT_GAP;
     }
     chat.landed = null;
@@ -1344,12 +1432,15 @@ function layBack(b, height, staying) {
   const below = chatEl.classList.contains("below");
   const box = nextBox() || null;
   const edge = box ? box.nh + CHAT_GAP : 0;
+  const view = Math.max(56, height - CHAT_TOP_ROOM - edge);
   const pushed = edge - (b.edge ?? edge);
   const started = !b.spans;
   const spans = [];
   let at = 0;
+  let more = 0; // of the long replies so far, what their cards have no room for
   for (const m of [...chat.items].reverse()) {
-    const span = { m, near: at, far: at + m.nh };
+    const extra = m.kind === "ai" ? Math.max(0, m.nh - view) : 0;
+    const span = { m, near: at, far: at + m.nh, extra, y: at - more, in: 0 };
     const answer = m === chat.reply && m.work && m.body.querySelector(":scope > .text");
     if (answer) {
       const down = answer.offsetTop + CARD_BORDER;
@@ -1357,6 +1448,7 @@ function layBack(b, height, staying) {
     }
     spans.push(span);
     at = span.far + CHAT_GAP;
+    more += extra;
   }
   const whole = Math.max(0, at - CHAT_GAP);
   // At the newest end, that is where the view stays; elsewhere, with what is being read.
@@ -1365,27 +1457,73 @@ function layBack(b, height, staying) {
     const d = keepPlace(b.spans, spans, b.back.v, b.view, below, folding) - b.back.v;
     b.back.v += d;
     b.back.to += d;
+    if (b.pull) b.pull.at += d;
+    // The view got higher or lower on the pet's side, its drawing or the box taking less or
+    // more: the words in a card that fills it stay where they are on the screen.
+    const rest = b.pull?.at ?? b.back.to;
+    const full = spans.find((s) => s.m.held && rest >= s.near && rest <= s.far - b.view);
+    if (full && b.view !== view) {
+      const moved = clamp(rest + b.view - view, full.near, full.near + full.extra) - rest;
+      b.back.to += moved;
+      if (b.pull) b.pull.at += moved;
+    }
   }
-  const view = Math.max(56, height - CHAT_TOP_ROOM - edge);
-  Object.assign(b, { box, edge, height, view, fade: Math.min(VIEW_FADE, view * VIEW_FADE_SHARE), spans, max: Math.max(0, whole - view) });
+  const max = Math.max(0, whole - view);
+  Object.assign(b, { box, edge, height, view, fade: Math.min(VIEW_FADE, view * VIEW_FADE_SHARE), spans, max, end: Math.max(0, max - more) });
   b.back.to = clamp(b.back.to, 0, b.max);
-  for (const { m, near } of spans) {
-    // All as one with the strip, but for what only now joins it, or is pushed along by the box.
-    const along = staying.has(m) && (!started || m === b.long);
-    settle(m, { y: edge + near - b.back.v, w: m.nw, h: m.nh, s: 1, o: 1 }, along, pushed);
+  goBack(b);
+  for (const { m, y, extra } of spans) {
+    const held = extra > 0;
+    // All as one with the strip, but for what only now joins it, or is pushed along by the
+    // box. A card as high as the view goes by that instead.
+    const along = staying.has(m) && (!started || (m === b.long && !held));
+    settle(m, { y: edge + y - b.at, w: m.nw + (held ? SCROLLBAR : 0), h: m.nh - extra, s: 1, o: 1 }, along, pushed, held || m.held);
+    m.held = held;
+    m.card.classList.toggle("scroll", held);
+    m.card.scrollLeft = 0;
   }
   if (box) settle(box, { y: 0, w: box.nw, h: box.nh, s: 1, o: 1 });
   // With the gap between the strip and the box, where the wheel is meant for the strip too.
   const gap = box ? CHAT_GAP : 0;
-  viewEl.style.height = `${Math.min(whole, view) + gap}px`;
+  viewEl.style.height = `${Math.min(whole - more, view) + gap}px`;
   viewEl.style.top = below ? `${edge - gap}px` : "";
   viewEl.style.bottom = below ? "" : `${edge - gap}px`;
   showPlace(b);
 }
 
+/** How far the words of each long reply have gone by, and the strip has moved, for how far
+ *  back the view is. */
+function goBack(b) {
+  b.at = b.back.v;
+  for (const s of b.spans) b.at -= s.in = clamp(b.back.v - s.near, 0, s.extra);
+}
+
+/** The words in the card of the long reply at `span` go to where the view has them. */
+function scrollCard({ m, in: gone }, below) {
+  m.card.scrollTop = below ? gone : m.card.scrollHeight - m.card.clientHeight - gone;
+}
+
+/** A long reply's card scrolled by the browser, its scrollbar dragged, say, or text being
+ *  selected past its edge: looking back, the view goes along. */
+function onCardScroll(e) {
+  const b = chat?.browse;
+  const s = b?.spans.find(({ m }) => m.card === e.target);
+  if (!s?.extra || !s.m.sp || s.m.sp.h.v !== s.m.sp.h.to) return;
+  const { scrollTop, scrollHeight, clientHeight } = s.m.card;
+  const gone = chatEl.classList.contains("below") ? scrollTop : scrollHeight - clientHeight - scrollTop;
+  if (Math.abs(gone - s.in) < 2) return; // as scrollCard left it
+  chat.quietSince = now();
+  b.pull = null;
+  b.back.v = b.back.to = s.near + clamp(Math.round(gone), 0, s.extra);
+  b.back.vel = 0;
+  moveBack(b);
+  landSoon();
+  animate();
+}
+
 /** Bubble `m` heads for `to`; or, `along` with the rest of the strip, is there already as
- *  far as it was before, but for the `lag` px it still has to go. */
-function settle(m, to, along = false, lag = 0) {
+ *  far as it was before, but for the `lag` px it still has to go and, `grow`, its height. */
+function settle(m, to, along = false, lag = 0, grow = false) {
   if (!m.sp) {
     // A new bubble pops up from just below where it belongs; one back on show slides in
     // from the side it comes from.
@@ -1394,7 +1532,7 @@ function settle(m, to, along = false, lag = 0) {
     m.enter = null;
   } else if (along) {
     m.sp.y.v += to.y - m.sp.y.to - lag;
-    m.sp.h.v += to.h - m.sp.h.to;
+    if (!grow) m.sp.h.v += to.h - m.sp.h.to;
   }
   for (const k in to) m.sp[k].to = to[k];
 }
@@ -1406,26 +1544,33 @@ function stepBack(dt) {
   if (!b) return false;
   const was = b.back.v;
   const moving = b.back.run(dt);
-  const d = b.back.v - was;
-  if (!d) return moving;
-  for (const { m } of b.spans) {
-    if (!m.sp || m.gone) continue;
-    m.sp.y.v -= d;
-    m.sp.y.to -= d;
-  }
-  showPlace(b);
+  if (b.back.v !== was) moveBack(b);
   return moving;
 }
 
-/** The bar beside the strip: how much of the chat is in view, and where in it. */
+/** The strip follows how far back the view is by now. */
+function moveBack(b) {
+  const was = b.at;
+  goBack(b);
+  for (const { m } of b.spans) {
+    if (!m.sp || m.gone) continue;
+    m.sp.y.v -= b.at - was;
+    m.sp.y.to -= b.at - was;
+  }
+  showPlace(b);
+}
+
+/** The bar beside the strip: how much of the chat is in view, and where in it. Not while only
+ *  the words of the newest reply go by in its card, which has a scrollbar for that. */
 function showPlace(b) {
+  const own = b.spans[0]?.extra ?? 0;
   const size = Math.max(12, (b.view / (b.view + b.max)) * 100);
   const at = b.max ? clamp(b.back.v / b.max, 0, 1) : 0;
-  barEl.hidden = !b.max;
+  barEl.hidden = !b.max || (own > 0 && (b.pull?.at ?? b.back.to) <= own);
   barEl.firstChild.style.height = `${size}%`;
   barEl.firstChild.style.top = `${(chatEl.classList.contains("below") ? at : 1 - at) * (100 - size)}%`;
   // The newest bubble has its tail only while it is the one by the pet.
-  if (!b.box) b.spans[0]?.m.el.classList.toggle("tailless", b.back.v > 4);
+  if (!b.box) b.spans[0]?.m.el.classList.toggle("tailless", b.at > 4);
 }
 
 /** The bar dragged, or clicked beside its thumb: the chat goes there. */
@@ -1439,6 +1584,7 @@ function dragBar(e) {
     chat.quietSince = now();
     const { top, height } = barEl.getBoundingClientRect();
     const at = clamp((to.clientY - grip - top) / (height - thumb.height), 0, 1);
+    b.pull = null;
     scrollTo((chatEl.classList.contains("below") ? at : 1 - at) * b.max);
   };
   barEl.setPointerCapture(e.pointerId);
@@ -1450,16 +1596,22 @@ function dragBar(e) {
   move(e);
 }
 
+/** Looking back, over how much the strip fades out at the near and the far end of the view:
+ *  not at all where the chat ends, or while the card of a long reply fills the view. */
+function fades(b) {
+  const full = Math.min(...b.spans.map((s) => (s.extra ? Math.abs(s.y - b.at) : Infinity)));
+  return [b.at, b.end - b.at].map((past) => clamp(Math.min(past, full), 0, b.fade));
+}
+
 /** Looking back, shows of bubble `m` what is in view, fading out where the chat goes on
  *  past that. By clip-path too, so that what doesn't show takes no clicks. */
-function cut(m, b, below) {
+function cut(m, b, below, [fadeNear, fadeFar]) {
   const near = m.sp.y.v;
   const far = near + m.sp.h.v;
-  const fadeNear = clamp(b.back.v, 0, b.fade);
-  const fadeFar = clamp(b.max - b.back.v, 0, b.fade);
-  const overNear = fadeNear > 0 && near < b.edge + fadeNear;
-  const overFar = fadeFar > 0 && far > b.height - fadeFar;
-  const out = (overNear && far <= b.edge) || (overFar && near >= b.height);
+  const overNear = b.at > 0 && near < b.edge + fadeNear - 0.5;
+  const overFar = b.at < b.end && far > b.height - fadeFar + 0.5;
+  // The one past a card that fills the view starts a gap further on, just short of the end.
+  const out = (overNear && far <= b.edge) || (overFar && near >= b.height - CHAT_TOP_ROOM + CHAT_GAP - 0.5);
   if (out !== Boolean(m.out)) m.el.classList.toggle("out", (m.out = out));
   if (!overNear && !overFar) return uncut(m);
   // How much of each end is out of view, and over how much it fades from there.
@@ -1467,8 +1619,10 @@ function cut(m, b, below) {
   const [[top, fadeTop], [bottom, fadeBottom]] = below ? ends.reverse() : ends;
   const start = top + CUT_ROOM; // the mask starts CUT_ROOM above the bubble
   const end = m.sp.h.v - bottom + CUT_ROOM;
-  m.el.style.clipPath = `inset(${top}px ${-CUT_ROOM}px ${bottom}px)`;
+  m.el.style.clipPath = `inset(${top}px ${-SIDE_ROOM}px ${bottom}px)`;
   m.el.style.maskImage = `linear-gradient(transparent ${start}px, #000 ${start + fadeTop}px, #000 ${end - fadeBottom}px, transparent ${end}px)`;
+  // Its buttons stay in view.
+  m.el.style.setProperty("--lift", `${Math.max(0, Math.min(bottom + fadeBottom, m.sp.h.v - top - fadeTop - CLOSE_MIN))}px`);
   m.cut = true;
 }
 
@@ -1476,6 +1630,33 @@ function uncut(m) {
   if (!m.cut) return;
   m.cut = false;
   m.el.style.clipPath = m.el.style.maskImage = "";
+  m.el.style.removeProperty("--lift");
+}
+
+/** Looking back, the close button is on the corner of a reply as ever: the furthest one in
+ *  view, or at the end of the view once its corner is past that. It glides over to the
+ *  next. Whether it still moves. */
+function placeClose(b, below, dt) {
+  const end = b.edge + b.view;
+  const shows = ({ m }) => m.sp && !m.gone && !m.out && Math.min(m.sp.y.v + m.sp.h.v, end) - Math.max(m.sp.y.v, b.edge);
+  const inView = b.spans.filter((s) => shows(s) >= Math.min(CLOSE_MIN, s.m.sp.h.v - 1));
+  const on = (inView.findLast(({ m }) => m.kind === "ai") ?? inView.at(-1) ?? b.spans[0])?.m;
+  if (!on?.sp) return false;
+  const width = on.sp.w.v;
+  const x = placeX(on, width)[0] + width;
+  const y = Math.min(on.sp.y.v + on.sp.h.v, end);
+  const c = (b.close ??= { on, x, y, dx: new Spring(0, GLIDE), dy: new Spring(0, GLIDE) });
+  if (c.on !== on) {
+    c.on = on;
+    c.dx.v = c.x - x;
+    c.dy.v = c.y - y;
+  }
+  const moving = [c.dx.run(dt), c.dy.run(dt)].some(Boolean);
+  c.x = x + c.dx.v;
+  c.y = y + c.dy.v;
+  const up = c.y - (b.edge - (b.box ? CHAT_GAP : 0)); // from where viewEl starts
+  closeEl.style.translate = `${c.x}px ${below ? up : -up}px`;
+  return moving;
 }
 
 /** Where the chat takes clicks and the wheel, for pet.js to tell main.rs. Looking back, no
@@ -1505,6 +1686,7 @@ export function chatRects() {
  * user's side leftwards; once it reaches CHAT_REACH past the middle it grows out on its
  * own side instead, so long replies stay on the left and long messages on the right.
  * The middle is the pet's (`petX`), which near a side of the screen isn't the column's.
+ * Either way its buttons have their room beside it (ACTS_ROOM).
  * The tail stays put, sliding along the bubble (clear of the rounded corners) only
  * when the bubble can't move any further.
  */
@@ -1513,11 +1695,12 @@ function placeX(m, w) {
   const room = Math.max(0, chatWidth - w);
   if (m.kind === "ai") {
     const tail = mid - TAIL_REACH;
-    const x = clamp(Math.min(tail - TAIL_INSET, mid + CHAT_REACH - w), 0, room);
+    const x = clamp(Math.min(tail - TAIL_INSET, mid + CHAT_REACH - w), 0, Math.max(0, room - ACTS_ROOM.ai));
     return [x, clamp(tail - x, 21, Math.max(21, w - 17))];
   }
   const tail = mid + TAIL_REACH;
-  const x = clamp(Math.max(tail + TAIL_INSET - w, mid - CHAT_REACH), 0, room);
+  const least = m.kind === "me" ? Math.min(ACTS_ROOM.me, room) : 0;
+  const x = clamp(Math.max(tail + TAIL_INSET - w, mid - CHAT_REACH), least, room);
   return [x, clamp(tail - x, 17, Math.max(17, w - 21))];
 }
 
@@ -1542,6 +1725,7 @@ function frame(t) {
   if (stepBack(dt)) moving = true;
   const b = chat?.browse;
   const below = chatEl.classList.contains("below");
+  const fade = b && fades(b);
   for (const m of msgs) {
     if (!m.sp) continue; // not laid out yet
     for (const s of Object.values(m.sp)) if (s.run(dt)) moving = true;
@@ -1554,7 +1738,7 @@ function frame(t) {
     }
     // One on its way out goes as it was, cut where it was cut.
     if (b && !m.gone && m !== b.box) {
-      cut(m, b, below);
+      cut(m, b, below, fade);
       if (m.out && m !== chat.editing) continue;
     } else if (!m.gone) {
       if (m.out) m.el.classList.toggle("out", (m.out = false));
@@ -1571,8 +1755,13 @@ function frame(t) {
     m.el.style.transformOrigin = below ? `${tail}px -14px` : `${tail}px ${height + 14}px`;
     m.el.style.transform = `translate(${x}px, ${below ? y.v : -y.v}px) scale(${s.v})`;
     m.el.style.opacity = clamp(o.v, 0, 1);
-    if (m.fold) m.card.scrollTop = m.foldEnd ? m.card.scrollHeight : 0;
+    const held = b && !m.gone && b.spans.find((s) => s.m === m && s.extra);
+    if (held) scrollCard(held, below);
+    // Followed as it is written, its last words are what shows.
+    else if (m.fold ? m.foldEnd : chat && m === chat.reply && !m.finished) m.card.scrollTop = m.card.scrollHeight;
+    else if (m.fold) m.card.scrollTop = 0;
   }
+  if (b && placeClose(b, below, dt)) moving = true;
   if (t - lastHits > 120 || !moving) {
     lastHits = t;
     pet.queueHitRects();
@@ -1627,11 +1816,13 @@ export function tidyChat(t) {
 }
 
 /** Looking back, the part of the chat's column the strip shows in: it takes the wheel in the
- *  gaps between the bubbles, and has a close button and the bar for where in the chat it is. */
+ *  gaps between the bubbles, and has the close button, which goes by the bubbles (placeClose),
+ *  and the bar for where in the chat it is. */
 const viewEl = el("div", "view");
 const barEl = el("div", "bar");
+const closeEl = closeButton();
 barEl.append(el("i"));
-viewEl.append(closeButton(), barEl);
+viewEl.append(closeEl, barEl);
 
 /** `p`: what the chat does things with (pet.js, `pet`). */
 export function startChat(p) {
@@ -1676,6 +1867,7 @@ export function startChat(p) {
     },
     { passive: false },
   );
+  chatEl.addEventListener("scroll", onCardScroll, true); // it doesn't bubble
   // Links in a reply open in the browser, not in the pet's page; a code block's button
   // copies the code.
   chatEl.addEventListener("click", (e) => {
