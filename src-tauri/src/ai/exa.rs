@@ -65,20 +65,54 @@ pub struct Source {
 const TITLE_CHARS: usize = 120;
 const ABOUT_CHARS: usize = 180;
 
+/// What went wrong with Exa: words for the model, which may carry what a page or a search
+/// said (its address, the search words), and for the log only what kind of thing it was
+/// (`kind`: a status, "timeout", "crawl"...), as nothing of what was searched or read goes
+/// there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebFail {
+    pub said: String,
+    pub kind: String,
+}
+
+impl WebFail {
+    fn new(said: impl Into<String>, kind: impl Into<String>) -> Self {
+        Self { said: said.into(), kind: kind.into() }
+    }
+}
+
+/// What kind of thing a request that didn't come back ran into, for the log (`WebFail::kind`).
+fn net_kind(e: &reqwest::Error) -> &'static str {
+    if e.is_timeout() {
+        "timeout"
+    } else if e.is_connect() {
+        "connect"
+    } else {
+        "network"
+    }
+}
+
 /// The pages with a number, with the chat's: a page keeps its own for the whole chat, so that
 /// what an earlier reply pointed at stays what it was.
 static NUMBERED: Mutex<(u64, Vec<String>)> = Mutex::new((0, Vec::new()));
 
 /// The number of page `url` in `chat`, a new one if it has none. None for a chat that is over.
 fn number(chat: u64, url: &str) -> Option<usize> {
+    numbered(chat, url, true)
+}
+
+/// The number page `url` has or would get in `chat`, giving it that number only if `give`.
+fn numbered(chat: u64, url: &str, give: bool) -> Option<usize> {
     let mut s = NUMBERED.locked();
-    if s.0 != chat {
+    if s.0 != chat || url.is_empty() {
         return None;
     }
     let url = norm(url).unwrap_or_else(|| url.to_owned());
     let at = s.1.iter().position(|u| *u == url).unwrap_or_else(|| {
-        s.1.push(url);
-        s.1.len() - 1
+        if give {
+            s.1.push(url);
+        }
+        s.1.len() - usize::from(give)
     });
     Some(at + 1)
 }
@@ -236,8 +270,8 @@ fn rpc_reply(text: &str, id: u64) -> Option<Value> {
 
 /// One JSON-RPC message to Exa's MCP server. Gives back the session id the reply names
 /// and the reply to the message's id (None for a notification, or if no reply came);
-/// or the status (0 for the network) and what went wrong.
-async fn exa_rpc(key: &str, session: Option<&str>, body: &Value) -> Result<(Option<String>, Option<Value>), (u16, String)> {
+/// or the status (0 for the network, with what kind of trouble it was) and what went wrong.
+async fn exa_rpc(key: &str, session: Option<&str>, body: &Value) -> Result<(Option<String>, Option<Value>), RpcFail> {
     let mut rb = client(EXA_MCP)
         .post(EXA_MCP)
         .header("content-type", "application/json")
@@ -249,19 +283,34 @@ async fn exa_rpc(key: &str, session: Option<&str>, body: &Value) -> Result<(Opti
     if let Some(s) = session {
         rb = rb.header("mcp-session-id", s);
     }
-    let resp = rb.body(body.to_string()).send().await.map_err(|e| (0, describe(net(e))))?;
+    let resp = rb.body(body.to_string()).send().await.map_err(RpcFail::net)?;
     let status = resp.status().as_u16();
     let sid = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).map(str::to_owned);
-    let text = resp.text().await.map_err(|e| (0, describe(net(e))))?;
+    let text = resp.text().await.map_err(RpcFail::net)?;
     if !(200..300).contains(&status) {
-        return Err((status, error_message(&text)));
+        return Err(RpcFail { status, said: error_message(&text), kind: "status" });
     }
     let msg = body["id"].as_u64().and_then(|id| rpc_reply(&text, id));
     Ok((sid, msg))
 }
 
+/// A JSON-RPC message to Exa that went wrong: the status (0 for the network), what went wrong,
+/// and what kind of thing that was (`WebFail::kind`).
+struct RpcFail {
+    status: u16,
+    said: String,
+    kind: &'static str,
+}
+
+impl RpcFail {
+    fn net(e: reqwest::Error) -> Self {
+        let kind = net_kind(&e);
+        Self { status: 0, said: describe(net(e)), kind }
+    }
+}
+
 /// Opens an MCP session with Exa.
-async fn exa_open(key: &str) -> Result<String, (u16, String)> {
+async fn exa_open(key: &str) -> Result<String, RpcFail> {
     let init = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -272,7 +321,8 @@ async fn exa_open(key: &str) -> Result<String, (u16, String)> {
             "clientInfo": { "name": "clawd-pet", "version": env!("CARGO_PKG_VERSION") },
         },
     });
-    let sid = exa_rpc(key, None, &init).await?.0.ok_or((0, "Exa 没有给出会话".to_string()))?;
+    let none = || RpcFail { status: 0, said: "Exa 没有给出会话".into(), kind: "session" };
+    let sid = exa_rpc(key, None, &init).await?.0.ok_or_else(none)?;
     exa_rpc(key, Some(&sid), &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await?;
     if let Ok(mut s) = EXA_SESSION.lock() {
         *s = Some((key.to_owned(), sid.clone()));
@@ -346,7 +396,7 @@ pub struct Found {
 /// and auto through its MCP server, the deep searches (only with a key) through its API.
 /// Gives back at most `limit` characters. What goes wrong comes back as words for the model,
 /// which tells the user.
-pub async fn exa_search(key: &str, chat: u64, ask: &Ask, limit: usize) -> Result<Found, String> {
+pub async fn exa_search(key: &str, chat: u64, ask: &Ask, limit: usize) -> Result<Found, WebFail> {
     let mut found = if ask.deep() {
         let mut contents = json!({ "highlights": { "maxCharacters": RESULT_CHARS } });
         if ask.fresh {
@@ -382,18 +432,28 @@ pub async fn exa_search(key: &str, chat: u64, ask: &Ask, limit: usize) -> Result
 /// that came through: Exa tells of a page it couldn't get in a line of its own ("Error
 /// fetching <url>: ...") and still answers for the rest. None came through (or nothing at
 /// all), it went wrong.
-pub async fn exa_fetch(key: &str, chat: u64, urls: &[String], each: usize) -> Result<(String, Vec<String>, Vec<Source>), String> {
+pub async fn exa_fetch(key: &str, chat: u64, urls: &[String], each: usize) -> Result<(String, Vec<String>, Vec<Source>), WebFail> {
     let text = exa_tool(key, "web_fetch_exa", json!({ "urls": urls, "maxCharacters": each }), "读网页").await?;
-    let read = pages_read(&text, urls);
+    fetched(&text, chat, urls, each)
+}
+
+/// What `exa_fetch` gives back of what Exa said (`text`) to reading `urls`.
+fn fetched(text: &str, chat: u64, urls: &[String], each: usize) -> Result<(String, Vec<String>, Vec<Source>), WebFail> {
+    let read = pages_read(text, urls);
     if text.trim().is_empty() {
-        return Err("网页是空的，什么也没读到。照实告诉用户这次没读到。".into());
+        return Err(WebFail::new("网页是空的，什么也没读到。照实告诉用户这次没读到。", "empty"));
     }
     if read.is_empty() {
-        return Err(format!("读网页失败了：{}。照实告诉用户这次没读到。", clip(text.trim(), 200)));
+        return Err(WebFail::new(format!("读网页失败了：{}。照实告诉用户这次没读到。", clip(text.trim(), 200)), "crawl"));
     }
-    let text = clip(&text, each * urls.len());
+    let whole = text;
+    let text = clip(text, each * urls.len());
     let links = links_in(&text);
     let source = |url: &&String| {
+        // Cut off with what was too much, the model never saw it.
+        if whole.contains(url.as_str()) && !text.contains(url.as_str()) {
+            return None;
+        }
         let n = number(chat, url)?;
         Some(Source { n, url: url.to_string(), title: String::new(), date: String::new(), about: String::new() })
     };
@@ -445,22 +505,32 @@ fn lay_out_results(v: &Value, chat: u64, limit: usize) -> Found {
             Some(h) if !h.is_empty() => h.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"),
             _ => r["text"].as_str().unwrap_or("").to_owned(),
         };
-        let mut block = if out.is_empty() { String::new() } else { "\n\n---\n\n".to_owned() };
-        let n = number(chat, url).filter(|_| !url.is_empty());
-        if let Some(n) = n {
-            block += &format!("[{n}] ");
-        }
         let title = r["title"].as_str().unwrap_or("").trim();
-        block += &format!("标题：{title}\n网址：{url}\n");
         let date: String = r["publishedDate"].as_str().unwrap_or("").chars().take(10).collect();
-        if !date.is_empty() {
-            block += &format!("日期：{date}\n");
+        let lay = |n: Option<usize>| {
+            let mut block = if out.is_empty() { String::new() } else { "\n\n---\n\n".to_owned() };
+            if let Some(n) = n {
+                block += &format!("[{n}] ");
+            }
+            block += &format!("标题：{title}\n网址：{url}\n");
+            if !date.is_empty() {
+                block += &format!("日期：{date}\n");
+            }
+            block += &clip(said.trim(), RESULT_CHARS);
+            clip(&block, limit - used)
+        };
+        // The number it would get; it only gets it once its link goes in.
+        let mut n = numbered(chat, url, false);
+        let mut block = lay(n);
+        let whole = !url.is_empty() && block.contains(&format!("网址：{url}\n"));
+        if whole {
+            n = number(chat, url);
+        } else if n.take().is_some() {
+            block = lay(None);
         }
-        block += &clip(said.trim(), RESULT_CHARS);
-        let block = clip(&block, limit - used);
         used += block.chars().count();
         // Cut off before its link, the model never saw the page.
-        if block.contains(&format!("网址：{url}\n")) {
+        if whole {
             found.urls.extend(norm(url));
             found.sources.extend(n.map(|n| Source {
                 n,
@@ -475,8 +545,16 @@ fn lay_out_results(v: &Value, chat: u64, limit: usize) -> Found {
     found
 }
 
+/// What the model is told when Exa turns the key down, and when it is asked too often.
+const NO_KEY: &str = "Exa 不认这个 API key。告诉用户去设置的「AI 聊天」里检查 Exa API key。";
+const TOO_OFTEN: &str = "Exa 说查得太频繁，或者账户额度用完了。告诉用户稍后再试，或者看看 Exa 账户的额度。";
+
 /// One of Exa's deep searches, through its API with the user's key.
-async fn exa_rest(key: &str, body: &Value) -> Result<Value, String> {
+async fn exa_rest(key: &str, body: &Value) -> Result<Value, WebFail> {
+    let failed = |e: reqwest::Error| {
+        let kind = net_kind(&e);
+        WebFail::new(format!("搜索失败了：{}。照实告诉用户这次没查到。", describe(net(e))), kind)
+    };
     let resp = client(EXA_REST)
         .post(EXA_REST)
         .header("content-type", "application/json")
@@ -485,22 +563,25 @@ async fn exa_rest(key: &str, body: &Value) -> Result<Value, String> {
         .body(body.to_string())
         .send()
         .await
-        .map_err(|e| format!("搜索失败了：{}。照实告诉用户这次没查到。", describe(net(e))))?;
+        .map_err(failed)?;
     let status = resp.status().as_u16();
-    let text = resp.text().await.map_err(|e| format!("搜索失败了：{}。照实告诉用户这次没查到。", describe(net(e))))?;
+    let text = resp.text().await.map_err(failed)?;
+    let code = format!("status {status}");
     match status {
-        200..=299 => serde_json::from_str(&text).map_err(|_| "搜索失败了：Exa 回的内容看不懂。照实告诉用户这次没查到。".to_string()),
-        401 | 403 => Err("Exa 不认这个 API key。告诉用户去设置的「AI 聊天」里检查 Exa API key。".into()),
-        402 => Err("Exa 账户的额度用完了。告诉用户去 Exa 账户里看看，或者这次先用 auto 搜。".into()),
-        429 => Err("Exa 说搜得太频繁，或者账户额度用完了。告诉用户稍后再试，或者看看 Exa 账户的额度。".into()),
-        code => Err(format!("搜索失败了（{code}）：{}。照实告诉用户这次没查到。", error_message(&text))),
+        200..=299 => {
+            serde_json::from_str(&text).map_err(|_| WebFail::new("搜索失败了：Exa 回的内容看不懂。照实告诉用户这次没查到。", "unreadable"))
+        }
+        401 | 403 => Err(WebFail::new(NO_KEY, code)),
+        402 => Err(WebFail::new("Exa 账户的额度用完了。告诉用户去 Exa 账户里看看，或者这次先用 auto 搜。", code)),
+        429 => Err(WebFail::new(TOO_OFTEN, code)),
+        _ => Err(WebFail::new(format!("搜索失败了（{status}）：{}。照实告诉用户这次没查到。", error_message(&text)), code)),
     }
 }
 
 /// Calls one of the tools on Exa's MCP server, with the user's key or (empty) without
 /// one, and gives back the text of its result. `what` it was doing ("搜索", "读网页")
 /// goes into what comes back when it goes wrong, as words for the model.
-async fn exa_tool(key: &str, name: &str, args: Value, what: &str) -> Result<String, String> {
+async fn exa_tool(key: &str, name: &str, args: Value, what: &str) -> Result<String, WebFail> {
     let call = json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -510,10 +591,10 @@ async fn exa_tool(key: &str, name: &str, args: Value, what: &str) -> Result<Stri
     let cached = EXA_SESSION.lock().ok().and_then(|s| s.clone()).filter(|(k, _)| k == key).map(|(_, sid)| sid);
     let mut result = match &cached {
         Some(sid) => exa_rpc(key, Some(sid), &call).await,
-        None => Err((404, String::new())),
+        None => Err(RpcFail { status: 404, said: String::new(), kind: "session" }),
     };
     // No session yet, or it has expired: open one.
-    if matches!(result, Err((400 | 404, _))) {
+    if matches!(result, Err(RpcFail { status: 400 | 404, .. })) {
         result = match exa_open(key).await {
             Ok(sid) => exa_rpc(key, Some(&sid), &call).await,
             Err(e) => Err(e),
@@ -521,27 +602,30 @@ async fn exa_tool(key: &str, name: &str, args: Value, what: &str) -> Result<Stri
     }
     let msg = match result {
         Ok((_, Some(msg))) => msg,
-        Ok((_, None)) => return Err(format!("{what}失败了：Exa 回的内容看不懂。照实告诉用户这次没查到。")),
-        Err((429, _)) if key.is_empty() => {
-            return Err(
-                "Exa 的免费额度今天用完了（每个 IP 每天几十次）。告诉用户可以在设置的「AI 聊天」里填一个 Exa API key，或者明天再查。"
-                    .into(),
-            )
+        Ok((_, None)) => return Err(WebFail::new(format!("{what}失败了：Exa 回的内容看不懂。照实告诉用户这次没查到。"), "unreadable")),
+        Err(RpcFail { status: 429, .. }) if key.is_empty() => {
+            return Err(WebFail::new(
+                "Exa 的免费额度今天用完了（每个 IP 每天几十次）。告诉用户可以在设置的「AI 聊天」里填一个 Exa API key，或者明天再查。",
+                "status 429",
+            ))
         }
-        Err((429, _)) => return Err("Exa 说查得太频繁，或者账户额度用完了。告诉用户稍后再试，或者看看 Exa 账户的额度。".into()),
-        Err((401 | 403, _)) if !key.is_empty() => {
-            return Err("Exa 不认这个 API key。告诉用户去设置的「AI 聊天」里检查 Exa API key。".into())
+        Err(RpcFail { status: 429, .. }) => return Err(WebFail::new(TOO_OFTEN, "status 429")),
+        Err(RpcFail { status: code @ (401 | 403), .. }) if !key.is_empty() => return Err(WebFail::new(NO_KEY, format!("status {code}"))),
+        Err(RpcFail { status: 0, said, kind }) => {
+            return Err(WebFail::new(format!("{what}失败了：{said}。照实告诉用户这次没查到。"), kind))
         }
-        Err((0, m)) => return Err(format!("{what}失败了：{m}。照实告诉用户这次没查到。")),
-        Err((code, m)) => return Err(format!("{what}失败了（{code}）：{m}。照实告诉用户这次没查到。")),
+        Err(RpcFail { status, said, .. }) => {
+            return Err(WebFail::new(format!("{what}失败了（{status}）：{said}。照实告诉用户这次没查到。"), format!("status {status}")))
+        }
     };
     if let Some(e) = msg.get("error") {
-        return Err(format!("{what}失败了：{}。照实告诉用户这次没查到。", e["message"].as_str().unwrap_or("")));
+        let said = format!("{what}失败了：{}。照实告诉用户这次没查到。", e["message"].as_str().unwrap_or(""));
+        return Err(WebFail::new(said, "rpc error"));
     }
     let text =
         msg["result"]["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n\n");
     if msg["result"]["isError"] == true {
-        return Err(format!("{what}失败了：{}。照实告诉用户这次没查到。", clip(&text, 200)));
+        return Err(WebFail::new(format!("{what}失败了：{}。照实告诉用户这次没查到。", clip(&text, 200)), "tool error"));
     }
     Ok(text)
 }
@@ -706,6 +790,47 @@ mod tests {
         seen_open(71);
         assert_eq!(number(71, "https://c.com/3"), Some(1));
         assert!(found(&["https://a.com/1"]).sources.is_empty());
+    }
+
+    #[test]
+    fn only_pages_the_model_sees_get_a_number() {
+        let _alone = crate::ai::tests::ONE_AT_A_TIME.locked();
+        seen_open(72);
+        let result = |url: &str, said: &str| json!({ "url": url, "title": "标题", "highlights": [said] });
+        // No address, and one cut off before its address: neither takes a number.
+        let v = json!({ "results": [result("", "空"), result("https://a.com/1", "一"), result("https://b.com/2", &"长".repeat(900))] });
+        let found = lay_out_results(&v, 72, 60);
+        assert_eq!(found.sources.iter().map(|s| (s.n, s.url.as_str())).collect::<Vec<_>>(), [(1, "https://a.com/1")]);
+        assert!(!found.text.contains("[2]"), "{}", found.text);
+        assert!(found.text.contains("[1] 标题："), "{}", found.text);
+        let later = lay_out_results(&json!({ "results": [result("https://c.com/3", "三")] }), 72, SEARCH_CHARS);
+        assert_eq!(later.sources[0].n, 2);
+        // Seen once, it keeps its number, but a block cut off before its address shows none.
+        let cut = lay_out_results(&json!({ "results": [result("https://c.com/3", "三")] }), 72, 8);
+        assert!(cut.sources.is_empty() && !cut.text.contains('['), "{}", cut.text);
+    }
+
+    #[test]
+    fn pages_read_get_their_numbers() {
+        let _alone = crate::ai::tests::ONE_AT_A_TIME.locked();
+        seen_open(73);
+        let urls = ["https://a.com/".to_string(), "https://b.com/".to_string(), "https://c.com/".to_string()];
+        let text = format!(
+            "URL: https://a.com/\n{}\n\nURL: https://b.com/\nbee\n\nError fetching https://c.com/: CRAWL_NOT_FOUND",
+            "啊".repeat(30)
+        );
+        // Room for the first page only: the second was read, but the model never saw it.
+        let (said, _, sources) = fetched(&text, 73, &urls, 15).unwrap();
+        assert_eq!(sources.iter().map(|s| (s.n, s.url.as_str())).collect::<Vec<_>>(), [(1, "https://a.com/")]);
+        assert!(said.starts_with("[1] https://a.com/\n"), "{said}");
+        let (said, _, sources) = fetched(&text, 73, &urls, 1000).unwrap();
+        assert_eq!(sources.iter().map(|s| s.n).collect::<Vec<_>>(), [1, 2]);
+        assert!(said.starts_with("[1] https://a.com/\n[2] https://b.com/\n"), "{said}");
+        // None came through: what kind of thing went wrong, for the log, has no address in it.
+        let f = fetched("Error fetching https://c.com/: CRAWL_NOT_FOUND", 73, &urls[2..], 1000).unwrap_err();
+        assert_eq!(f.kind, "crawl");
+        assert!(f.said.contains("https://c.com/"));
+        assert_eq!(fetched(" ", 73, &urls, 1000).unwrap_err().kind, "empty");
     }
 
     #[test]

@@ -150,6 +150,11 @@ pub struct Speaker<'a> {
     pub kind: Kind,
     /// Text was taken back for being thinking with nothing but its end marked.
     pub thinks_aloud: bool,
+    /// Where what rounds that broke off said begins, while it is kept for the model to go on
+    /// from (`keep`): `mark` as it was then.
+    pub kept: Option<(usize, bool)>,
+    /// What was kept went with thinking taken back: it was thinking too.
+    pub dropped: bool,
 }
 
 impl Speaker<'_> {
@@ -157,6 +162,11 @@ impl Speaker<'_> {
         let (back, s) = self.thoughts.feed(s);
         if back {
             self.thinks_aloud = true;
+            // Found out only now: what was kept before is the same thinking, broken off.
+            if let Some(kept) = self.kept.take() {
+                self.mark = kept;
+                self.dropped = true;
+            }
             self.unsay();
         }
         self.tell(&s);
@@ -212,6 +222,7 @@ impl Speaker<'_> {
     /// The round broke off: what it said stays from here on, for the model to go on from.
     /// Gives that back.
     pub fn keep(&mut self) -> &str {
+        self.kept.get_or_insert(self.mark);
         let from = self.mark.0;
         self.mark = (self.said.len(), self.newline);
         &self.said[from..]

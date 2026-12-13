@@ -261,9 +261,11 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
     }
     // Models that think aloud want their thinking back within the turn: without it they think
     // it all over again after each tool.
+    // `reasoning` only to OpenRouter, which says it takes it back: other servers that send it
+    // (LM Studio, vLLM) may not take a field they don't know in a message.
     if !details.is_empty() {
         assistant["reasoning_details"] = Value::Array(details);
-    } else if !reasoning.is_empty() {
+    } else if !reasoning.is_empty() && (reasoning_key != "reasoning" || takes_reasoning(t)) {
         assistant[reasoning_key] = reasoning.into();
     }
     if !server_calls.is_null() {
@@ -313,6 +315,12 @@ fn merge_call(calls: &mut Vec<Value>, tc: &Value) {
             _ => c[k] = v.clone(),
         }
     }
+}
+
+/// Whether `t` takes thinking back as `reasoning` in the model's own messages: OpenRouter, as a
+/// provider of its own or at its address.
+fn takes_reasoning(t: &Target) -> bool {
+    matches!(t.reasoning, Router) || t.base.contains("openrouter.ai")
 }
 
 /// Pieces OpenRouter's `reasoning_details` together: more of the block that came last, or the

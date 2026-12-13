@@ -25,7 +25,7 @@ import { art, headWords, rowWords, detailOf, stateOf, countOf, took, triedLast }
 import { chips, mayNameFile, nameOf } from "./files.js";
 import { labels, withLinks } from "./cites.js";
 import { tell, report } from "./trouble.js";
-import { startPeek, peek, unpeek, stayPeeking, peekRect, placePeek, swapWords, drawSources, drawTrouble } from "./peek.js";
+import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, swapWords, drawSources, drawTrouble } from "./peek.js";
 
 const { invoke } = window.__TAURI__.core;
 const chatEl = document.getElementById("chat");
@@ -263,7 +263,7 @@ export function closeChat() {
   for (const m of msgs) if (!m.gone) leave(m, "down");
   typing.clear();
   unpeek(true);
-  letPull();
+  letPull(false);
   chat = null;
   chatEl.classList.remove("looking");
   pet.render();
@@ -1073,6 +1073,8 @@ export function onAi({ id, kind, text }) {
     (s.tries ??= []).push({ n: text.n, why: text.why, secs: text.secs });
     Object.assign(s, { n: text.n, of: text.of, what: [tell(text.why).title] });
     stepChanged(r);
+    // Its card is up: with this one in it too.
+    for (const line of r.body.querySelectorAll(".step .line")) if (line.tries === s.tries) relook(line);
   } else if (kind === "round") {
     addStep(r, "round");
   } else if (kind === "shorten") {
@@ -1092,7 +1094,7 @@ export function onAi({ id, kind, text }) {
     const short = shortening(r);
     if (short) short.kept = true;
   } else if (kind === "done" || kind === "error") {
-    r.tried = triedLast(r.steps); // and it still went wrong, if it did
+    r.tried = triedLast(r.steps.slice(r.stepsFrom ?? 0)); // and it still went wrong, if it did
     endReply(r);
     r.error = kind === "error" ? text : null;
     r.refused = kind === "done" && text === "refused";
@@ -1216,7 +1218,14 @@ function drawStep(row, steps, m) {
   swapWords(what, about);
   row.title = many || at.tries ? "" : about;
   line.tries = at.tries;
-  line.disabled = !many && !at.tries;
+  // Only a row with something to it is a button: one alone is read out as what it says.
+  if (many || at.tries) {
+    line.setAttribute("role", "button");
+    line.tabIndex = 0;
+  } else {
+    line.removeAttribute("role");
+    line.removeAttribute("tabindex");
+  }
   if (!many) return;
   const [times, lost] = countOf(steps);
   if (count.textContent !== times + lost) {
@@ -1234,7 +1243,7 @@ function drawStep(row, steps, m) {
 
 function buildStep(row, how, m) {
   row.dataset.how = how;
-  const line = el("button", "line");
+  const line = el("div", "line");
   const [words, what, count] = [el("b"), el("span", "about"), el("small", "count")];
   line.innerHTML = `<span class="ico">${art(how)}</span>`;
   line.append(words, what, count);
@@ -1243,8 +1252,15 @@ function buildStep(row, how, m) {
   each.hidden = true;
   row.append(line, each);
   row.bits = { line, words, what, count, each };
+  line.onkeydown = (e) => {
+    if ((e.key === "Enter" || e.key === " ") && line.role === "button") {
+      e.preventDefault();
+      line.click();
+    }
+  };
   line.onclick = (e) => {
     e.stopPropagation();
+    if (line.role !== "button") return;
     if (line.tries) return copyTrouble(line);
     row.open = !row.open;
     row.classList.toggle("open", row.open);
@@ -1432,7 +1448,7 @@ function sayTrouble(r, again, act) {
     const more = said || tries.length;
     const why = el(more ? "button" : "div", "why", say);
     if (more) {
-      why.tries = [...tries, { n: tries.length + 1, why: r.error }];
+      why.tries = [...tries, { n: 0, why: r.error }]; // the last, after the tries
       why.onclick = (e) => {
         e.stopPropagation();
         copyTrouble(why);
@@ -1485,6 +1501,7 @@ function carryOn(r) {
   }
   r.trouble.remove();
   Object.assign(r, { trouble: null, again: null, ended: false, finished: false, broke: false, toEnd: false, failed: false, error: null, tried: undefined });
+  r.stepsFrom = r.steps.length; // what goes wrong from here on is told of afresh
   r.since += now() - r.brokeAt;
   r.head.classList.add("live");
   sayHead(r, { how: "think" });
@@ -1708,12 +1725,15 @@ function pulled(dist, t) {
   return false;
 }
 
-/** No more pull at the bubbles on show. */
-function letPull() {
-  if (!chat?.pull) return;
-  clearTimeout(chat.pull.timer);
+/** No more pull at the bubbles on show: they go back where they were, unless `back` is off
+ *  (the chat being laid out anyway). */
+function letPull(back = true) {
+  const p = chat?.pull;
+  if (!p) return;
+  clearTimeout(p.timer);
   chat.pull = null;
   moreEl.classList.remove("on");
+  if (back && p.out) layoutChat();
 }
 
 /** The wheel turned on at the end of a long reply, `at`: the rest of the chat shows a little,
@@ -1831,7 +1851,7 @@ export function layoutChat() {
   // further down it.
   const staying = new Set(list.filter((m) => m.sp && m.el.isConnected && !m.gone));
   const top = Math.min(...[...staying].map(order).filter(Number.isFinite));
-  if (b) letPull();
+  if (b) letPull(false);
   for (const m of list) {
     if (m.gone) {
       // Back before it was quite gone: on from wherever it got to.
@@ -2317,20 +2337,49 @@ function stepFolds(dt) {
 /** What has one: the pages a reply points at, and what went wrong. */
 const PEEKS = '.cite, .step[data-how="retry"] .line, .err button.why';
 
-/** The card for `at`, one of PEEKS; right away with `soon` off. */
-function look(at, now = false) {
-  if (!chat) return;
-  if (at.tries) peek(at, (box) => (at.card = drawTrouble(box, at.tries, () => copyOut(report(at.tries)))), now);
-  else if (at.dataset.cites) peek(at, (box) => (at.card = drawSources(box, pagesOf(at), (url) => invoke("open_link", { url }))), now);
+/** What draws the card for `at`, one of PEEKS, if it has one. */
+function drawerOf(at) {
+  if (at.tries) return (box) => (at.card = drawTrouble(box, at.tries, () => copyOut(report(at.tries))));
+  if (at.dataset.cites) return (box) => (at.card = drawSources(box, pagesOf(at), (url) => invoke("open_link", { url })));
+  return null;
 }
+
+/** The card for `at`, one of PEEKS; right away with `now`. */
+function look(at, now = false) {
+  const draw = chat && drawerOf(at);
+  if (!draw) return;
+  if (at.dataset.cites) at.spot = spotOf(at);
+  peek(at, draw, now);
+}
+
+/** Where label `at` is, to find it again once its words are drawn again: its reply, and which
+ *  of the labels there for the same pages it is (the numbers are the chat's, so a page may be
+ *  pointed at more than once). */
+function spotOf(at) {
+  const msg = at.closest(".msg");
+  const same = msg ? [...msg.querySelectorAll(".cite")].filter((c) => c.dataset.cites === at.dataset.cites) : [];
+  return { msg, i: same.indexOf(at) };
+}
+
+/** The card for `at` drawn again, if it is up: there is more to it now. */
+function relook(at) {
+  const draw = chat && drawerOf(at);
+  if (draw) repeek(at, draw);
+}
+
+/** The card for `at`, if it is the one up: its pages as they are gone through there. */
+const cardOf = (at) => (peeksAt(at) ? at.card : null);
 
 /** The pages label `at` stands for. */
 const pagesOf = (at) => at.dataset.cites.split(" ").map((n) => chat.sources.get(Number(n))).filter(Boolean);
 
-/** The label that took the place of `was`, its words drawn again. */
+/** The label that took the place of `was`, its words drawn again: in the same reply, the same
+ *  one of those for its pages. */
 function sameCite(was) {
-  const now = was.dataset?.cites && [...chatEl.querySelectorAll(`.cite[data-cites="${was.dataset.cites}"]`)].at(-1);
-  if (now) now.card = was.card;
+  const { msg, i } = was.spot ?? {};
+  if (!msg?.isConnected || i < 0) return null;
+  const now = [...msg.querySelectorAll(".cite")].filter((c) => c.dataset.cites === was.dataset.cites)[i];
+  if (now) Object.assign(now, { card: was.card, spot: was.spot });
   return now || null;
 }
 
@@ -2416,6 +2465,9 @@ export function startChat(p) {
     "wheel",
     (e) => {
       if (!chat || chatEl.classList.contains("away")) return;
+      // What the provider said, when there is more of it than shows, scrolls itself.
+      const said = e.target.closest(".peek .said");
+      if (said && said.scrollHeight > said.clientHeight + 1) return;
       if (e.target.closest(".peek")) return e.preventDefault();
       const dy = e.deltaY * ([1, 40, 400][e.deltaMode] ?? 1);
       if (!dy || Math.abs(e.deltaX) > Math.abs(dy)) return; // across a table or a formula
@@ -2444,7 +2496,7 @@ export function startChat(p) {
     const cite = e.target.closest(".cite");
     if (cite) {
       // The one its card shows, if it is up.
-      const page = cite.card?.current() ?? pagesOf(cite)[0];
+      const page = cardOf(cite)?.current() ?? pagesOf(cite)[0];
       if (page) invoke("open_link", { url: page.url });
       return;
     }
@@ -2473,9 +2525,10 @@ export function startChat(p) {
   chatEl.addEventListener("keydown", (e) => {
     const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
     const cite = way && e.target.closest(".cite");
-    if (!cite?.card || pagesOf(cite).length < 2) return;
+    const card = cite && cardOf(cite);
+    if (!card || pagesOf(cite).length < 2) return;
     e.preventDefault();
-    cite.card.go(way);
+    card.go(way);
   });
   // As on the copy button: the focus stays where it was, so that keys typed next go on into
   // the chat.

@@ -50,7 +50,7 @@ use crate::log::OrLog;
 use crate::screen;
 use base64::Engine;
 use exa::{
-    exa_fetch, exa_search, links_in, norm, seen_add, seen_has, seen_open, Ask, ENOUGH, EXA_CALLS_FREE, EXA_CALLS_KEY, EXA_KEY_URL,
+    exa_fetch, exa_search, links_in, norm, seen_add, seen_has, seen_open, Ask, WebFail, ENOUGH, EXA_CALLS_FREE, EXA_CALLS_KEY, EXA_KEY_URL,
     MAX_DEEP, MAX_PAGES, PAGE_CHARS, SEARCH_CHARS, TURN_CHARS, TURN_FLOOR,
 };
 use fail::{describe, explain, net, passing, refuses_tools, rejects_images, rejects_search, status, too_long, Fail};
@@ -376,6 +376,10 @@ struct Going {
     /// What this round said before it broke off: it stays on the screen, and the model goes on
     /// from there (`go_on`).
     half: String,
+    /// What it said may come from outside, where nothing else here would tell: the provider
+    /// searched before it broke off, or (gone on from what it said alone) how it got there
+    /// isn't known.
+    outside: bool,
     /// All the turn said, as the front end has it.
     said: String,
 }
@@ -385,7 +389,8 @@ impl Going {
     /// it had said, with nothing else left of how it got there.
     fn new(msgs: Vec<Value>, half: &str) -> Self {
         let pictured = msgs.iter().any(|m| m["content"].is_array());
-        Self { chat_len: msgs.len(), pictured, msgs, half: half.to_owned(), said: half.to_owned(), ..Self::default() }
+        let outside = !half.trim().is_empty();
+        Self { chat_len: msgs.len(), pictured, msgs, half: half.to_owned(), said: half.to_owned(), outside, ..Self::default() }
     }
 
     /// Whether there is anything to go on from.
@@ -402,8 +407,9 @@ static HALF: Mutex<Option<(u64, String, Going)>> = Mutex::new(None);
 /// word to go on from there. Not the reply alone for the model to add to: many turn down a
 /// request that ends with their own message.
 fn go_on(half: &str) -> Vec<Value> {
-    let half = half.trim();
-    if half.is_empty() {
+    // Broken off between paragraphs, it goes on with a new one.
+    let half = half.trim_start();
+    if half.trim_end().is_empty() {
         return Vec::new();
     }
     vec![json!({ "role": "assistant", "content": half }), json!({ "role": "user", "content": inner("carryOn") })]
@@ -436,6 +442,10 @@ async fn send_again(
         };
         if out.thinks_aloud {
             remember(&THINKS_ALOUD, t.key());
+        }
+        // What was kept of it went back with the thinking found in it (`Speaker::say`).
+        if std::mem::take(&mut out.dropped) {
+            half.clear();
         }
         // What this round said, not the turn: "let me look" before a tool, then nothing. Asked
         // to go on from where it broke off, a model with no more to say was done.
@@ -506,7 +516,24 @@ async fn converse(
         recognise(history).await;
     }
     let Going {
-        msgs, chat_len, pictured, slots, shots, calls, deeps, pages, used, settings, read, handed, seen, ran, round: at, half, ..
+        msgs,
+        chat_len,
+        pictured,
+        slots,
+        shots,
+        calls,
+        deeps,
+        pages,
+        used,
+        settings,
+        read,
+        handed,
+        seen,
+        ran,
+        round: at,
+        half,
+        outside: earlier,
+        ..
     } = going.get_or_insert_with(|| Going::new(chat_messages(t.wire, history, sees), carry));
     let chat_len = *chat_len;
     let max_calls = if exa.is_some_and(str::is_empty) { EXA_CALLS_FREE } else { EXA_CALLS_KEY };
@@ -612,6 +639,7 @@ async fn converse(
         };
         // Gone on from where it broke off, that is part of the turn now.
         msgs.extend(go_on(&std::mem::take(half)));
+        out.kept = None;
         // Any round after this one has this one's request to go by.
         out.kind = usage::Kind::Chat;
         *seen |= *pictured || !slots.is_empty();
@@ -630,7 +658,7 @@ async fn converse(
             if round.refused && !round.wrote {
                 out.say("这个我不太方便聊～");
             }
-            let outside = out.online || *shots > 0 || *calls > 0 || gave_files(history);
+            let outside = out.online || *earlier || *shots > 0 || *calls > 0 || *read > 0 || gave_files(history);
             return Ok(Ended { refused: round.refused, outside });
         }
         msgs.push(round.assistant);
@@ -680,7 +708,7 @@ async fn converse(
                         let r = exa_search(key, chat, &ask, SEARCH_CHARS.min(TURN_CHARS.saturating_sub(*used))).await;
                         web_over(out, "search", started, r.as_ref().err());
                         // Only a search that came back counts toward the limits.
-                        r.map(|found| {
+                        r.map_err(|f| f.said).map(|found| {
                             *calls += 1;
                             *deeps += u32::from(ask.deep());
                             *used += found.text.chars().count();
@@ -744,7 +772,7 @@ async fn converse(
                                 }
                                 Ok(Output::Text(if note.is_empty() { text } else { format!("（{note}）\n{text}") }))
                             }
-                            Err(e) => Err(format!("{refused}{e}")),
+                            Err(f) => Err(format!("{refused}{}", f.said)),
                         }
                     }
                 }
@@ -763,7 +791,7 @@ async fn converse(
                 (CLAUDE_TOOL, _, _) if *handed => Err("这一轮已经交给过 Claude 一次了".into()),
                 (CLAUDE_TOOL, _, _) => {
                     // What it read may have put the task in its mouth: the user looks first.
-                    let wary = looked || *shots > 0 || *calls > 0 || *read > 0 || out.online;
+                    let wary = looked || *shots > 0 || *calls > 0 || *read > 0 || out.online || *earlier;
                     let r = hand_over(app, id, &call.input, wary).await;
                     *handed = r.is_ok();
                     r.map(Output::Text)
@@ -808,10 +836,11 @@ async fn converse(
 }
 
 /// One of Exa's tools came back, or (`failed`) didn't: how long it took goes into the log with
-/// what went wrong, to tell a slow search from a slow model.
-fn web_over(out: &Speaker<'_>, how: &str, started: Instant, failed: Option<&String>) {
-    if let Some(e) = failed {
-        crate::log::error(format_args!("exa {how} after {} s: {}", started.elapsed().as_secs(), crate::log::outside(e)));
+/// what kind of thing went wrong, to tell a slow search from a slow model. Only the kind: what
+/// Exa said may carry the address or the search words.
+fn web_over(out: &Speaker<'_>, how: &str, started: Instant, failed: Option<&WebFail>) {
+    if let Some(f) = failed {
+        crate::log::error(format_args!("exa {how} after {} s: {}", started.elapsed().as_secs(), f.kind));
     }
     out.web(if failed.is_none() { "web-done" } else { "web-fail" }, how);
 }
@@ -952,10 +981,28 @@ pub struct Last {
 /// `Last` by chat number: the latest few.
 static LAST: Mutex<BTreeMap<u64, Last>> = Mutex::new(BTreeMap::new());
 
+/// Chats a turn that broke off brought something from outside into, with no `Last` yet to say
+/// so: the next one that has an answer goes by it too. The latest few.
+static WENT_OUT: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
 fn keep_last(chat: u64, last: Last) {
     let mut all = LAST.locked();
-    let outside = all.get(&chat).is_some_and(|l| l.outside);
+    let outside = all.get(&chat).is_some_and(|l| l.outside) || WENT_OUT.locked().remove(&chat);
     all.insert(chat, Last { outside: outside || last.outside, ..last });
+    while all.len() > 4 {
+        all.pop_first();
+    }
+}
+
+/// A turn of chat `chat` that broke off had looked at the screen, gone online or read files: it
+/// stays in the chat as far as it got, so going over the chat (memory.rs) knows of that.
+fn went_out(chat: u64) {
+    if let Some(last) = LAST.locked().get_mut(&chat) {
+        last.outside = true;
+        return;
+    }
+    let mut all = WENT_OUT.locked();
+    all.insert(chat);
     while all.len() > 4 {
         all.pop_first();
     }
@@ -1029,9 +1076,10 @@ fn opens_links(t: &Target, history: &[Turn], looked: bool) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Turn>, eye: Option<Eye>, looked: bool, carry: Option<String>) {
     let chat = talk.chat;
-    let half = HALF.locked().take();
     let looked = looked || gave_files(&history);
+    // First: a turn still going that breaks off after this is stopped, and leaves no `HALF`.
     CURRENT.store(id, Ordering::SeqCst);
+    let half = HALF.locked().take();
     seen_open(chat);
     files::open(chat);
     // The links of one put shorter were taken when it was sent; the model may have added some.
@@ -1086,6 +1134,11 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                     };
                     let system = system_prompt(&ai, &persona, &facts, basic, sight, web);
                     let mut out = Speaker { app: Some(&app), id, said: carry.clone(), wrote: !carry.is_empty(), ..Default::default() };
+                    // What it had said when it broke off, in case that turns out to be thinking.
+                    out.kept = going
+                        .as_ref()
+                        .filter(|g| !g.half.is_empty() && carry.ends_with(&g.half))
+                        .map(|g| (carry.len() - g.half.len(), false));
                     // Tools ran since it last said anything: what it says from here on is about those.
                     out.newline = out.wrote && going.as_ref().is_some_and(|g| g.half.trim().is_empty());
                     let turn = converse(
@@ -1162,9 +1215,22 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                             break Ok(end.refused);
                         }
                         Err(f) => {
-                            if let Some(mut g) = going.take().filter(|g| g.started() && !stopped(id)) {
+                            // What it said so far stays in the chat: where that may have come from
+                            // goes with it, and with it going on from there.
+                            if let Some(g) = going.as_mut() {
+                                g.outside |= out.online;
+                            }
+                            let far = going.as_ref().is_some_and(|g| g.outside || g.shots > 0 || g.calls > 0 || g.read > 0);
+                            if far || out.online || search || gave_files(&history) {
+                                went_out(chat);
+                            }
+                            if let Some(mut g) = going.take().filter(Going::started) {
                                 g.said = std::mem::take(&mut out.said);
-                                *HALF.locked() = Some((chat, model, g));
+                                // Looked at with the lock held: `start` takes it after it moves on.
+                                let mut half = HALF.locked();
+                                if !stopped(id) {
+                                    *half = Some((chat, model, g));
+                                }
                             }
                             break Err(explain(f, &t));
                         }
@@ -1729,6 +1795,9 @@ data: [DONE]
             _ => says("在呢"),
         };
         assert_eq!(chat(18, 3, reply), of(&told, 3));
+        // Found to think aloud only after it broke off: what was kept of that goes too.
+        let told = ["text 我觉", "retry 1/3", "unsay ", "text 在呢", "done"];
+        assert_eq!(chat(19, 3, |n| if n < 1 { breaks() } else { says("得是这样</think>在呢") }), of(&told, 2));
     }
 
     #[cfg(windows)]
@@ -1795,6 +1864,91 @@ data: [DONE]
         let events = turn_carrying(app, ai(), 42, asking(), String::new(), Some("你平时"));
         assert_eq!(said(&events), "十一点睡。");
         assert_eq!(sent(&rx), [[m("user", "我几点睡"), m("assistant", "你平时"), m("user", inner("carryOn"))]]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn where_what_broke_off_came_from_is_kept() {
+        use std::sync::Arc;
+        let _alone = ONE_AT_A_TIME.locked();
+        let mut context = crate::context();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = app.handle();
+        // Searches on the provider's side as it says a word, and breaks off; or answers.
+        let up = Arc::new(AtomicUsize::new(0));
+        let line = up.clone();
+        let (port, _) = answer(move |_| {
+            if line.load(Ordering::SeqCst) == 0 {
+                let delta = json!({ "choices": [{ "delta": { "content": "查到了，", "annotations": [{ "type": "url_citation" }] } }] });
+                let error = json!({ "error": { "message": "The operation was aborted" } });
+                http("200 OK", &format!("data: {delta}\n\ndata: {error}\n\n"))
+            } else {
+                says("明天晴。")
+            }
+        });
+        let ai = |model: &str| {
+            let mut ai = AiConfig { retries: 0, ..at(port, "") };
+            ai.profiles.get_mut("test-local").unwrap().model = model.into();
+            ai
+        };
+        let asking = || turns(&["明天天气"]);
+
+        // It went online before it broke off: kept with how far it got, and going over the chat
+        // knows of it, with nothing of the chat gone over before.
+        let events = turn_alone(app, ai("m"), 51, asking(), String::new());
+        assert_eq!(events.last().unwrap()["kind"], "error");
+        assert!(HALF.locked().as_ref().is_some_and(|(chat, _, g)| *chat == 51 && g.outside && g.half == "查到了，"));
+        up.store(1, Ordering::SeqCst);
+        let events = turn_alone(app, ai("m"), 51, asking(), String::new());
+        assert_eq!(events.last().unwrap()["kind"], "done");
+        assert!(last_of(51).unwrap().outside);
+
+        // Gone on from what it said alone (another model, here), nothing tells where that came
+        // from: as if from outside.
+        let events = turn_carrying(app, ai("m2"), 52, asking(), String::new(), Some("查到了，"));
+        assert_eq!(events.last().unwrap()["kind"], "done");
+        assert!(last_of(52).unwrap().outside);
+        let events = turn_alone(app, ai("m2"), 53, asking(), String::new());
+        assert_eq!(events.last().unwrap()["kind"], "done");
+        assert!(!last_of(53).unwrap().outside);
+
+        // Another model doesn't go on from where the first got to; stopped, nothing is kept.
+        up.store(0, Ordering::SeqCst);
+        turn_alone(app, ai("m"), 54, asking(), String::new());
+        assert!(HALF.locked().is_some());
+        up.store(1, Ordering::SeqCst);
+        let events = turn_carrying(app, ai("m2"), 54, asking(), String::new(), Some("查到了，"));
+        let said: String = events.iter().filter(|e| e["kind"] == "text").filter_map(|e| e["text"].as_str()).collect();
+        assert_eq!(said, "明天晴。");
+        up.store(0, Ordering::SeqCst);
+        turn_alone(app, ai("m"), 55, asking(), String::new());
+        assert!(HALF.locked().is_some());
+        stop();
+        assert!(HALF.locked().is_none());
+    }
+
+    #[test]
+    fn a_turn_that_broke_off_counts_when_the_chat_is_gone_over() {
+        let _alone = ONE_AT_A_TIME.locked();
+        let last = || Last { system: System::plain("s"), kit: Kit::default(), model: "m".into(), outside: false };
+        // None kept for the chat yet: the next one goes by it.
+        went_out(61);
+        keep_last(61, last());
+        assert!(last_of(61).unwrap().outside);
+        // One kept already: that one says so from now on.
+        keep_last(62, last());
+        went_out(62);
+        keep_last(62, last());
+        assert!(last_of(62).unwrap().outside);
+    }
+
+    #[test]
+    fn broken_off_between_paragraphs_it_goes_on_with_a_new_one() {
+        assert!(go_on(" \n ").is_empty());
+        let more = go_on("\n第一段。\n\n");
+        assert_eq!(more[0]["content"], "第一段。\n\n");
+        assert_eq!(more[1]["content"], inner("carryOn"));
     }
 
     #[cfg(windows)]

@@ -149,18 +149,22 @@
       // A number for a link's words says nothing: the site's name does.
       keep(to.cites && /^\d{1,3}$/.test(label) && /^https?:/i.test(href) ? to.cites.link(href) : link(href, inline(label, to, kept, true))),
     );
-    if (to.cites && !inLink) {
-      s = s.replace(to.cites.run, (run) => {
-        const html = to.cites.draw(run);
-        return html ? keep(html) : run;
-      });
-    }
     if (!inLink) {
       s = s.replace(/<((?:https?:\/\/|mailto:)[^\s<>\u0000]+)>/gi, (_, href) => keep(link(href, esc(href))));
       // Chinese text and full-width punctuation right after a link aren't part of it.
       s = s.replace(/https?:\/\/[^\s<>"'\u0000\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]+/gi, (found) => {
-        const bare = bareUrl(found);
+        let bare = bareUrl(found);
+        // Pages pointed at right after it ("…/a[1]") are labels, not part of it.
+        const marks = to.cites && /(?:\[\^?\d{1,3}(?:\s*[,，、]\s*\d{1,3})*\])+$/.exec(bare);
+        if (marks && marks.index > 0 && to.cites.draw(marks[0])) bare = bareUrl(bare.slice(0, marks.index));
         return keep(link(bare, esc(bare))) + found.slice(bare.length);
+      });
+    }
+    // After the bare links: "?a[1]=2" in one is part of it.
+    if (to.cites && !inLink) {
+      s = s.replace(to.cites.run, (run) => {
+        const html = to.cites.draw(run);
+        return html ? keep(html) : run;
       });
     }
     s = esc(s);

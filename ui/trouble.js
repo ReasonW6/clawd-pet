@@ -4,10 +4,12 @@
 /** Where the pet's own words end and the provider's begin (ai/fail.rs `THEY_SAID`). */
 const THEY_SAID = "。服务商说：";
 
-// By what the provider said, or the pet did where nothing came back. The first that fits.
+// By the status (`code`) or what the provider said (`is`), or the pet did where nothing came
+// back. The first that fits.
 const KINDS = [
   {
-    is: /\b504\b|gateway time-?out/i,
+    code: /^504$/,
+    is: /gateway time-?out/i,
     title: "服务商等模型等超时了",
     what: "请求送到了，但模型迟迟没有给出结果，服务商那边先放弃了。模型太忙、想得太久时常见，免费的模型尤其多；和你的网络、问的内容无关。",
   },
@@ -22,27 +24,32 @@ const KINDS = [
     what: "模型已经开始回复，连接没等它写完就结束了。",
   },
   {
-    is: /\b503\b|overload|unavailable|no (available|allowed) provider|capacity|繁忙|过载/i,
+    code: /^503$/,
+    is: /overload|unavailable|no (available|allowed) provider|capacity|繁忙|过载/i,
     title: "模型现在太忙",
     what: "服务商没有空着的地方来跑这个模型。过一会儿再试，或者换个模型。",
   },
   {
-    is: /\b429\b|rate.?limit|too many requests|太频繁/i,
+    code: /^429$/,
+    is: /rate.?limit|too many requests|太频繁/i,
     title: "请求太频繁",
     what: "短时间里发得太多，或者这个模型的额度用完了。等一会儿再试。",
   },
   {
-    is: /\b502\b|bad gateway|provider returned error|upstream/i,
+    code: /^502$/,
+    is: /bad gateway|provider returned error|upstream/i,
     title: "服务商背后的模型出错了",
     what: "服务商把请求转给了真正跑模型的那一家，那边报了错。和你的网络、问的内容无关。",
   },
   {
-    is: /\b5\d\d\b|internal (server )?error/i,
+    code: /^5\d\d$/,
+    is: /internal (server )?error/i,
     title: "服务商那边出错了",
     what: "是它自己的故障，过一会儿多半就好。",
   },
   {
-    is: /\b408\b|等了半天|timed? ?out/i,
+    code: /^408$/,
+    is: /等了半天|timed? ?out/i,
     title: "等太久没有回音",
     what: "请求发出去了，很久没有等到任何回应。看看网络，或者换个模型。",
   },
@@ -63,14 +70,23 @@ const KINDS = [
   },
 ];
 
+/** The status of `error`: the one the pet put in brackets, or one the provider named as such
+ *  ("error code: 504"). Not just any number: "max_tokens must be <= 512" has none. */
+const statusOf = (own, said) =>
+  /（([45]\d\d)）/.exec(own)?.[1] ?? /\b(?:code|status)\b\W{0,3}([45]\d\d)\b/i.exec(said)?.[1] ?? "";
+
 /** `error`, as ai/fail.rs words it: `title`, `what` it means, what the provider `said` in its
  *  own words, the status `code`, and all of it in a line to `say` in the reply. Without a kind
- *  it fits, the pet's own words are what it means. */
+ *  it fits, the pet's own words are what it means. A request turned down (4xx, but for waiting
+ *  too long or asking too often) goes by the pet's own words alone: they say what to change,
+ *  and what the provider said with it may sound like trouble that passes. */
 export function tell(error) {
   const [own, said = ""] = error.split(THEY_SAID);
-  const kind = KINDS.find((k) => k.is.test(said) || k.is.test(own));
-  const code = /(?:（|\b)([45]\d\d)(?:）|\b)/.exec(`${own} ${said}`)?.[1] ?? "";
-  if (kind) return { title: kind.title, what: kind.what, said: said || own, code, say: kind.title };
+  const code = statusOf(own, said);
+  const turnedDown = /^4/.test(code) && code !== "408" && code !== "429";
+  const fits = (k) => k.code?.test(code) || k.is.test(own) || (!turnedDown && k.is.test(said));
+  const kind = KINDS.find(fits);
+  if (kind) return { title: kind.title, what: kind.what, said, code, say: kind.title };
   const [title, ...more] = own.split("。");
   return { title, what: more.join("。"), said, code, say: own };
 }

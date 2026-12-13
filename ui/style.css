@@ -2581,16 +2581,16 @@ body.tight #quota-card {
   transition: background 0.15s;
 }
 
-/* Nothing more to it: the cursor is on the step, for its tooltip. */
-.msg .step .line:disabled {
+/* Nothing more to it (not a button): the cursor is on the step, for its tooltip. */
+.msg .step .line:not([role="button"]) {
   pointer-events: none;
 }
 
-.msg .step .line:enabled {
+.msg .step .line[role="button"] {
   cursor: pointer;
 }
 
-.msg .step .line:enabled:hover,
+.msg .step .line[role="button"]:hover,
 .msg .step .line:focus-visible {
   background: rgba(225, 127, 80, 0.16);
   outline: none;
@@ -2814,6 +2814,7 @@ body.tight #quota-card {
   .msg .step,
   .msg .step *,
   .msg .step.busy .line::after,
+  .msg .step .one.busy::before,
   .peek,
   .peek *,
   .files .chip,
@@ -2823,7 +2824,9 @@ body.tight #quota-card {
 
   .msg .head .now.was,
   .msg .step .now.was,
-  .peek .now.was {
+  .peek .now.was,
+  /* Not sliding off, the page before would lie over the new one until it is taken away. */
+  .peek .page.off {
     display: none;
   }
 
@@ -3208,6 +3211,9 @@ body.tight #quota-card {
   color: #f3e9dc;
   font: 11px/1.45 "Cascadia Mono", Consolas, monospace;
   overflow-wrap: anywhere;
+  /* A long one scrolls, so that the card stays on the screen. */
+  max-height: 7.25em;
+  overflow-y: auto;
 }
 
 .peek .tries {

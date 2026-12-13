@@ -54,6 +54,18 @@ export const peekRect = () => card?.el.getBoundingClientRect();
 /** Whether the card is about `node`. */
 export const peeksAt = (node) => card?.about === node;
 
+/** The card for `about`, if it is up, drawn afresh by `draw(box)`. */
+export function repeek(about, draw) {
+  if (card?.about !== about) return;
+  const paper = card.el.firstChild;
+  paper.replaceChildren();
+  paper.className = "paper";
+  paper.onclick = null;
+  draw(paper);
+  placePeek();
+  moved();
+}
+
 function drop() {
   if (!card) return;
   const { el: gone } = card;
@@ -86,6 +98,9 @@ export function placePeek(same = () => null) {
   const off = edges();
   const { offsetWidth: w, offsetHeight: h } = card.el;
   const [top, bottom] = [off.top + MARGIN, innerHeight - off.bottom - MARGIN];
+  // Scrolled out of what it is in, or off the screen: nothing to point at.
+  const seen = shown(card.about);
+  if (at.bottom <= Math.max(seen.top, off.top) || at.top >= Math.min(seen.bottom, innerHeight - off.bottom)) return drop();
   // Over it, where there is room: under it the hand is in the way.
   const above = at.top - h >= top || at.top - top > bottom - at.bottom;
   const left = off.left + MARGIN;
@@ -93,11 +108,25 @@ export function placePeek(same = () => null) {
   const x = clamp(mid - w / 2, left, Math.max(left, innerWidth - off.right - MARGIN - w));
   card.el.classList.toggle("under", !above);
   card.el.style.left = `${x}px`;
-  // By the edge next to it, so that what changes in the card moves the other one.
-  card.el.style.top = above ? "" : `${at.bottom}px`;
-  card.el.style.bottom = above ? `${innerHeight - at.top}px` : "";
+  // By the edge next to it, so that what changes in the card moves the other one; on the
+  // screen all the same.
+  const edge = above ? clamp(at.top, top + h, bottom) : clamp(at.bottom, top, Math.max(top, bottom - h));
+  card.el.style.top = above ? "" : `${edge}px`;
+  card.el.style.bottom = above ? `${innerHeight - edge}px` : "";
   card.el.style.setProperty("--at", `${clamp(mid - x, 16, w - 16)}px`);
   card.el.style.setProperty("--gap", `${GAP}px`);
+}
+
+/** The part of the window `node` can be seen in: inside every box round it that cuts off what
+ *  goes past it. */
+function shown(node) {
+  let [top, bottom] = [-Infinity, Infinity];
+  for (let up = node.parentElement; up; up = up.parentElement) {
+    if (getComputedStyle(up).overflowY === "visible") continue;
+    const r = up.getBoundingClientRect();
+    [top, bottom] = [Math.max(top, r.top), Math.min(bottom, r.bottom)];
+  }
+  return { top, bottom };
 }
 
 /** Words in `box` give way to `text`: those there blur away upwards as the new ones come into
@@ -167,12 +196,13 @@ export function drawSources(box, list, open) {
     if (!was) return;
     // The one before slides off the way it is left, the stage going over to the new one's
     // height.
+    const from = was.offsetHeight;
     page.style.setProperty("--way", `${way * 14}px`);
     page.classList.add("in");
     was.style.setProperty("--way", `${way * -14}px`);
     was.classList.remove("in");
     was.classList.add("off");
-    stage.style.height = `${was.offsetHeight}px`;
+    stage.style.height = `${from}px`;
     void stage.offsetHeight;
     stage.style.height = `${page.offsetHeight}px`;
     setTimeout(() => {

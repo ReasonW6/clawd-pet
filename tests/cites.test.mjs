@@ -53,6 +53,17 @@ test("links stay links, but for one with only a number for its words", () => {
   assert.doesNotMatch(draw("早点去[1](javascript:alert)"), /data-cites|href/);
 });
 
+test("a bare link keeps the brackets in it, and the marks after it are labels", () => {
+  const html = draw("看 https://x.com/q?a[1]=2 吧");
+  assert.match(html, /<a href="https:\/\/x\.com\/q\?a\[1\]=2"/);
+  assert.deepEqual(cited(html), []);
+  const after = draw("看 https://x.com/a[1][2]。");
+  assert.match(after, /<a href="https:\/\/x\.com\/a"/);
+  assert.deepEqual(cited(after), ["1 2"]);
+  // Not pages there are: part of the link.
+  assert.match(draw("看 https://x.com/a[7]"), /<a href="https:\/\/x\.com\/a\[7\]"/);
+});
+
 test("without pages to point at, marks are just text", () => {
   assert.equal(
     window.renderMarkdown("早点去[1]", () => {}),
