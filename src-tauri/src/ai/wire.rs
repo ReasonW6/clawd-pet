@@ -167,6 +167,10 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
 
     let mut text = String::new();
     let mut reasoning = String::new();
+    // OpenRouter has another name for it, and all there is to it (signatures, what is
+    // encrypted) beside it.
+    let mut reasoning_key = "reasoning_content";
+    let mut details: Vec<Value> = Vec::new();
     let mut calls: Vec<Value> = Vec::new();
     // DeepSeek's searches, sent once at the end: they go back with a tool call.
     let mut server_calls = Value::Null;
@@ -184,7 +188,8 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
             Some("model_context_window_exceeded") => cut = Some(true),
             _ => {}
         }
-        if let Some(e) = v.get("error") {
+        // OpenRouter may put one beside the piece of the reply instead.
+        if let Some(e) = v.get("error").or_else(|| v["choices"][0].get("error").filter(|e| !e.is_null())) {
             return Err(in_stream(e));
         }
         // At the end, or so far in every piece.
@@ -198,6 +203,12 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
         }
         if let Some(s) = delta["reasoning_content"].as_str() {
             reasoning.push_str(s);
+        } else if let Some(s) = delta["reasoning"].as_str() {
+            reasoning_key = "reasoning";
+            reasoning.push_str(s);
+        }
+        for piece in delta["reasoning_details"].as_array().into_iter().flatten() {
+            merge_detail(&mut details, piece);
         }
         for tc in delta["tool_calls"].as_array().into_iter().flatten() {
             merge_call(&mut calls, tc);
@@ -248,9 +259,12 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
     if !calls.is_empty() {
         assistant["tool_calls"] = Value::Array(calls.clone());
     }
-    // Models that think aloud want their thinking back within the turn.
-    if !reasoning.is_empty() {
-        assistant["reasoning_content"] = reasoning.into();
+    // Models that think aloud want their thinking back within the turn: without it they think
+    // it all over again after each tool.
+    if !details.is_empty() {
+        assistant["reasoning_details"] = Value::Array(details);
+    } else if !reasoning.is_empty() {
+        assistant[reasoning_key] = reasoning.into();
     }
     if !server_calls.is_null() {
         assistant["server_tool_calls"] = server_calls;
@@ -297,6 +311,23 @@ fn merge_call(calls: &mut Vec<Value>, tc: &Value) {
                 }
             }
             _ => c[k] = v.clone(),
+        }
+    }
+}
+
+/// Pieces OpenRouter's `reasoning_details` together: more of the block that came last, or the
+/// next one. They go back as they came, in the same order.
+fn merge_detail(details: &mut Vec<Value>, piece: &Value) {
+    let more = |last: &Value| !piece["index"].is_null() && last["index"] == piece["index"] && last["type"] == piece["type"];
+    if !details.last().is_some_and(more) {
+        details.push(piece.clone());
+        return;
+    }
+    let Some(last) = details.last_mut() else { return };
+    for (k, v) in piece.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+        match (k.as_str(), v.as_str()) {
+            ("text" | "summary" | "data", Some(s)) => append(last, k, s),
+            _ => last[k] = v.clone(),
         }
     }
 }
@@ -542,6 +573,30 @@ pub async fn send(t: &Target, system: &System, msgs: &[Value], kit: Kit, last: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasoning_in_pieces_goes_back_whole() {
+        let mut details = Vec::new();
+        for piece in [
+            json!({ "type": "reasoning.text", "index": 0, "text": "先搜", "signature": null }),
+            json!({ "type": "reasoning.text", "index": 0, "text": "一下" }),
+            json!({ "type": "reasoning.text", "index": 0, "signature": "s1" }),
+            json!({ "type": "reasoning.encrypted", "index": 1, "data": "AAAA" }),
+            json!({ "type": "reasoning.summary", "summary": "没有序号" }),
+            json!({ "type": "reasoning.summary", "summary": "各是各的" }),
+        ] {
+            merge_detail(&mut details, &piece);
+        }
+        assert_eq!(
+            details,
+            [
+                json!({ "type": "reasoning.text", "index": 0, "text": "先搜一下", "signature": "s1" }),
+                json!({ "type": "reasoning.encrypted", "index": 1, "data": "AAAA" }),
+                json!({ "type": "reasoning.summary", "summary": "没有序号" }),
+                json!({ "type": "reasoning.summary", "summary": "各是各的" }),
+            ]
+        );
+    }
 
     #[test]
     fn anthropic_requests_mark_what_to_cache() {

@@ -585,6 +585,7 @@ fn ai_chat(
     clock: Option<String>,
     looked: bool,
     opener: Option<String>,
+    carry: Option<String>,
     app: AppHandle,
     state: State<AppState>,
 ) -> String {
@@ -600,7 +601,11 @@ fn ai_chat(
         Some(ai::Eye { hwnd, x, y })
     });
     let memory = memory::for_chat(chat, &day);
-    let tail = ai::reminder(&cfg.ai, &history, &clock.unwrap_or_default(), looked);
+    // Going on with an answer, the message stays as it went out.
+    let tail = match history.last() {
+        Some(last) if carry.is_some() => last.tail.clone(),
+        _ => ai::reminder(&cfg.ai, &history, &clock.unwrap_or_default(), looked),
+    };
     if let Some(last) = history.last_mut() {
         last.tail = tail.clone();
     }
@@ -615,7 +620,7 @@ fn ai_chat(
         known: memory.known,
         today: memory.today,
     };
-    ai::start(app, cfg.ai, id, talk, history, eye, looked);
+    ai::start(app, cfg.ai, id, talk, history, eye, looked, carry);
     tail
 }
 
