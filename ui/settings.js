@@ -2887,6 +2887,9 @@ let update;
 async function initAbout() {
   $("about-repo").onclick = () => invoke("open_link", { url: REPO });
   $("about-issues").onclick = () => invoke("open_link", { url: `${REPO}/issues` });
+  $("about-log").onclick = async () => {
+    if (!(await invoke("open_log"))) $("about-log-note").textContent = "还没有日志，到现在没出过错";
+  };
   $("about-logs").onclick = () => invoke("open_data_folder");
   // Links in the release notes go to the browser.
   $("update-notes").onclick = (e) => {

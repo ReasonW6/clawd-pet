@@ -99,6 +99,7 @@
     statusline_get: () => false,
     git_watch_get: () => false,
     set_peek: () => false,
+    open_log: () => true,
     menu_items: () => [
       { id: "toggle_visible", text: "隐藏桌宠" },
       { id: "random", text: "随机来一段" },

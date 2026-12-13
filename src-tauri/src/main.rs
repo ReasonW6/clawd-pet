@@ -730,23 +730,29 @@ fn ai_key_set(which: String, key: String, state: State<'_, AppState>) -> Result<
 }
 
 /// Opens a link from a chat reply in the default browser; only web and mail links.
-/// On a thread of its own: starting a browser or mail client can take a moment, and
-/// the main thread draws and drags the pet.
 #[tauri::command]
 fn open_link(url: String) {
-    let Some(url) = safe_link(&url) else { return };
+    if let Some(url) = safe_link(&url) {
+        shell_open(url);
+    }
+}
+
+/// Opens a link or a file in the program Windows has for it. On a thread of its own:
+/// starting a browser or mail client can take a moment, and the main thread draws and
+/// drags the pet.
+fn shell_open(target: String) {
     #[cfg(not(windows))]
-    let _ = url;
+    let _ = target;
     #[cfg(windows)]
     std::thread::spawn(move || unsafe {
         use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        // ShellExecute may hand the link to a shell extension, which wants COM.
+        // ShellExecute may hand it to a shell extension, which wants COM.
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let (verb, url) = (wide("open"), wide(&url));
-        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+        let (verb, target) = (wide("open"), wide(&target));
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
         if com {
             CoUninitialize();
         }
@@ -759,6 +765,15 @@ fn open_link(url: String) {
 fn open_data_folder() {
     let Some(dir) = std::env::home_dir().map(|h| h.join(".clawd-pet")) else { return };
     std::process::Command::new("explorer.exe").arg(dir).spawn().or_log("open the pet's folder");
+}
+
+/// Opens the log itself, for the about page. False when there is none: nothing has gone
+/// wrong so far.
+#[tauri::command]
+fn open_log() -> bool {
+    let Some(path) = log::path().filter(|p| p.is_file()) else { return false };
+    shell_open(path.to_string_lossy().into_owned());
+    true
 }
 
 /// A link from a reply as it may be opened: parsed and written out again, http(s)
@@ -1317,6 +1332,7 @@ fn main() {
             ai_key_set,
             open_link,
             open_data_folder,
+            open_log,
             chat_focus,
             memory_event,
             memory_reflect,
