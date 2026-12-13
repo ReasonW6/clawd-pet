@@ -3092,10 +3092,10 @@ async function initGallery() {
       document.querySelector('[name="collect"][value="all"]').checked = true;
     }
 
-    // Theme chips, each with how much of it is collected.
+    // A chip per category (import-assets.mjs), each with how much of it is collected.
     $("themes").innerHTML = "";
-    // "所有主题", not "全部": that is the filter's, beside it.
-    for (const [id, name] of [["", "所有主题"], ...new Map(list.map((m) => [m.theme, m.themeZh]))]) {
+    // "所有分类", not "全部": that is the filter's, beside it.
+    for (const [id, name] of [["", "所有分类"], ...new Map(list.map((m) => [m.theme, m.themeZh]))]) {
       const of = list.filter((m) => !id || m.theme === id);
       const got = of.filter((m) => seen[m.slug]).length;
       const chip = el("button", `${id === theme ? "active" : ""}${id && got === of.length ? " done" : ""}`, name);

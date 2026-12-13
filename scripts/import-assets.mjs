@@ -42,9 +42,31 @@ const dups = manifest.map((m) => m.slug).filter((s, i, all) => all.indexOf(s) !=
 if (dups.length) throw new Error(`duplicate slugs: ${dups.join(", ")}`);
 fs.mkdirSync(out, { recursive: true });
 
-/** Theme names, as in clawd-400's site/build.py (the repository's manifest has only the
- *  id), and for the pet's own scenes. */
-const THEME_ZH = { video: "视频重现", summer: "夏日篇", emotions: "情绪", life: "日常", dev: "编程", sports: "运动", costumes: "角色扮演", seasons: "节日季节", git: "Git", claude: "Claude Code", dream: "做梦", chat: "聊天", gaze: "眼神", peek: "躲边上", drag: "拎起放下", arrive: "登场", leave: "退场", hobby: "爱好", music: "音乐", chores: "家务", work: "工作状态", day: "作息", mood: "小心情", blocky: "方块世界", tactical: "战术射击" };
+/** The gallery's categories, in its order: a few broad ones, each with the themes that go in
+ *  it, clawd-400's own (scenes/ there) and the pet's (scenes/ here). */
+const CATEGORIES = [
+  { id: "life", zh: "日常", themes: ["video", "life", "chores", "day", "mood", "dream"] },
+  { id: "emotions", zh: "情绪", themes: ["emotions"] },
+  { id: "play", zh: "运动爱好", themes: ["sports", "hobby", "music"] },
+  { id: "work", zh: "编程工作", themes: ["dev", "git", "claude", "work"] },
+  { id: "roles", zh: "角色游戏", themes: ["costumes", "blocky", "tactical"] },
+  { id: "seasons", zh: "节日季节", themes: ["seasons", "summer"] },
+  { id: "pet", zh: "桌面互动", themes: ["arrive", "leave", "drag", "peek", "gaze", "chat"] },
+];
+/** Two of clawd-400's themes are by where they came from rather than by what they show:
+ *  those of theirs that belong elsewhere. */
+const ELSEWHERE = {
+  video: { play: /^(guitar|vibe|phones|rock)_/, work: /^desk_/, roles: /^astro_/ },
+  summer: { play: /^(dj|soccer)_/, roles: /^(hardhat|girder)_/ },
+};
+
+/** Where in CATEGORIES an animation goes. */
+function categoryOf(slug, theme) {
+  const id = Object.entries(ELSEWHERE[theme] || {}).find(([, slugs]) => slugs.test(slug))?.[0];
+  const at = CATEGORIES.findIndex((c) => (id ? c.id === id : c.themes.includes(theme)));
+  if (at < 0) throw new Error(`${slug}: put its theme "${theme}" in one of CATEGORIES (scripts/import-assets.mjs)`);
+  return at;
+}
 
 /** The grid the pixel art is drawn on. */
 const ART = 40;
@@ -246,7 +268,11 @@ function contentTop({ width, height, frames }) {
 }
 
 let bytes = 0;
-const compact = manifest.map((m) => {
+// By category, within each in the order they came.
+const sorted = manifest
+  .map((m) => ({ ...m, category: categoryOf(m.slug, m.theme.id ?? m.theme) }))
+  .sort((a, b) => a.category - b.category);
+const compact = sorted.map((m) => {
   const original = fs.readFileSync(path.join(m.dir, m.file));
   const art = decode(original);
   const frames = art.frames.map((f) => ({ delay: f.delay, pixels: shrink(f.pixels, art.width, art.height) }));
@@ -255,13 +281,13 @@ const compact = manifest.map((m) => {
   if (gif === original) console.warn(`${m.slug}: kept at ${art.width}x${art.height}`);
   fs.writeFileSync(path.join(out, `${m.slug}.gif`), gif);
   bytes += gif.length;
-  const theme = m.theme.id ?? m.theme;
+  const { id, zh } = CATEGORIES[m.category];
   return {
     slug: m.slug,
     zh: m.name?.zh ?? m.zh,
     en: m.name?.en ?? m.en,
-    theme,
-    themeZh: m.theme.zh ?? THEME_ZH[theme] ?? theme,
+    theme: id,
+    themeZh: zh,
     // From the frames that actually play, which is what the pet waits for.
     ms: art.frames.reduce((sum, f) => sum + f.delay * 10, 0),
     // Where the drawing starts, so speech bubbles can sit just above it.
