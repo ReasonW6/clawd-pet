@@ -328,6 +328,11 @@ impl<'a> Zip<'a> {
             let mut text = Text::new(MAX_TEXT - long);
             say(n, &xml, &mut text);
             self.over.set(self.over.get() || text.cut);
+            // Once one is cut short, none after it: the blank its end loses doesn't make room.
+            if text.cut {
+                out.push(text.done());
+                break;
+            }
             let text = text.done();
             // With the blank line before the next.
             long += text.len() + 2;
@@ -449,6 +454,14 @@ mod tests {
         let book = zip(&[("xl/sharedStrings.xml", &strings), ("xl/worksheets/sheet1.xml", &sheet), ("xl/worksheets/sheet2.xml", &sheet)]);
         let read = text("xlsx", &book).unwrap().unwrap();
         assert!(read.ends_with(CUT) && read.len() <= MAX_TEXT + CUT.len() && !read.contains("工作表 2"), "{}", read.len());
+        // Cut where the cells have gaps between them, which the end loses: still the last one.
+        // (Rows of 50 + 100 tabs + 2: with its heading, the first sheet stops among the tabs.)
+        let row = format!("<row><c r=\"A1\"><v>{}</v></c><c r=\"CW1\"><v>x</v></c></row>", "x".repeat(50));
+        let wide = format!("<worksheet><sheetData>{}</sheetData></worksheet>", row.repeat(MAX_TEXT / 100));
+        let small = r#"<worksheet><sheetData><row><c><v>SHEET2DATA</v></c></row></sheetData></worksheet>"#;
+        let book = zip(&[("xl/worksheets/sheet1.xml", &wide), ("xl/worksheets/sheet2.xml", small)]);
+        let read = text("xlsx", &book).unwrap().unwrap();
+        assert!(read.ends_with(CUT) && !read.contains("工作表 2"), "{}", &read[read.len() - 60..]);
         // A cut in the middle of a character leaves the whole of it out.
         let mut out = Text::new(4);
         out.push("一二");
