@@ -9,6 +9,7 @@
 //! for each time it goes online (`Speaker::web`; speaker.rs tells what they carry),
 //! "recall" (text is the notes it reads), "setting" (text says what changed), and "round"
 //! once the tools of a round have run: what it says from there on is about what they gave;
+//! "retry" (a request went wrong and is sent again after a moment: `Again`);
 //! "asked-tail" (what goes after the question from then on, once a search turned down took
 //! the line about links out; `Turn::tail`), "shorten" (the chat is too long for the model;
 //! shorten.rs) then, once that got an answer, "short" (text is the chat to go on with),
@@ -42,7 +43,7 @@ use exa::{
     exa_fetch, exa_search, links_in, norm, seen_add, seen_has, seen_open, Ask, ENOUGH, EXA_CALLS_FREE, EXA_CALLS_KEY, EXA_KEY_URL,
     MAX_DEEP, MAX_PAGES, PAGE_CHARS, SEARCH_CHARS, TURN_CHARS, TURN_FLOOR,
 };
-use fail::{describe, explain, net, refuses_tools, rejects_images, rejects_search, status, too_long, Fail};
+use fail::{describe, explain, net, passing, refuses_tools, rejects_images, rejects_search, status, too_long, Fail};
 pub use prompts::{fill, inner, part, persona_prompt, prompts, Persona, PromptPart, System, PERSONAS};
 use prompts::{system_prompt, Facts, Sight, Web};
 pub use providers::{Provider, PROVIDERS};
@@ -58,7 +59,7 @@ pub use target::key_address;
 use target::{client, target, Target};
 use tauri::{AppHandle, Emitter};
 use tools::{has_link, opens_pages, Kit, FETCH_TOOL, MAX_NOTES, MEMORY_TOOL, SEARCH_TOOL, SETTING_TOOL, TOOL};
-use wire::send;
+use wire::{send, Round};
 
 /// Settings one turn may change.
 const MAX_SETTINGS: usize = 3;
@@ -255,6 +256,73 @@ fn push_results(wire: Wire, msgs: &mut Vec<Value>, results: Vec<(String, Result<
     slots
 }
 
+/// How long to wait before sending what went wrong again, the first time, the second...
+const WAITS: &[u64] = &[1000, 3000, 8000, 15000];
+
+/// The most times in a row, whatever the settings say.
+const MAX_RETRIES: u32 = 10;
+
+/// Sending a request that went wrong in passing (`passing`) again by itself.
+struct Again<'a> {
+    app: &'a AppHandle,
+    id: u64,
+    /// Times in a row, at most (`AiConfig::retries`), and so far.
+    most: u32,
+    done: u32,
+}
+
+impl<'a> Again<'a> {
+    fn new(app: &'a AppHandle, id: u64, most: u32) -> Self {
+        Self { app, id, most: most.min(MAX_RETRIES), done: 0 }
+    }
+
+    fn left(&self) -> bool {
+        self.done < self.most && !stopped(self.id)
+    }
+
+    /// Tells the front end ("retry": which time it is, of how many, and what went wrong),
+    /// and waits for the moment to send it again.
+    async fn wait(&mut self, why: &str) {
+        let ms = WAITS[WAITS.len().min(self.done as usize + 1) - 1];
+        self.done += 1;
+        crate::log::error(format_args!("chat, trying again ({}/{}): {}", self.done, self.most, crate::log::outside(why)));
+        emit(self.app, self.id, "retry", json!({ "n": self.done, "of": self.most, "why": why }));
+        let ms = if cfg!(test) { ms / 100 } else { ms };
+        let nap = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms)));
+        nap.await.or_log("wait to ask again");
+    }
+}
+
+/// `send` for a round of the chat's turn, again by itself while what goes wrong may pass. A
+/// turn that said nothing at all counts as gone wrong. Only the round starts over: what
+/// tools ran before it stays done.
+#[allow(clippy::too_many_arguments)]
+async fn send_again(
+    app: &AppHandle,
+    retries: u32,
+    t: &Target,
+    system: &System,
+    msgs: &[Value],
+    kit: Kit,
+    last: bool,
+    out: &mut Speaker<'_>,
+) -> Result<Round, Fail> {
+    let mut again = Again::new(app, out.id, retries);
+    loop {
+        let sent = send(t, system, msgs, kit, last, out).await;
+        let why = match &sent {
+            Err(f) if passing(f) => describe(f.clone()),
+            Ok(r) if r.calls.is_empty() && !r.wrote && !r.refused && !r.paused => "模型什么都没回".into(),
+            _ => return sent,
+        };
+        if !again.left() {
+            return sent;
+        }
+        out.over();
+        again.wait(&why).await;
+    }
+}
+
 /// How a turn ended.
 struct Ended {
     /// The model declined, and what it said shouldn't go back as context.
@@ -269,6 +337,7 @@ struct Ended {
 /// looked at the screen in an earlier turn.
 /// `links`: the provider may open links this turn (see `Kit::links`).
 /// `memory`: it gets the tool for reading what it remembers. `setting`: the settings tool.
+/// `retries`: how many times in a row a request is sent again (`send_again`).
 #[allow(clippy::too_many_arguments)]
 async fn converse(
     app: &AppHandle,
@@ -284,6 +353,7 @@ async fn converse(
     links: bool,
     memory: bool,
     setting: bool,
+    retries: u32,
 ) -> Result<Ended, Fail> {
     let mut msgs = chat_messages(history);
     let chat_len = msgs.len();
@@ -325,12 +395,12 @@ async fn converse(
             return Err(Fail::Stopped);
         }
         let last = n + 1 == MAX_ROUNDS;
-        let mut sent = send(t, system, &msgs, kit, last, &mut out).await;
+        let mut sent = send_again(app, retries, t, system, &msgs, kit, last, &mut out).await;
         // Too much for the model with what its tools gave it: less of that. The chat itself
         // being too long is up to `start`.
         while sent.as_ref().is_err_and(too_long) && halve_results(&mut msgs[chat_len..]) {
             out.unsay();
-            sent = send(t, system, &msgs, kit, last, &mut out).await;
+            sent = send_again(app, retries, t, system, &msgs, kit, last, &mut out).await;
         }
         // Still too long after tools ran: starting the turn over with the chat put shorter
         // (`start`) would run them again (another screenshot, the same settings again, the
@@ -343,7 +413,7 @@ async fn converse(
                 // No more of them this turn.
                 shots = MAX_SHOTS;
             }
-            sent = send(t, system, &msgs, kit, true, &mut out).await.map_err(no_restart);
+            sent = send_again(app, retries, t, system, &msgs, kit, true, &mut out).await.map_err(no_restart);
         }
         let round = match sent {
             // Turned down with the search on: that goes first, the screenshot tool after.
@@ -368,7 +438,7 @@ async fn converse(
                     && refuses_tools(&f, &t.model) =>
             {
                 let without = Kit { search: false, links: false, ..kit };
-                match send(t, system, &msgs, without, last, &mut out).await {
+                match send_again(app, retries, t, system, &msgs, without, last, &mut out).await {
                     Ok(round) => {
                         remember(&NO_SEARCH, t.key());
                         kit = without;
@@ -384,7 +454,7 @@ async fn converse(
                 drop_shots(&mut slots, &mut msgs, BLIND);
                 emit(app, id, "blind", "");
                 // Tools have run (there was a screenshot): not to be started over.
-                let round = send(t, system, &msgs, kit, last, &mut out).await.map_err(no_restart)?;
+                let round = send_again(app, retries, t, system, &msgs, kit, last, &mut out).await.map_err(no_restart)?;
                 // That was it: no more screenshots for this model.
                 remember(&NO_IMAGES, t.key());
                 blind = true;
@@ -720,7 +790,9 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                         opener: &talk.opener,
                     };
                     let system = system_prompt(&ai, &persona, &facts, setting, sight, web);
-                    match converse(&app, id, chat, &t, &system, &history, tool_eye, looked, exa, search, links, memory, setting).await {
+                    match converse(&app, id, chat, &t, &system, &history, tool_eye, looked, exa, search, links, memory, setting, ai.retries)
+                        .await
+                    {
                         // Turned down for the search, or for offering the screenshot tool:
                         // once more without it. Each goes once, so this ends.
                         Err(Fail::NoSearch) => {
@@ -753,7 +825,14 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                             shortened += 1;
                             emit(&app, id, "unsay", "");
                             emit(&app, id, "shorten", "");
-                            match shorten(&t, &history).await {
+                            let mut again = Again::new(&app, id, ai.retries);
+                            let short = loop {
+                                match shorten(&t, &history).await {
+                                    Err(f) if passing(&f) && again.left() => again.wait(&describe(f)).await,
+                                    short => break short,
+                                }
+                            };
+                            match short {
                                 Ok(Some(short)) => history = short,
                                 Ok(None) => break Err(explain(f, &t)),
                                 Err(f) => break Err(explain(f, &t)),
@@ -1174,6 +1253,68 @@ data: [DONE]
                 ("done", &json!("")),
             ]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_goes_wrong_in_passing_is_tried_again() {
+        use std::sync::Arc;
+        let mut context = crate::context();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        // What a chat gets, asking a model that answers request number n with `reply(n)`;
+        // how many it took.
+        let chat = |id: u64, retries: u32, reply: fn(usize) -> String| {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let n = asked.clone();
+            let (port, _) = answer(move |_| reply(n.fetch_add(1, Ordering::SeqCst)));
+            let events = turn_with(app.handle(), AiConfig { retries, ..at(port, "") }, id, turns(&["在吗"]), "- 养猫".into());
+            let told: Vec<String> = events
+                .iter()
+                .map(|e| match e["kind"].as_str().unwrap() {
+                    "retry" => format!("retry {}/{}", e["text"]["n"], e["text"]["of"]),
+                    "text" | "unsay" => format!("{} {}", e["kind"].as_str().unwrap(), e["text"].as_str().unwrap()),
+                    kind => kind.to_owned(),
+                })
+                .collect();
+            (told, asked.load(Ordering::SeqCst))
+        };
+        fn busy() -> String {
+            http("503 Service Unavailable", "{}")
+        }
+        /// Says a word, then goes wrong.
+        fn breaks() -> String {
+            let delta = json!({ "choices": [{ "delta": { "content": "我觉" } }] });
+            let error = json!({ "error": { "message": "Stream ended before a terminal response event" } });
+            http("200 OK", &format!("data: {delta}\n\ndata: {error}\n\n"))
+        }
+        fn reads() -> String {
+            let function = json!({ "name": MEMORY_TOOL, "arguments": r#"{"names":["习惯/作息"]}"# });
+            let call = json!({ "index": 0, "id": "c1", "type": "function", "function": function });
+            let delta = json!({ "choices": [{ "delta": { "tool_calls": [call] }, "finish_reason": "tool_calls" }] });
+            http("200 OK", &format!("data: {delta}\n\ndata: [DONE]\n\n"))
+        }
+        let of = |told: &[&str], n: usize| (told.iter().map(|s| s.to_string()).collect::<Vec<_>>(), n);
+
+        assert_eq!(chat(11, 3, |n| if n < 2 { busy() } else { says("在呢") }), of(&["retry 1/3", "retry 2/3", "text 在呢", "done"], 3));
+        // What it had said of the answer goes.
+        let told = ["text 我觉", "unsay ", "retry 1/3", "text 在呢", "done"];
+        assert_eq!(chat(12, 3, |n| if n < 1 { breaks() } else { says("在呢") }), of(&told, 2));
+        // A reply with nothing in it counts as gone wrong.
+        assert_eq!(chat(13, 3, |n| if n < 1 { says("") } else { says("在呢") }), of(&["retry 1/3", "text 在呢", "done"], 2));
+        // As often as set, then it is up to the user; what won't pass isn't tried again.
+        assert_eq!(chat(14, 2, |_| busy()), of(&["retry 1/2", "retry 2/2", "error"], 3));
+        assert_eq!(chat(15, 0, |_| busy()), of(&["error"], 1));
+        assert_eq!(chat(16, 3, |_| http("401 Unauthorized", "{}")), of(&["error"], 1));
+        // Only the request that went wrong: the tools before it don't run again, and the
+        // count starts over.
+        let told = ["retry 1/1", "recall", "round", "retry 1/1", "text 在呢", "done"];
+        let reply = |n| match n {
+            0 | 2 => busy(),
+            1 => reads(),
+            _ => says("在呢"),
+        };
+        assert_eq!(chat(17, 1, reply), of(&told, 4));
     }
 
     #[cfg(windows)]

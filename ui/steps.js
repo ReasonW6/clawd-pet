@@ -14,10 +14,13 @@ const WORDS = {
   recall: { head: "正在翻笔记", row: "翻翻笔记", failed: "没翻成笔记" },
   setting: { head: "正在改设置", row: "改设置", failed: "没改成设置" },
   shorten: { head: "聊得太长，正在压缩", row: "压缩太长的内容", failed: "没压缩成" },
+  retry: { head: "出错了，正在重试", row: "重试", failed: "重试没成" },
 };
 
-export const headWords = (how) => WORDS[how].head;
-export const rowWords = (step) => WORDS[step.how][step.state === "fail" ? "failed" : "row"];
+/** Which try it is at, for a step that tries again (`n` of `of`). */
+const tries = ({ n, of }) => (n ? ` ${n}/${of}` : "");
+export const headWords = (step) => WORDS[step.how].head + tries(step);
+export const rowWords = (step) => WORDS[step.how][step.state === "fail" ? "failed" : "row"] + tries(step);
 
 /** Where pages are, for a step that opens them: their sites, each once. */
 function sites(urls) {
@@ -92,6 +95,11 @@ function globe(turn) {
   ];
 }
 
+/** Two arrows after each other round a ring. */
+const TURN = ["..OOOO.O.", ".OO..OOO.", "OO...OOO.", "O........", BLANK, "........D", ".DDD...DD", ".DDD..DD.", ".D.DDDD.."];
+/** `rows` a quarter of a turn round. */
+const turned = (rows) => rows.map((_, y) => rows.map((_, x) => rows[SIZE - 1 - x][y]).join(""));
+
 /** Two sliders, their knobs `a` and `b` along. */
 function sliders(a, b) {
   const knob = (x, mid) => (".".repeat(x) + (mid ? "KOK" : "KKK")).padEnd(SIZE, ".").replace(/\./g, mid ? "M" : ".");
@@ -135,6 +143,7 @@ const ART = {
     ["..OOOOO..", "...OOO...", "....O....", "KKKKKKKKK", BLANK, "KKKKKKKKK", "....O....", "...OOO...", "..OOOOO.."],
     [BLANK, "..OOOOO..", "...OOO...", "....O....", "KKKKKKKKK", "....O....", "...OOO...", "..OOOOO..", BLANK],
   ],
+  retry: [TURN, turned(TURN)],
   done: [[BLANK, ".......GG", "......GGG", "GG...GGG.", "GGG.GGG..", ".GGGGG...", "..GGG....", "...G.....", BLANK]],
   stopped: [[BLANK, "..MMMMM..", ".MMMMMMM.", ".MMMMMMM.", ".MMMMMMM.", ".MMMMMMM.", ".MMMMMMM.", "..MMMMM..", BLANK]],
 };

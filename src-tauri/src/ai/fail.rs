@@ -3,6 +3,7 @@
 use super::target::Target;
 use serde_json::Value;
 
+#[derive(Clone, Debug)]
 pub enum Fail {
     /// The chat was closed meanwhile.
     Stopped,
@@ -14,11 +15,13 @@ pub enum Fail {
     /// left no room for it.
     Cut(bool),
     Status(u16, String),
+    /// The network, or an error in the middle of the stream.
+    Midway(String),
     Other(String),
 }
 
 pub fn net(e: reqwest::Error) -> Fail {
-    Fail::Other(if e.is_timeout() {
+    Fail::Midway(if e.is_timeout() {
         "等了半天没回音，网络可能不太好".into()
     } else if e.is_connect() {
         "连不上服务器，看看网络或代理？".into()
@@ -38,7 +41,7 @@ pub fn describe(f: Fail) -> String {
         Fail::NoSearch => "这个模型用不了联网搜索".into(),
         Fail::Cut(false) => TRUNCATED.into(),
         Fail::Cut(true) => "聊天太长，没给回复留下地方".into(),
-        Fail::Other(m) => m,
+        Fail::Midway(m) | Fail::Other(m) => m,
         // Where it points (`status` says it so), or what the provider said if it didn't say.
         Fail::Status(code @ 300..=399, to) => {
             let hint = "这个地址跳转到了别处，为了不把密钥带过去没有跟着走";
@@ -191,7 +194,25 @@ pub fn too_long(f: &Fail) -> bool {
         Fail::Cut(full) => *full,
         Fail::Status(413, _) => true,
         Fail::Status(code, msg) => turned_down(*code) && says(msg),
-        Fail::Other(msg) => says(msg),
+        Fail::Midway(msg) | Fail::Other(msg) => says(msg),
+        _ => false,
+    }
+}
+
+/// What may well go through when asked again a moment later: the network, the provider's
+/// side having trouble, too many requests at once. Not what stays wrong until the user does
+/// something about it: the key, the model, the balance, a chat too long.
+pub fn passing(f: &Fail) -> bool {
+    // The balance or the plan's quota used up also comes as a 429, or in the stream.
+    const SPENT: &[&str] = &["insufficient", "billing", "current quota", "余额", "欠费", "充值"];
+    let spent = |msg: &str| {
+        let m = msg.to_lowercase();
+        SPENT.iter().any(|w| m.contains(w))
+    };
+    match f {
+        Fail::Status(408 | 425 | 500..=599, _) => true,
+        Fail::Status(429, msg) => !spent(msg),
+        Fail::Midway(msg) => !spent(msg) && !too_long(f),
         _ => false,
     }
 }
@@ -344,6 +365,35 @@ mod tests {
         // Waiting helps, not a shorter chat.
         for (code, msg) in [(429, "context length"), (503, "the queue is too long"), (504, "the request took too long")] {
             assert!(!too_long(&Fail::Status(code, msg.into())), "{msg}");
+        }
+    }
+
+    #[test]
+    fn only_what_may_pass_is_tried_again() {
+        let midway = |m: &str| Fail::Midway(format!("出错了{THEY_SAID}{m}"));
+        for f in [
+            Fail::Midway("连不上服务器，看看网络或代理？".into()),
+            midway("Stream ended before a terminal response event"),
+            midway("Overloaded"),
+            Fail::Status(429, "Rate limit reached for requests".into()),
+            Fail::Status(503, String::new()),
+            Fail::Status(529, "overloaded_error".into()),
+        ] {
+            assert!(passing(&f), "{f:?}");
+        }
+        for f in [
+            Fail::Status(401, "invalid api key".into()),
+            Fail::Status(402, "Insufficient Balance".into()),
+            Fail::Status(404, String::new()),
+            status("Invalid effort level"),
+            Fail::Status(429, "You exceeded your current quota, please check your plan and billing details.".into()),
+            Fail::Status(429, "账户余额不足，请充值".into()),
+            midway("prompt is too long: 208310 tokens > 200000 maximum"),
+            Fail::Cut(false),
+            Fail::Stopped,
+            Fail::Other("聊天太长了，模型又没压缩出来".into()),
+        ] {
+            assert!(!passing(&f), "{f:?}");
         }
     }
 

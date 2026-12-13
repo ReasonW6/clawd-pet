@@ -206,6 +206,15 @@ impl Speaker<'_> {
         }
     }
 
+    /// The round went wrong and is asked again: what it said goes, and what it searched for
+    /// came to nothing.
+    pub fn over(&mut self) {
+        for how in std::mem::take(&mut self.going) {
+            self.web("web-fail", how);
+        }
+        self.unsay();
+    }
+
     /// Whether the answer is still wanted: the chat is open, or it isn't for a chat.
     pub fn live(&self) -> impl Fn() -> bool {
         let (quiet, id) = (self.app.is_none(), self.id);

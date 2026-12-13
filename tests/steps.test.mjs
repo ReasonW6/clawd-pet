@@ -4,16 +4,18 @@ import assert from "node:assert/strict";
 
 const { art, drawings, headWords, rowWords, detailOf, took } = await import("../ui/steps.js");
 
-const STEPS = ["search", "link", "read", "look", "recall", "setting", "shorten"];
+const STEPS = ["search", "link", "read", "look", "recall", "setting", "shorten", "retry"];
 
 test("every step has its words and its drawing", () => {
   for (const how of STEPS) {
-    assert.ok(headWords(how), how);
+    assert.ok(headWords({ how }), how);
     assert.notEqual(rowWords({ how, state: "done" }), rowWords({ how, state: "fail" }));
     assert.equal(rowWords({ how, state: "busy" }), rowWords({ how, state: "done" }));
     assert.match(art(how), /^<svg class="art f\d"/);
   }
-  assert.ok(headWords("think") && headWords("write"));
+  assert.ok(headWords({ how: "think" }) && headWords({ how: "write" }));
+  assert.equal(headWords({ how: "retry", n: 2, of: 3 }), "出错了，正在重试 2/3");
+  assert.equal(rowWords({ how: "retry", n: 2, of: 3, state: "done" }), "重试 2/3");
 });
 
 test("the drawings are 9 by 9, in colours there are, with as many frames as style.css moves", () => {

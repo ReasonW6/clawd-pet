@@ -2288,6 +2288,13 @@ body.tight #quota-card {
   color: var(--muted);
 }
 
+/* It tried again by itself first. */
+.msg .err .tried {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 /* Trying again, and the settings when they are what's wrong. */
 .msg .err-acts {
   display: flex;

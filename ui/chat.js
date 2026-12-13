@@ -637,35 +637,35 @@ function startReply(r) {
   r.open = true;
   r.els = new Map(); // what is drawn, by piece of text and by step
   r.body.append(r.head, r.work);
-  sayHead(r, "think");
+  sayHead(r, { how: "think" });
 }
 
 /** What the reply is at: the step under way, or writing, or else thinking what to say. */
 function doing(r) {
   const step = r.steps.findLast((s) => s.state === "busy");
-  if (step) return step.how;
-  return r.buffer || now() - (r.typedAt || 0) < WRITE_MS ? "write" : "think";
+  if (step) return step;
+  return { how: r.buffer || now() - (r.typedAt || 0) < WRITE_MS ? "write" : "think" };
 }
 
 /** Brings the line over the reply up to date, once what it says has been up long enough. */
 function updateHead(r) {
   clearTimeout(r.headTimer);
   if (r.finished || !r.head) return;
-  const how = doing(r);
+  const at = doing(r);
   const wait = (ms) => (r.headTimer = setTimeout(() => chat?.reply === r && updateHead(r), ms));
-  if (how !== r.saying) {
+  if (headWords(at) !== r.saying) {
     const left = r.saidAt + HEAD_MS - now();
     if (left > 0) return wait(left);
-    sayHead(r, how);
+    sayHead(r, at);
     layoutChat();
   }
-  if (how === "write") wait(WRITE_MS); // and then it may be thinking again
+  if (at.how === "write") wait(WRITE_MS); // and then it may be thinking again
 }
 
-function sayHead(r, how) {
-  r.saying = how;
+function sayHead(r, at) {
+  r.saying = headWords(at);
   r.saidAt = now();
-  setHead(r, how, headWords(how));
+  setHead(r, at.how, r.saying);
 }
 
 /** The line over the reply says this now: what it said blurs away upwards as this comes
@@ -693,8 +693,11 @@ function addStep(r, how, what = [], at = r.full.length) {
 
 /** Steps that don't tell when they are over are, once anything else comes. */
 function passSteps(r) {
-  for (const s of r.steps) if (s.state === "busy" && ["look", "recall", "setting"].includes(s.how)) s.state = "done";
+  for (const s of r.steps) if (s.state === "busy" && ["look", "recall", "setting", "retry"].includes(s.how)) s.state = "done";
 }
+
+/** The try under way, when what went wrong is being asked again. */
+const trying = (r) => r.steps.find((s) => s.how === "retry" && s.state === "busy");
 
 /** A step changed: how it stands, or what it is about. */
 function stepChanged(r) {
@@ -781,6 +784,11 @@ export function onAi({ id, kind, text }) {
     addStep(r, "recall", text);
   } else if (kind === "setting") {
     addStep(r, "setting", [text]);
+  } else if (kind === "retry") {
+    // Went wrong again before anything came of it: still the one step, as many tries on.
+    if (!trying(r)) addStep(r, "retry");
+    Object.assign(trying(r), { n: text.n, of: text.of, what: [text.why.replace("。服务商说：", "：")] });
+    stepChanged(r);
   } else if (kind === "round") {
     addStep(r, "round");
   } else if (kind === "shorten") {
@@ -800,6 +808,7 @@ export function onAi({ id, kind, text }) {
     const short = shortening(r);
     if (short) short.kept = true;
   } else if (kind === "done" || kind === "error") {
+    r.tried = trying(r)?.n; // and it still went wrong, if it did
     endReply(r);
     r.error = kind === "error" ? text : null;
     r.refused = kind === "done" && text === "refused";
@@ -978,6 +987,7 @@ function finishReply(r) {
     // offered only when they are what's wrong.
     r.failed = !r.stopped;
     if (r.failed) {
+      if (r.tried) err.append(el("small", "tried", `自己重试了 ${r.tried} 次，还是不行`));
       const acts = el("div", "err-acts");
       r.again = linkButton("重试", () => retry(r));
       acts.append(r.again);
