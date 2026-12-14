@@ -7,7 +7,8 @@
 //! where it comes in the text: "look" (taking a screenshot; "look-fail" if that failed,
 //! "blind" when the model can't take images), "web-start" then "web-done" or "web-fail"
 //! for each time it goes online (`Speaker::web`; speaker.rs tells what they carry), "sources"
-//! (the pages it found or read, by the numbers the reply points at them with: `exa::Source`),
+//! (the pages it found or read, by the numbers the reply points at them with: `exa::Source`;
+//! sent just before the "web-done" of the search or the reading they are from),
 //! "recall" (text is the notes it reads), "setting" (text says what changed), "file" (the name
 //! of the one it reads; "file-fail" if that failed), "claude-ask" (where to open Claude is up to
 //! the user, text has what for: `answer_claude`), "claude" (work went to it; "claude-no" when
@@ -706,6 +707,10 @@ async fn converse(
                         out.going_online("search", &[&ask.query]);
                         let started = Instant::now();
                         let r = exa_search(key, chat, &ask, SEARCH_CHARS.min(TURN_CHARS.saturating_sub(*used))).await;
+                        // What it found first, for the search to show as done with it.
+                        if let Ok(found) = &r {
+                            out.web("sources", &found.sources);
+                        }
                         web_over(out, "search", started, r.as_ref().err());
                         // Only a search that came back counts toward the limits.
                         r.map_err(|f| f.said).map(|found| {
@@ -713,7 +718,6 @@ async fn converse(
                             *deeps += u32::from(ask.deep());
                             *used += found.text.chars().count();
                             seen_add(chat, found.urls, found.sure);
-                            out.web("sources", found.sources);
                             Output::Text(found.text)
                         })
                     }
@@ -756,6 +760,9 @@ async fn converse(
                         let each = PAGE_CHARS.min((TURN_CHARS.saturating_sub(*used)) / take.len());
                         let started = Instant::now();
                         let r = exa_fetch(key, chat, take, each).await;
+                        if let Ok((_, _, read)) = &r {
+                            out.web("sources", read);
+                        }
                         web_over(out, "read", started, r.as_ref().err());
                         match r {
                             // Only the pages that came through count.
@@ -765,7 +772,6 @@ async fn converse(
                                 *calls += n;
                                 *used += text.chars().count();
                                 seen_add(chat, urls, false);
-                                out.web("sources", read);
                                 let mut note = refused;
                                 if !left.is_empty() {
                                     note += &format!("这一轮{full}到上限了，没读：{}。", left.join("、"));

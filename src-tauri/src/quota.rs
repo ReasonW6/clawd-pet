@@ -2,9 +2,10 @@
 //! Two sources, either may be missing; the page puts them together (`quotaWindow` in ui/quota.js).
 //!
 //! - The desktop app samples the usage every 5 to 15 minutes while it runs, into
-//!   `plan-usage-history.json` in its data folder: percentages only, no reset times. That
-//!   format is the app's own business, so anything unexpected just means no numbers.
-//!   The file is watched, not polled.
+//!   `plan-usage-history.json` in its data folder: percentages only, no reset times, which
+//!   are worked out from when they fell (`five_resets`, `week_resets`), roughly, and only
+//!   where that can be told. That format is the app's own business, so anything unexpected
+//!   just means no numbers. The file is watched, not polled.
 //! - Claude Code in a terminal pipes `rate_limits` (percentage and reset time) to its
 //!   status line command. With the relay installed (`install`), that command passes its
 //!   input on to `/clawd-pet/status` and then runs the status line that was there
@@ -50,12 +51,15 @@ pub struct Cli {
     pub week: Option<Window>,
 }
 
-/// The desktop app's last sample (epoch ms; percentages).
+/// The desktop app's last sample (epoch ms; percentages), and about when each window
+/// starts over, where the samples before it tell.
 #[derive(Clone, PartialEq, Debug, Serialize)]
 pub struct Desktop {
     pub t: i64,
     pub five: Option<f64>,
     pub week: Option<f64>,
+    pub five_resets: Option<i64>,
+    pub week_resets: Option<i64>,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -242,12 +246,88 @@ fn read_desktop() -> Option<Desktop> {
 /// `{"version":2,"samples":[{"t":<ms>,"org":..,"u":{"fh":<5-hour %>,"sd":<weekly %>,..}}]}`
 fn last_sample(text: &str) -> Option<Desktop> {
     let v: Value = serde_json::from_str(text).ok()?;
-    v.get("samples")?.as_array()?.iter().rev().find_map(|s| {
+    let samples = v.get("samples")?.as_array()?;
+    let read = |s: &Value| -> Option<Reading> {
         let t = s.get("t")?.as_f64()? as i64;
         let pct = |k: &str| s.get("u")?.get(k)?.as_f64().map(|p| p.clamp(0.0, 100.0));
         let (five, week) = (pct("fh"), pct("sd"));
-        (five.is_some() || week.is_some()).then_some(Desktop { t, five, week })
-    })
+        (five.is_some() || week.is_some()).then_some((t, five, week))
+    };
+    let (last, (t, five, week)) = samples.iter().rev().find_map(|s| read(s).map(|r| (s, r)))?;
+    // Of this plan only: another organization's numbers say nothing about its windows.
+    let mut mine: Vec<Reading> = samples.iter().filter(|s| s.get("org") == last.get("org")).filter_map(read).filter(|s| s.0 <= t).collect();
+    // In the order they were taken, even where the clock was put back in between.
+    mine.sort_by_key(|s| s.0);
+    let fives: Vec<_> = mine.iter().filter_map(|s| Some((s.0, s.1?))).collect();
+    let weeks: Vec<_> = mine.iter().filter_map(|s| Some((s.0, s.2?))).collect();
+    Some(Desktop { t, five, week, five_resets: five_resets(&fives, &weeks, t), week_resets: week_resets(&weeks, t) })
+}
+
+/// One of the desktop app's samples: when (epoch ms), and both percentages.
+type Reading = (i64, Option<f64>, Option<f64>);
+
+const MINUTE: i64 = 60 * 1000;
+const HOUR: i64 = 60 * MINUTE;
+const WEEK: i64 = 7 * 24 * HOUR;
+
+/// Between which samples `(t, pct)` the window started over: after the first time and no
+/// later than the second. Its percentage fell by half at least, and by a few points: by less,
+/// it was put right, or was hardly used to start with (2% to 1%).
+fn falls(samples: &[(i64, f64)]) -> Vec<(i64, i64)> {
+    /// The least it falls by (percentage points).
+    const LEAST: f64 = 3.0;
+    samples.windows(2).filter(|w| w[1].1 <= w[0].1 / 2.0 && w[0].1 - w[1].1 >= LEAST).map(|w| (w[0].0, w[1].0)).collect()
+}
+
+/// About when the 5-hour window starts over, seen from `now`. It runs from the first message
+/// after the last one ended, which can only be told where that came soon after the end: later
+/// on, a message too small to show as 1% may have started it at any time.
+fn five_resets(fives: &[(i64, f64)], weeks: &[(i64, f64)], now: i64) -> Option<i64> {
+    /// The longest from the last sample of the old window to the first use in the new one.
+    const SOON: i64 = 40 * MINUTE;
+    // Both windows at once: the usage was reset for everybody, the windows going on as before. So
+    // it goes by the last time it started over by itself.
+    let everybody = falls(weeks);
+    let (before, after) = falls(fives).into_iter().rfind(|&(before, after)| !everybody.iter().any(|&(a, b)| a < after && b > before))?;
+    let used = fives.iter().find(|&&(t, pct)| t >= after && pct > 0.0)?.0;
+    (used - before <= SOON).then(|| middle(before, used) + 5 * HOUR).filter(|&t| t > now)
+}
+
+/// About when the weekly window starts over, seen from `now`: a whole number of weeks after the
+/// times it did before. At least two of those must agree, as the usage is also reset in between
+/// at times, which changes nothing about when the window is due.
+fn week_resets(weeks: &[(i64, f64)], now: i64) -> Option<i64> {
+    /// Samples further apart than this (the app was closed) say too little about when.
+    const APART: i64 = 4 * HOUR;
+    /// Nor are times worth telling that are no closer than this.
+    const SURE: i64 = 90 * MINUTE;
+    let falls: Vec<_> = falls(weeks).into_iter().filter(|(a, b)| b - a <= APART).collect();
+    // How many agree with each of them, itself included, and on what.
+    let agreed = |&(from, to): &(i64, i64)| {
+        falls.iter().fold((0, from, to), |(n, from, to), &(a, b)| {
+            let off = ((from - a) as f64 / WEEK as f64).round() as i64 * WEEK;
+            let (a, b) = (from.max(a + off), to.min(b + off));
+            if a < b {
+                (n + 1, a, b)
+            } else {
+                (n, from, to)
+            }
+        })
+    };
+    let (n, from, to) = falls.iter().map(agreed).max_by_key(|&(n, from, _)| (n, from))?;
+    if n < 2 || to - from > SURE {
+        return None;
+    }
+    // On the hour, where there is one in between.
+    let hour = to / HOUR * HOUR;
+    let at = if hour > from { hour } else { middle(from, to) };
+    Some(at + ((now - at).div_euclid(WEEK) + 1) * WEEK)
+}
+
+/// The middle between two times, to 5 minutes.
+fn middle(from: i64, to: i64) -> i64 {
+    const STEP: i64 = 5 * MINUTE;
+    ((from + to) / 2 + STEP / 2) / STEP * STEP
 }
 
 // ---------------------------------------------------------------- the status line relay
@@ -460,9 +540,60 @@ mod tests {
             {"t":1000,"org":"a","u":{"fh":5,"sd":96}},
             {"t":2000,"org":"a","u":{"fh":18,"sd":41,"xu":3}},
             {"t":3000,"org":"a","u":{"xu":4}}]}"#;
-        assert_eq!(last_sample(text), Some(Desktop { t: 2000, five: Some(18.0), week: Some(41.0) }));
+        let last = Desktop { t: 2000, five: Some(18.0), week: Some(41.0), five_resets: None, week_resets: None };
+        assert_eq!(last_sample(text), Some(last));
         assert_eq!(last_sample(r#"{"version":2,"samples":[]}"#), None);
         assert_eq!(last_sample("not json"), None);
+        // Taken out of order, the clock having been put back: in order all the same.
+        let back = r#"{"version":2,"samples":[
+            {"t":1800000,"org":"a","u":{"fh":95,"sd":40}},
+            {"t":900000,"org":"a","u":{"fh":80,"sd":39}},
+            {"t":2700000,"org":"a","u":{"fh":4,"sd":41}}]}"#;
+        assert_eq!(last_sample(back).map(|d| d.five_resets), Some(Some(middle(1_800_000, 2_700_000) + 5 * HOUR)));
+    }
+
+    #[test]
+    fn the_five_hour_window_starts_over_five_hours_after_it_began() {
+        let at = |min: i64| min * MINUTE;
+        // Over between 20 and 35 minutes past, and used again by then: 5 hours from there.
+        let on = [(at(0), 80.0), (at(20), 95.0), (at(35), 5.0), (at(50), 9.0)];
+        assert_eq!(five_resets(&on, &[], at(50)), Some(at(30) + 5 * HOUR));
+        // Not used yet in the first sample after, but soon.
+        let soon = [(at(0), 95.0), (at(15), 0.0), (at(30), 2.0)];
+        assert_eq!(five_resets(&soon, &[], at(30)), Some(at(15) + 5 * HOUR));
+        // Used again only much later, or not at all: there is no telling since when.
+        let later = [(at(0), 95.0), (at(15), 0.0), (at(300), 0.0), (at(315), 2.0)];
+        assert_eq!(five_resets(&later, &[], at(315)), None);
+        assert_eq!(five_resets(&later[..2], &[], at(15)), None);
+        // A little less is no end of it.
+        assert_eq!(five_resets(&[(at(0), 8.0), (at(15), 6.0)], &[], at(15)), None);
+        // Nor is everybody's usage being reset.
+        assert_eq!(five_resets(&on, &[(at(20), 89.0), (at(35), 3.0)], at(50)), None);
+        // Which leaves it going by when it started over before that.
+        let then = [(at(0), 80.0), (at(20), 95.0), (at(35), 5.0), (at(50), 40.0), (at(65), 0.0), (at(80), 2.0)];
+        let reset = [(at(50), 60.0), (at(65), 0.0)];
+        assert_eq!(five_resets(&then, &reset, at(80)), Some(at(30) + 5 * HOUR));
+        // Hardly used, it says nothing.
+        assert_eq!(five_resets(&[(at(0), 2.0), (at(15), 1.0), (at(30), 2.0)], &[], at(30)), None);
+        // Over by now.
+        assert_eq!(five_resets(&on, &[], at(50) + 5 * HOUR), None);
+    }
+
+    #[test]
+    fn the_weekly_window_starts_over_at_the_same_time_each_week() {
+        // Due at 10:00 on day 3 of each week; also reset on day 5 of the first.
+        let due = 3 * 24 * HOUR + 10 * HOUR;
+        let fall = |from: i64, to: i64| [(from, 90.0), (to, 1.0)];
+        let mut all = [fall(due - HOUR, due + HOUR), fall(due + 2 * 24 * HOUR, due + 2 * 24 * HOUR + MINUTE)].concat();
+        let now = due + 3 * 24 * HOUR;
+        assert_eq!(week_resets(&all, now), None);
+        all.extend(fall(WEEK + due - 10 * MINUTE, WEEK + due + 20 * MINUTE));
+        assert_eq!(week_resets(&all, WEEK + now), Some(2 * WEEK + due));
+        // Reset again in between since: due when it was.
+        all.extend(fall(WEEK + due + 24 * HOUR, WEEK + due + 25 * HOUR));
+        assert_eq!(week_resets(&all, WEEK + now), Some(2 * WEEK + due));
+        // Weeks later, the next time it is due.
+        assert_eq!(week_resets(&all, 3 * WEEK + now), Some(4 * WEEK + due));
     }
 
     #[test]

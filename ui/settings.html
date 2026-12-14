@@ -167,12 +167,12 @@
             <input type="checkbox" class="switch" data-key="quota" />
           </label>
           <label class="row" data-needs="quota">
-            <span class="text"><b>从终端版读取额度</b><small id="statusline-note">能拿到重置时间。会在 <code>~/.claude/settings.json</code> 里换上状态栏中继（先备份），原来的状态栏照常显示</small></span>
+            <span class="text"><b>从终端版读取额度</b><small id="statusline-note">能拿到准确的重置时间。会在 <code>~/.claude/settings.json</code> 里换上状态栏中继（先备份），原来的状态栏照常显示</small></span>
             <input type="checkbox" class="switch" id="statusline" />
           </label>
           <div id="statusline-error" class="error" hidden></div>
         </div>
-        <p class="hint">额度只有 Pro / Max 订阅才有。开着桌面版就能看到用量，重置时间只有终端里的 Claude Code 会报（桌面版和 VS Code 扩展不跑状态栏）。</p>
+        <p class="hint">额度只有 Pro / Max 订阅才有。开着桌面版就能看到用量，重置时间是从用量什么时候一下掉了一半以上估出来的，有时估不准；准确的只有终端里的 Claude Code 会报（桌面版和 VS Code 扩展不跑状态栏）。</p>
       </section>
 
       <!-- ------------------------------------------------ 回顾 -->

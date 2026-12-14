@@ -30,9 +30,8 @@ export function el(tag, cls, text) {
 }
 
 /** Little icons on a 7×7 pixel grid, like the pet (the settings page draws its own the same
- *  way): fold the words into the dot, done, a warning. */
+ *  way): done, a warning. */
 const PIX = {
-  fold: ["X.....X", ".X...X.", "..X.X..", "...X...", ".......", "..XXX..", "..XXX.."],
   tick: ["......X", ".....XX", "X...XX.", "XX.XX..", ".XXX...", "..X....", "......."],
   bang: ["..XXX..", "..XXX..", "..XXX..", "..XXX..", ".......", "..XXX..", "..XXX.."],
 };

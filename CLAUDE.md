@@ -13,7 +13,8 @@ npm run dev             # 开发模式
 npm run build           # 正式版：src-tauri/target/release/clawd-pet.exe + NSIS 安装包
 npm run triggers        # 由 ui/anims.js 重新生成 docs/triggers.html
 npm test                # 前端单元测试（tests/*.test.mjs，Node 22 以上）
-python docs/readme/make_art.py   # 重新生成 README 配图（要 Pillow 和系统的微软雅黑、Consolas）
+node --test tests/quota.test.mjs        # 只跑一个文件；加 --test-name-pattern "yellow" 只跑名字对得上的
+python docs/readme/make_art.py   # 重新生成 README 配图（要 Pillow 和系统的微软雅黑、Consolas）；没有参数，一跑就全部重画
 cd src-tauri && cargo check --release   # 只做类型检查，比 build 快得多
 cd src-tauri && cargo fmt
 cd src-tauri && cargo clippy --release --all-targets -- -D warnings   # 和 CI 一样，警告也算失败
@@ -21,7 +22,7 @@ cd src-tauri && cargo test --release    # cargo test --release thinking 只跑�
 python tools/preview/serve.py           # 在浏览器里打开 ui/ 的页面（假后端 tools/preview/mock-tauri.js），不用启动桌宠
 ```
 
-改完 Rust 跑 fmt、clippy、test；改完 JS 跑 `node --check` 和 `npm test`。CI、发布、自检（`shoot.py`、`smoke.ps1`）、动画素材和调试 WebView 见 [docs/dev/tooling.md](docs/dev/tooling.md)。
+改完 Rust 跑 fmt、clippy、test；改完 JS 跑 `node --check` 和 `npm test`；CI 每次还会在 `tools/preview/config-dump` 里跑 fmt 和 clippy，动了 `config.rs` 时本地也跑一下。CI、发布、自检（`shoot.py`、`smoke.ps1`）、动画素材和调试 WebView 见 [docs/dev/tooling.md](docs/dev/tooling.md)。
 
 本机运行要知道的：
 
@@ -29,20 +30,28 @@ python tools/preview/serve.py           # 在浏览器里打开 ui/ 的页面（
 - 从 Claude 桌面版里启动的进程在它的 MSIX 容器里：对 AppData 和 HKCU 的写入会被重定向，Claude 退出时它们也一起结束。要读写真实的注册表、让桌宠独立运行，用 `explorer.exe <exe 或 .cmd>` 转手启动。所以桌宠的文件都放在 `~/.clawd-pet`，不放 AppData。
 - 新克隆的仓库要先 `import-assets`，`ui/assets/clawd/` 不在仓库里。
 
+## 全貌
+
+Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。两边只靠 Tauri 的命令（`main.rs` 的 `generate_handler!`）和事件（`pet.js` 启动时的一串 `listen`）来往：
+
+- Claude Code → hook 的 HTTP 请求 → `server.rs`（验口令、去掉正文）→ `hook-event` 事件 → `ui/sessions.js` 改会话状态 → `ui/pet.js` 挑动画、写状态标签。权限请求走 `permission-request`，`pet.js` 画成气泡，答案经命令回到 `server.rs` 里一直挂着的那个请求。
+- 系统的动静（截图、断网、前台应用、Git……）→ `sysmon.rs` / `git.rs` → `user-event` → `pet.js`，演什么查 `ui/anims.js`。
+- AI 聊天：`ui/chat.js` 调 `ai_chat` → `ai.rs` 请求服务商、跑工具 → 一串 `ai { id, kind, text }` 事件流回来，`chat.js` 边收边画。
+- 两个窗口：主窗口（`index.html`）透明、默认鼠标穿透，页面每次变化都要把能点的区域报给后端；设置窗口（`settings.html`）改完交 `set_config`，`config.rs` 存盘，主窗口收到 `config` 事件。
+- `sessions.js` 和 `chat.js` 不 `import` `pet.js`，要桌宠做的事都走它传进来的 `pet` 对象。
+
 ## 改哪块，先看哪篇
 
 细节（为什么这样做、踩过的坑、Claude Code 和桌面版的内部格式）按主题放在 `docs/dev/`。动手之前先读对应的那篇，改了行为就同步它。
 
 | 改什么 | 看 |
 |---|---|
-| hook、权限请求和问题卡、会话状态、快捷键审批、桌面版的分支会话、把活交给 Claude、Claude 额度：`server.rs` `hooks.rs` `transcript.rs` `hotkeys.rs` `desktop_sessions.rs` `claude_app.rs` `handoff.rs` `quota.rs`，`ui/sessions.js` `ui/quota.js` | [claude-code.md](docs/dev/claude-code.md) |
-| AI 聊天、提示词、读用户给的文件、推理档位、记忆、API 密钥：`ai.rs` `ai/` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/files.js` `ui/thread.js` `ui/steps.js` `ui/cites.js` `ui/trouble.js` `ui/peek.js` `ui/markdown.js` | [ai.md](docs/dev/ai.md) |
-| 动画和状态机、前后端的事件、回顾、图鉴：`ui/pet.js` `ui/anims.js` `ui/slug.js`，`recap.rs` `collection.rs` | [pet.md](docs/dev/pet.md) |
+| hook、权限请求和问题卡、口令、会话状态、快捷键审批、桌面版的分支会话、把活交给 Claude、Claude 额度：`server.rs` `hooks.rs` `token.rs` `transcript.rs` `hotkeys.rs` `desktop_sessions.rs` `claude_app.rs` `handoff.rs` `quota.rs`，`ui/sessions.js` `ui/quota.js` | [claude-code.md](docs/dev/claude-code.md) |
+| AI 聊天、提示词、读用户给的文件、看屏幕、推理档位、记忆、API 密钥：`ai.rs` `ai/` `screen.rs` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/files.js` `ui/thread.js` `ui/steps.js` `ui/cites.js` `ui/trouble.js` `ui/peek.js` `ui/boxes.js` `ui/markdown.js` | [ai.md](docs/dev/ai.md) |
+| 动画和状态机、前后端的事件、回顾、图鉴：`ui/pet.js` `ui/anims.js` `ui/slug.js` `ui/util.js`，`recap.rs` `collection.rs` | [pet.md](docs/dev/pet.md) |
 | 窗口、鼠标穿透、靠边和躲边、全屏让开、接住拖来的文件：`main.rs` `edges.rs` `gaze.rs` `drops.rs` | [window.md](docs/dev/window.md) |
-| 系统联动、日志、文件读写、卸载、更新、配置：`sysmon.rs` `git.rs` `log.rs` `store.rs` `update.rs` `config.rs` | [system.md](docs/dev/system.md) |
-| CI、发布、预览、动画素材 | [tooling.md](docs/dev/tooling.md) |
-
-Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
+| 系统联动、日志和锁、文件读写、卸载、更新、配置：`sysmon.rs` `git.rs` `log.rs` `lock.rs` `store.rs` `update.rs` `config.rs` | [system.md](docs/dev/system.md) |
+| CI、发布、预览、动画素材、开机自启（`autostart.rs`） | [tooling.md](docs/dev/tooling.md) |
 
 ## 硬规矩
 
@@ -66,6 +75,7 @@ Rust：
 前端：
 
 - `anims.js`、`markdown.js` 必须保持为普通脚本，不能改成 ES module（`gen-triggers.mjs` 和测试直接执行 `anims.js`）。
+- 算法和页面分开：不碰页面的计算放进单独的 ES module（`quota.js`、`thread.js`、`boxes.js` 这类），`tests/` 直接 `import` 来测。
 - CSP 只许 `ui/` 里的脚本：不写内联 `<script>`、`onclick=` 这类属性；加外部资源先改 `tauri.conf.json` 的 CSP。模型写的东西不能当 HTML 放进页面，页面能调后端命令。
 - 显示素材的 `<img>` 写固定宽高和 `image-rendering: pixelated`（40×40 的像素画）。
 - 设置页的按钮只用 `settings.css` 里 `button {}` 上面那段注释写的几种：普通、`.primary`（这一处主要做的事）、`.danger`（删除）、`.ghost`（取消、撤销这类轻的）、`.new`（新建、添加，唯一用虚线的）、`.link`（去别处的，「去申请 ↗」这类，看着是链接），另有排版用的 `.wide`（和卡片一样宽，放在卡片下面）和 `.icon`（只有图标的小按钮）。

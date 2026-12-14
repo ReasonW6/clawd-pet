@@ -315,13 +315,11 @@ body {
   cursor: default;
 }
 
-/* Folds the words away into the dot by the status line: a chevron down into a dot. */
+/* Folds the words away into the dot by the status line: a minus. */
 .speech .fold {
   position: absolute;
   top: -3px;
   right: -8px;
-  display: grid;
-  place-items: center;
   width: 20px;
   height: 20px;
   padding: 0;
@@ -332,9 +330,15 @@ body {
   cursor: pointer;
 }
 
-.speech .fold .pix {
-  width: 10px;
-  height: 10px;
+.speech .fold::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 9px;
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
 }
 
 .speech .fold:hover,
@@ -1053,7 +1057,11 @@ body.leaving #menu {
 #quota .warn {
   display: grid;
   margin-right: -2px;
-  color: #ff6b5b;
+  color: #fbb315;
+}
+
+#quota .warn.full {
+  color: #ff5b55;
 }
 
 #quota .warn[hidden] {
@@ -1103,24 +1111,18 @@ body.tight #quota-card {
   position: absolute;
   inset: 0 auto 0 0;
   width: var(--fill, 0px);
-  background: var(--clawd);
+  background: #519ced;
   transition: width 0.4s steps(4);
 }
 
-#quota i.week::after {
-  background: #f4c7a1;
-}
-
-/* Past 80% amber, past 95% red and blinking: told apart from the usual orange at a glance. */
+/* Claude's own blue, yellow (from 75%) and red (from 90%, blinking), light enough for the dark
+   they are on (quota.js, quotaLook). */
 #quota i.hot::after {
-  background: #ffc94d;
+  background: #fbb315;
 }
 
 #quota i.full::after {
-  background: #ff5b4d;
-}
-
-#quota i.full::after {
+  background: #ff5b55;
   animation: quota-blink 1.4s steps(1) infinite;
 }
 
@@ -1190,15 +1192,15 @@ body.tight #quota-card {
 .qbar b {
   position: absolute;
   inset: 0 auto 0 0;
-  background: var(--clawd);
+  background: #257de0;
 }
 
 .qbar.hot b {
-  background: #e0a000;
+  background: #f2a600;
 }
 
 .qbar.full b {
-  background: #d6402f;
+  background: #dc3c3d;
 }
 
 .qbar.stale b {
@@ -1212,9 +1214,11 @@ body.tight #quota-card {
 }
 
 .qsub {
-  margin: 2px 0 0 calc(3.4em + 8px);
+  /* By the bar: the name's 3.4em is in its own, bigger letters. */
+  margin: 1px 0 0 49px;
   color: var(--muted);
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .qfoot {
@@ -1334,10 +1338,129 @@ body.tight #quota-card {
   line-height: 1.55;
 }
 
+/* The sizes of a reply's box (boxes.js); chat.js sets --box-0 to --box-2, and the small one is
+   --box-0 itself (.msg.ai .body). */
+.msg[data-size="1"] {
+  --box: var(--box-1);
+}
+
+.msg[data-size="2"] {
+  --box: var(--box-2);
+}
+
+/* Laid out afresh for another size, the words come back into focus as the box gets there. */
+.msg .body.sized {
+  animation: sized 0.34s ease-out;
+}
+
+@keyframes sized {
+  from {
+    opacity: 0.25;
+    filter: blur(2px);
+  }
+}
+
+/* Blown up to the next size: pixels fly off all round it. */
+.msg .puff {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.msg .puff i {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: 6px;
+  height: 6px;
+  margin: -3px;
+  background: var(--clawd);
+  box-shadow: 0 0 0 1px var(--ink);
+  animation: puff 0.55s cubic-bezier(0.16, 0.8, 0.4, 1) forwards;
+}
+
+.msg .puff i:nth-child(3n + 2) {
+  width: 4px;
+  height: 4px;
+  background: #ffc94d;
+}
+
+/* From where on its edge each flies off (--x, --y), and how far. */
+.msg .puff i:nth-child(1) {
+  --x: 4%;
+  --y: 6%;
+  --fly: -20px, -18px;
+}
+
+.msg .puff i:nth-child(2) {
+  --x: 30%;
+  --y: 0%;
+  --fly: -8px, -24px;
+}
+
+.msg .puff i:nth-child(3) {
+  --x: 68%;
+  --y: 0%;
+  --fly: 10px, -22px;
+}
+
+.msg .puff i:nth-child(4) {
+  --x: 96%;
+  --y: 5%;
+  --fly: 22px, -16px;
+}
+
+.msg .puff i:nth-child(5) {
+  --x: 100%;
+  --y: 38%;
+  --fly: 24px, -2px;
+}
+
+.msg .puff i:nth-child(6) {
+  --x: 100%;
+  --y: 72%;
+  --fly: 22px, 8px;
+}
+
+.msg .puff i:nth-child(7) {
+  --x: 94%;
+  --y: 97%;
+  --fly: 16px, 18px;
+}
+
+.msg .puff i:nth-child(8) {
+  --x: 6%;
+  --y: 96%;
+  --fly: -18px, 16px;
+}
+
+.msg .puff i:nth-child(9) {
+  --x: 0%;
+  --y: 66%;
+  --fly: -24px, 4px;
+}
+
+.msg .puff i:nth-child(10) {
+  --x: 0%;
+  --y: 32%;
+  --fly: -22px, -8px;
+}
+
+@keyframes puff {
+  60% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: translate(var(--fly)) scale(0.3);
+  }
+}
+
 .msg.ai .body {
   /* Room left within the column for the card's border, a scrollbar, and the buttons beside
      it (chat.js `ACTS_ROOM`), which may go a little past it. */
-  max-width: min(240px, calc(var(--chat-w, 300px) - 56px));
+  max-width: min(var(--box, var(--box-0, 240px)), calc(var(--chat-w, 300px) - 60px));
   min-width: 46px;
   padding: 8px 14px 9px;
   user-select: text;
@@ -1537,22 +1660,48 @@ body.tight #quota-card {
   font: 12px/1.5 "Cascadia Mono", Consolas, monospace;
 }
 
-/* A code block: its lines as written, scrolling sideways when long (a command breaks
-   nowhere in the middle), with a button to copy it in its corner. */
+/* A code block, under a bar with its language and its buttons. Long lines wrap, keeping to
+   words where they can; with that turned off (chat.js, for all of them) they scroll sideways. */
 .md .code {
-  position: relative;
+  overflow: hidden;
+  border-radius: 7px;
+  background: #2b2b2b;
+  color: #f3e9dc;
+}
+
+.md .code-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 3px 2px 9px;
+  background: #3a3735;
+  color: #c9bcad;
+  font-size: 10.5px;
+  line-height: 20px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.md .code-bar span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .md pre {
   margin: 0;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: #2b2b2b;
-  color: #f3e9dc;
-  white-space: pre;
-  overflow-wrap: normal;
+  padding: 6px 9px 7px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   overflow-x: auto;
   overflow-y: hidden;
+}
+
+#chat.nowrap .md pre {
+  white-space: pre;
+  overflow-wrap: normal;
 }
 
 .md pre::-webkit-scrollbar {
@@ -1564,38 +1713,38 @@ body.tight #quota-card {
   border-radius: 999px;
 }
 
-.md .code-copy {
-  position: absolute;
-  top: 3px;
-  right: 3px;
+.md .code-bar button {
+  flex: none;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: 0;
   border-radius: 5px;
-  background: rgba(43, 43, 43, 0.9);
-  color: #f3e9dc;
+  background: none;
+  color: inherit;
   cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.15s;
-  user-select: none;
-  -webkit-user-select: none;
+  transition:
+    background 0.15s,
+    color 0.15s;
 }
 
-.md .code:hover .code-copy,
-.md .code-copy:focus-visible,
-.md .code-copy.done {
-  opacity: 1;
-}
-
-.md .code-copy:hover {
+.md .code-bar button:hover,
+.md .code-bar button:focus-visible {
   background: var(--clawd-deep);
   color: #fff;
+  outline: none;
 }
 
-.md .code-copy svg {
+/* On, unless it has been turned off: in colour, and with a line under it, which hovering
+   leaves alone. */
+.md .code-wrap[aria-pressed="true"] {
+  color: #f19b6e;
+  box-shadow: inset 0 -2px 0 #f19b6e;
+}
+
+.md .code-bar svg {
   width: 12px;
   height: 12px;
   fill: none;
@@ -1614,7 +1763,7 @@ body.tight #quota-card {
   display: block;
 }
 
-.md .code-copy.done {
+.md .code-bar .code-copy.done {
   background: #5a9e62;
   color: #fff;
 }
@@ -2759,6 +2908,13 @@ body.tight #quota-card {
   margin-bottom: 6px;
 }
 
+/* One that went online takes the keyboard's focus, for its card (chat.js). */
+.msg .step .one:focus-visible {
+  border-radius: 0 6px 6px 0;
+  background: rgba(225, 127, 80, 0.16);
+  outline: none;
+}
+
 .msg .step .one::before {
   content: "";
   position: absolute;
@@ -3118,7 +3274,77 @@ body.tight #quota-card {
   text-align: left;
 }
 
-.peek .page:hover b {
+/* What was searched for, over the pages it found. */
+.peek .searches {
+  width: 244px;
+}
+
+.peek .searches .art {
+  width: 16px;
+  height: 16px;
+}
+
+.peek .searches .page {
+  cursor: default;
+}
+
+.peek .hits {
+  margin: 4px -4px 0;
+  /* Five of them, and the top of the next to tell that there is more. */
+  max-height: 186px;
+  overflow: hidden auto;
+}
+
+.peek .hits::-webkit-scrollbar {
+  width: 6px;
+}
+
+.peek .hits::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(43, 43, 43, 0.22);
+}
+
+.peek .hit {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+}
+
+.peek .hit:hover,
+.peek .hit:focus-visible,
+.peek button.page:focus-visible {
+  background: rgba(225, 127, 80, 0.16);
+  outline: none;
+}
+
+.peek .hit .words {
+  min-width: 0;
+  line-height: 16px;
+}
+
+.peek .hit .words > * {
+  display: block;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.peek .hit small {
+  color: #94826f;
+  font-size: 10.5px;
+  line-height: 14px;
+}
+
+.peek button.page:hover b {
   color: var(--clawd-deep);
   text-decoration: underline;
   text-underline-offset: 2px;

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 process.env.TZ = "Asia/Shanghai";
-const { quotaWindow, quotaWarning, untilText, agoText, whenShort, QUOTA_STALE_MS } = await import("../ui/quota.js");
+const { quotaWindow, quotaWarning, quotaLook, resetText, untilText, agoText, whenShort, QUOTA_STALE_MS } = await import("../ui/quota.js");
 
 const MIN = 60 * 1000;
 // Monday 2026-11-30 10:00 in Shanghai.
@@ -16,16 +16,44 @@ test("no numbers, no window", () => {
 test("the fresher number wins, and only the terminal knows the reset", () => {
   const resets = (T + 90 * MIN) / 1000;
   const quota = { desktop: { t: T - MIN, five: 40, week: 10 }, cli: { t: T - 5 * MIN, five: { pct: 30, resets }, week: null } };
-  assert.deepEqual(quotaWindow(quota, "five", T), { pct: 40, at: T - MIN, resets: resets * 1000, reset: false, src: "desktop" });
-  assert.deepEqual(quotaWindow(quota, "week", T), { pct: 10, at: T - MIN, resets: null, reset: false, src: "desktop" });
+  assert.deepEqual(quotaWindow(quota, "five", T), { pct: 40, at: T - MIN, resets: resets * 1000, rough: false, over: false, reset: false, src: "desktop" });
+  assert.deepEqual(quotaWindow(quota, "week", T), { pct: 10, at: T - MIN, resets: null, rough: false, over: false, reset: false, src: "desktop" });
 });
 
 test("a reset that came since the numbers starts the window over", () => {
   const quota = { desktop: { t: T - 60 * MIN, five: 90 }, cli: { t: T - 50 * MIN, five: { pct: 92, resets: (T - 10 * MIN) / 1000 } } };
-  assert.deepEqual(quotaWindow(quota, "five", T), { pct: 0, at: T - 10 * MIN, resets: null, reset: true, src: "cli" });
+  assert.deepEqual(quotaWindow(quota, "five", T), { pct: 0, at: T - 10 * MIN, resets: null, rough: false, over: false, reset: true, src: "cli" });
   // Numbers from after the reset stand.
   quota.desktop.t = T - 5 * MIN;
   assert.equal(quotaWindow(quota, "five", T).pct, 90);
+});
+
+test("without the terminal, the reset is about when the desktop app's numbers have it", () => {
+  const guess = T + 150 * MIN;
+  const quota = { desktop: { t: T - MIN, five: 40, week: 10, five_resets: guess, week_resets: null }, cli: null };
+  const five = quotaWindow(quota, "five", T);
+  assert.deepEqual([five.resets, five.rough], [guess, true]);
+  assert.equal(resetText(five, T), "约 2 小时 30 分后重置 · 12:30");
+  assert.equal(resetText(quotaWindow(quota, "week", T), T), "重置时间暂时估不准");
+  // Over by now, with nothing newer: most likely started over, its old number no longer counting.
+  const over = quotaWindow(quota, "five", guess + MIN);
+  assert.deepEqual([over.resets, over.over, over.pct], [null, true, 40]);
+  assert.equal(resetText(over, guess + MIN), "约已重置");
+  assert.equal(quotaLook({ ...over, pct: 96 }, guess + MIN), "stale");
+  assert.equal(quotaWarning({ five: { ...over, pct: 96 }, week: null }, {}, false, guess + MIN).worst, null);
+  // Numbers from after it stand as they are.
+  const since = { ...quota, desktop: { ...quota.desktop, t: guess + MIN } };
+  assert.equal(quotaWindow(since, "five", guess + 2 * MIN).over, false);
+  // The terminal knows.
+  quota.cli = { t: T - 5 * MIN, five: { pct: 30, resets: (T + 90 * MIN) / 1000 }, week: null };
+  assert.equal(resetText(quotaWindow(quota, "five", T), T), "1 小时 30 分后重置 · 11:30");
+});
+
+test("a bar is blue, yellow from 75% as it reads, red from 90%, and grey with old numbers or none", () => {
+  const look = (pct, at = T) => quotaLook({ pct, at }, T);
+  assert.deepEqual([0, 74.4, 74.6, 89.4, 89.6, 100].map((p) => look(p)), ["", "", "hot", "hot", "full", "full"]);
+  assert.equal(look(95, T - QUOTA_STALE_MS - MIN), "stale");
+  assert.equal(quotaLook(null, T), "stale");
 });
 
 test("times read short", () => {
@@ -67,6 +95,11 @@ test("stale or reset numbers warn of nothing", () => {
 test("near out, the text says when the window resets", () => {
   const r = quotaWarning({ five: null, week: win(96, { resets: T + 3 * 24 * 60 * MIN }) }, {}, false, T);
   assert.equal(r.text, "本周额度快见底了，用掉 96%\n周四 10:00 重置");
+});
+
+test("a reset that is only a guess is said to be", () => {
+  const r = quotaWarning({ five: win(82, { resets: T + 30 * MIN, rough: true }), week: null }, {}, false, T);
+  assert.equal(r.text, "5 小时额度用掉 82% 了\n约 10:30 重置");
 });
 
 test("the warned levels passed in are left as they were", () => {
