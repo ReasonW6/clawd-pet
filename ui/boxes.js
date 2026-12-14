@@ -30,6 +30,16 @@ export function sizesOn(width, height) {
   ];
 }
 
+/** A box keeps a size at least this long (ms) before it gets the next one, so that each is seen
+ *  and the eye finds its line again; and it is to have been too full for a little while, rather
+ *  than growing with the very word that doesn't fit. Its words scroll by in it meanwhile. */
+const STAY_MS = 2000;
+const FULL_MS = 600;
+
+/** How long (ms) from `now` on until a box that has had its size since `since`, and been too full
+ *  for it since `full`, gets the next one. */
+export const growsIn = (now, since, full) => Math.max(0, since + STAY_MS - now, full + FULL_MS - now);
+
 /** How wide the chat's column is for `size`, one of sizesOn. */
 export const columnOf = (size) => size.words + AROUND;
 

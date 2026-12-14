@@ -27,7 +27,7 @@ pub const MEMORY_TOOL: &str = "memory_read";
 /// reading is.
 pub const FILE_TOOL: &str = "read_file";
 
-/// Handing work on the user's files over to Claude Code (handoff.rs).
+/// Handing work on the user's files over to Claude Code, or only opening it (handoff.rs).
 pub const CLAUDE_TOOL: &str = "ask_claude_code";
 
 /// Notes read in one call, at most.
@@ -158,10 +158,10 @@ fn claude_input() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "task": { "type": "string", "description": "要做什么，最多约 1500 个汉字。" },
-            "folder": { "type": "string", "description": "在哪个文件夹里做，完整路径。" },
+            "task": { "type": "string", "description": "要做什么，最多约 1500 个汉字。用户只说打开 Claude、没说要它做什么时不填，就只打开，输入框空着。" },
+            "folder": { "type": "string", "description": "在哪个文件夹里做，完整路径。和 task 一起填。" },
         },
-        "required": ["task"],
+        "required": [],
     })
 }
 

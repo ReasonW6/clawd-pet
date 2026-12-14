@@ -1348,19 +1348,52 @@ body.tight #quota-card {
   --box: var(--box-2);
 }
 
-/* Laid out afresh for another size, the words come back into focus as the box gets there. */
-.msg .body.sized {
-  animation: sized 0.34s ease-out;
+/* Laid out afresh for another size, the words come up as the box gets there, over those as they
+   were, which go meanwhile (chat.js, ghostOf). The line on top just stays. */
+.msg .body.sized > :not(.head) {
+  animation: sized 0.6s ease-in-out;
 }
 
 @keyframes sized {
-  from {
-    opacity: 0.25;
-    filter: blur(2px);
+  from,
+  20% {
+    opacity: 0;
   }
 }
 
-/* Blown up to the next size: pixels fly off all round it. */
+.msg .ghost {
+  position: absolute;
+  inset: 2px;
+  overflow: hidden;
+  border-radius: 14px;
+  pointer-events: none;
+  animation: ghost 0.36s ease-in-out forwards;
+}
+
+@keyframes ghost {
+  to {
+    opacity: 0;
+  }
+}
+
+.msg .ghost.under {
+  mask-image: linear-gradient(transparent 26px, #000 38px);
+}
+
+/* As they stood: nothing in them starts moving over again. */
+.msg .ghost :is(.body, .body *) {
+  animation: none !important;
+}
+
+.msg .ghost .was {
+  display: none;
+}
+
+.msg .ghost .head {
+  visibility: hidden;
+}
+
+/* Blown up to the next size: pixels drift off all round it. */
 .msg .puff {
   position: absolute;
   inset: 0;
@@ -1377,7 +1410,8 @@ body.tight #quota-card {
   margin: -3px;
   background: var(--clawd);
   box-shadow: 0 0 0 1px var(--ink);
-  animation: puff 0.55s cubic-bezier(0.16, 0.8, 0.4, 1) forwards;
+  opacity: 0;
+  animation: puff 1s cubic-bezier(0.3, 0.6, 0.4, 1) 0.15s;
 }
 
 .msg .puff i:nth-child(3n + 2) {
@@ -1448,8 +1482,9 @@ body.tight #quota-card {
 }
 
 @keyframes puff {
-  60% {
-    opacity: 1;
+  30%,
+  55% {
+    opacity: 0.85;
   }
   to {
     opacity: 0;
@@ -1531,6 +1566,21 @@ body.tight #quota-card {
   cursor: default;
   user-select: none;
   -webkit-user-select: none;
+}
+
+/* One with a card that shows it (chat.js). */
+.files .chip.pic {
+  cursor: zoom-in;
+  transition: background 0.15s;
+}
+
+.files .chip.pic:hover,
+.files .chip.pic:has(.name:focus-visible) {
+  background: #ffeadd;
+}
+
+.files .chip .name:focus-visible {
+  outline: none;
 }
 
 /* Only as it comes: the chips are drawn again with every change to the box. */
@@ -1913,6 +1963,11 @@ body.tight #quota-card {
   overflow-y: auto;
 }
 
+/* About to get a bigger box, which takes a moment (chat.js, swell). */
+.msg .card.filling::-webkit-scrollbar {
+  width: 0;
+}
+
 .msg .card::-webkit-scrollbar {
   width: 8px;
 }
@@ -2218,13 +2273,16 @@ body.tight #quota-card {
   transform-origin: 100% 50%;
 }
 
+/* In a moment: not for a cursor on its way past the bubble. */
 .msg:is(.hover, :has(:focus-visible)):not(.gone, .noacts, .standby) .acts {
   opacity: 1;
   pointer-events: auto;
+  transition-delay: 0.2s;
 }
 
 .msg:is(.hover, :has(:focus-visible)):not(.gone, .noacts, .standby) .acts .pill {
   transform: none;
+  transition-delay: 0.2s;
 }
 
 /* Edit is on the user's own messages only, again on the latest reply, and a box has none. */
@@ -2690,7 +2748,9 @@ body.tight #quota-card {
 }
 
 /* A step: its drawing, what it is, and in fainter words what it is about. Several in a row
-   are one, with how many there are, and open up to show each. */
+   are one, with how many there are, and open up to show each. What it looked up, and several in
+   one, go all across the box, whatever its size, closed and open alike: opening one only makes
+   it higher. */
 .msg .step {
   width: max-content;
   max-width: 100%;
@@ -2703,6 +2763,15 @@ body.tight #quota-card {
   -webkit-user-select: none;
   animation: step-in 0.3s cubic-bezier(0.22, 0.8, 0.36, 1) backwards;
   transition: background 0.3s;
+}
+
+.msg .step:is(.online, .many) {
+  width: 100%;
+}
+
+/* The box with one in it is as wide as its size has it (max-width), whatever else it says. */
+.msg.ai .body:has(> .work:not([hidden]) > .step:is(.online, .many)) {
+  width: 100vw;
 }
 
 @keyframes step-in {
@@ -2836,7 +2905,6 @@ body.tight #quota-card {
 }
 
 .msg .step .count {
-  display: none;
   flex: none;
   margin-left: auto;
   padding: 0 6px;
@@ -2847,9 +2915,18 @@ body.tight #quota-card {
   line-height: 15px;
 }
 
-.msg .step.many .count {
-  display: block;
+.msg .step .count:empty {
+  display: none;
+}
+
+.msg .step .count:not(:empty) {
   animation: dot-in 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* How many pages one search found: not in a small box, where what it was about needs the room. */
+.msg:not([data-size="1"], [data-size="2"]) .step:not(.many) .count,
+.msg:not([data-size="1"], [data-size="2"]) .step .one small {
+  display: none;
 }
 
 /* There is only room for what they are about, closed. */
@@ -2895,6 +2972,8 @@ body.tight #quota-card {
 
 .msg .step .one {
   position: relative;
+  display: flex;
+  gap: 12px;
   margin-left: 13px;
   padding: 1px 10px 2px 14px;
   border-left: 1px solid #e3c3ad;
@@ -2908,7 +2987,24 @@ body.tight #quota-card {
   margin-bottom: 6px;
 }
 
-/* One that went online takes the keyboard's focus, for its card (chat.js). */
+.msg .step .one span {
+  flex: 1;
+  min-width: 0;
+}
+
+.msg .step .one small {
+  flex: none;
+  color: #a08c7a;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.msg .step .one.pic {
+  cursor: zoom-in;
+}
+
+/* One with a card, for which it also takes the keyboard's focus (chat.js). */
+.msg .step .one[role]:hover,
 .msg .step .one:focus-visible {
   border-radius: 0 6px 6px 0;
   background: rgba(225, 127, 80, 0.16);
@@ -2936,6 +3032,9 @@ body.tight #quota-card {
 
 .msg .step .one.fail {
   color: #a89a8c;
+}
+
+.msg .step .one.fail span {
   text-decoration: line-through;
 }
 
@@ -2984,6 +3083,10 @@ body.tight #quota-card {
   /* Not sliding off, the page before would lie over the new one until it is taken away. */
   .peek .page.off {
     display: none;
+  }
+
+  .peek .page.coming {
+    opacity: 0.6;
   }
 
   .msg .head.live .now,
@@ -3184,7 +3287,13 @@ body.tight #quota-card {
   font-weight: bold;
   line-height: 16px;
   text-align: center;
-  transition: background 0.25s;
+  transition: background-color 0.25s;
+}
+
+/* With the site's own icon. */
+.peek .tile.icon {
+  border-radius: 3px;
+  transition: none;
 }
 
 .peek .site {
@@ -3397,6 +3506,55 @@ body.tight #quota-card {
   margin-top: 3px;
   color: #94826f;
   font-size: 10.5px;
+}
+
+/* A picture: as it comes up, small; clicked, as big as the part of the window on screen has
+   room for. */
+.peek:has(.pictures) {
+  max-width: calc(100vw - 12px - var(--off-left, 0px) - var(--off-right, 0px));
+}
+
+.peek .pictures .page {
+  width: max-content;
+  min-width: 100%;
+  cursor: zoom-in;
+}
+
+.peek .pictures.big .page {
+  cursor: zoom-out;
+}
+
+.peek .pictures img {
+  display: block;
+  box-sizing: border-box;
+  width: auto;
+  height: auto;
+  max-width: min(300px, 100vw - 46px - var(--off-left, 0px) - var(--off-right, 0px));
+  max-height: 200px;
+  margin: 0 auto;
+  border: 1px solid #d8a88c;
+  border-radius: 5px;
+  background: #fff;
+}
+
+.peek .pictures.big img {
+  max-width: min(960px, 100vw - 46px - var(--off-left, 0px) - var(--off-right, 0px));
+  max-height: calc((100vh - var(--off-top, 0px) - var(--off-bottom, 0px)) * 0.72);
+  animation: peek-in 0.26s cubic-bezier(0.22, 0.8, 0.36, 1) backwards;
+}
+
+/* Not here yet. */
+.peek .page.coming {
+  width: 180px;
+  height: 100px;
+  background: #f3e3d3;
+  animation: coming 1s ease-in-out infinite alternate;
+}
+
+@keyframes coming {
+  to {
+    background: #fbf1e6;
+  }
 }
 
 /* What went wrong. */

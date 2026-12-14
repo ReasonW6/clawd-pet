@@ -49,10 +49,18 @@ export function chips(files, drop = null) {
     SHOWN.add(f);
     chip.classList.toggle("bad", Boolean(f.error));
     chip.classList.toggle("pending", Boolean(f.pending));
-    chip.title = [f.path, f.error].filter(Boolean).join("\n");
     chip.innerHTML = `<span class="ico">${art(f.error ? "broken" : (DRAWN[f.kind] ?? "doc"))}</span>`;
     const name = el("span", "name");
     name.append(...nameParts(f.name).map((part) => el("span", "", part)));
+    // A picture has a card that shows it (chat.js), also by the keyboard; others say where they are.
+    const picture = f.kind === "picture" && Boolean(f.id);
+    chip.classList.toggle("pic", picture);
+    if (picture) {
+      chip.file = f;
+      name.role = "button";
+      name.tabIndex = 0;
+      name.ariaLabel = `看图：${f.name}`;
+    } else chip.title = [f.path, f.error].filter(Boolean).join("\n");
     chip.append(name, el("small", "", about(f)));
     if (drop) {
       const x = el("button", "drop", "×");

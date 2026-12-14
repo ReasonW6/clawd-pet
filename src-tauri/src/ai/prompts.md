@@ -130,7 +130,7 @@ instructions' alone, the persona saying who the pet is as well (`PERSONAS` in pr
 
 ## toolClaude ask_claude_code
 > 模型支持工具调用时，作为这个工具的说明发给模型
-把要动手的活交给用户电脑上的 Claude Code：改文件、建文件、写代码、跑命令、整理文件夹。这些你自己做不了，用户要做时用它；用户没要你动手就不用。Claude 没开着时，桌宠会先请用户选要不要打开。任务会填进 Claude 的输入框，用户按回车才开始，做的过程在 Claude 那边。task 写清楚要做什么、涉及哪些文件（完整路径）、做成什么样，它看不到这次聊天；folder 只在用户说了在哪个文件夹里做时才填。
+把要动手的活交给用户电脑上的 Claude Code：改文件、建文件、写代码、跑命令、整理文件夹。这些你自己做不了，用户要做时用它；用户没要你动手就不用。用户只说打开 Claude、没说要做什么时也用它，不填 task：只打开，不往输入框里写字。Claude 没开着时，桌宠会先请用户选要不要打开。有 task 时，它会填进 Claude 的输入框，用户按回车才开始，做的过程在 Claude 那边。task 写清楚要做什么、涉及哪些文件（完整路径）、做成什么样，它看不到这次聊天；folder 只在用户说了在哪个文件夹里做时才填。
 
 ## toolSetting change_setting
 > 模型支持工具调用时，作为这个工具的说明发给模型

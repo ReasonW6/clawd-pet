@@ -1,5 +1,6 @@
 import { MIN, now, pick, parseHM, minutesOf, inRange, clamp, el, pix } from "./util.js";
 import { pickSlug } from "./slug.js";
+import { SHOW_MS } from "./peek.js";
 import {
   AWAKE_AFTER_WORK_MS,
   DONE_SHOW_MS,
@@ -1184,11 +1185,20 @@ function warnQuota(wins) {
   }
 }
 
+let quotaHover = 0;
 quotaEl.addEventListener("mouseenter", () => {
-  quotaCard.hidden = false;
-  renderQuotaCard({ five: quotaWindow("five"), week: quotaWindow("week") });
+  // As with the chat's cards: not for a cursor on its way past.
+  clearTimeout(quotaHover);
+  quotaHover = setTimeout(() => {
+    if (quotaEl.hidden) return;
+    quotaCard.hidden = false;
+    renderQuotaCard({ five: quotaWindow("five"), week: quotaWindow("week") });
+  }, SHOW_MS);
 });
-quotaEl.addEventListener("mouseleave", () => (quotaCard.hidden = true));
+quotaEl.addEventListener("mouseleave", () => {
+  clearTimeout(quotaHover);
+  quotaCard.hidden = true;
+});
 
 // ---------------------------------------------------------------- bubbles
 
@@ -1489,9 +1499,9 @@ function drawBubble() {
   bubble.innerHTML = "";
 }
 
-// Where to open Claude, or whether to, when that is up to the user (handoff.rs): for work
-// answer `id` of the chat hands over (`task`), or, with no id, for the menu's "打开 Claude".
-// `ends`: those there are.
+// Whether to open Claude, which doesn't run, and where, when that is up to the user
+// (handoff.rs): for answer `id` of the chat, with the work it hands over if there is any
+// (`task`), or, with no id, for the menu's "打开 Claude". `ends`: those it may be.
 let claudeAsk = null;
 let claudeAskTimer = null;
 /** Asks so far, for each to draw its own card even when one follows another with the same id. */
@@ -1532,21 +1542,22 @@ function drawClaude(ask) {
   const card = el("div", "perm claude");
   if (ask.task) card.append(el("div", "who", "这件事要交给 Claude Code"));
   // `check`: the chat read a page or a file, which may have put the task in its mouth.
-  const what = ask.check ? "这次聊天读过网页、文件或屏幕，交过去之前先看一眼任务" : both ? "在哪边打开 Claude？" : "Claude 没开着，打开它吗？";
+  const one = ask.ends[0] === "cli" ? "Claude 没开着，在终端里打开 Claude Code 吗？" : "Claude 没开着，打开它吗？";
+  const what = ask.check ? "这次聊天读过网页、文件或屏幕，交过去之前先看一眼任务" : both ? "Claude 没开着，打开哪一个？" : one;
   card.append(el("div", "what", what));
   if (ask.task) card.append(el("pre", "", ask.task));
   const keep = el("label", "keep");
   const box = document.createElement("input");
   box.type = "checkbox";
-  keep.append(box, both ? "记住这个选择，以后不再问" : "以后直接打开，不再问");
+  keep.append(box, "记住选的这个，下次只问要不要打开");
   const actions = el("div", "actions");
   actions.append(button("先不了", "deny", () => answerClaude(ask, null, false)));
   // The desktop app last, where the hand goes first.
   for (const end of [...ask.ends].reverse()) {
-    actions.append(button(both ? END_NAMES[end] : "打开", end === ask.ends[0] ? "allow" : "", () => answerClaude(ask, end, !ask.check && box.checked)));
+    actions.append(button(both ? END_NAMES[end] : "打开", end === ask.ends[0] ? "allow" : "", () => answerClaude(ask, end, both && box.checked)));
   }
-  // Where it goes is already settled; only this once is asked.
-  if (!ask.check) card.append(keep);
+  // Only which of them is there to remember: whether to open it is asked each time.
+  if (both) card.append(keep);
   card.append(actions);
   bubble.append(card);
   bubble.hidden = false;

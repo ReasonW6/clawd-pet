@@ -340,7 +340,7 @@ const touch = section(
     row({ when: "聊天：上网搜索", how: "模型每搜一次（服务商自带的搜索，或 Exa），搜索期间都播这个，搜完回到原来的样子。回复最上面写着「正在搜索网页」，每搜一次，回复里就插进一步「搜索网页」和搜的词，没搜成的写「没搜成」。打开用户发的链接也算，写成「打开链接」。", play: ["loop"], code: "ANIMS.chatSearch", slugs: ANIMS.chatSearch }),
     row({ when: "聊天：读网页", how: "用 Exa 读搜到的网页时，每读一批都播这个。回复最上面写着「正在阅读网页」，回复里插进一步「阅读网页」和读了哪几个网站。", play: ["loop"], code: "ANIMS.chatRead", slugs: ANIMS.chatRead }),
     row({ when: "聊天：看文件", how: "你给了它文件（拖到它身上，或者在消息里写了路径）、它还没开口的时候；回复路上它自己接着往后读、或者读你给的文件夹里的文件时，也播这个，回复里插进一步「读文件」和文件名。", play: ["loop"], code: "ANIMS.chatFile", slugs: ANIMS.chatFile }),
-    row({ when: "要打开 Claude，等你选", how: "聊天里有要动手改文件的活、Claude 没开着（或者桌面版和命令行都装了、还没记住用哪边）时，头顶弹出卡片问你，它举着手等，直到你选。右键菜单点「打开 Claude」要问开哪边时也演一遍，卡片 1 分钟没理就收起。", play: ["loop"], code: "ANIMS.chatAsk", slugs: ANIMS.chatAsk }),
+    row({ when: "要打开 Claude，等你选", how: "聊天里有要动手改文件的活、或者你说打开 Claude，而 Claude 没开着时，头顶弹出卡片问你要不要打开（桌面版和命令行都装了、还没记住用哪边时，也问开哪边），它举着手等，直到你选。右键菜单点「打开 Claude」、Claude 没开着时也演一遍，卡片 1 分钟没理就收起。", play: ["loop"], code: "ANIMS.chatAsk", slugs: ANIMS.chatAsk }),
     row({ when: "聊天：把活交给 Claude", how: "任务填进 Claude 的新会话时。你在那边按发送才开始做。", play: ["force", 0], code: "ANIMS.claudeHandoff", slugs: ANIMS.claudeHandoff }),
     `<div class="note">不走固定动画的操作：<b>双击</b>（没开 AI 聊天时）和右键菜单的<b>「随机来一段」</b>从随机惊喜的范围里抽一个播 2.5 秒以上；设置里的<b>动画图鉴</b>点哪个已收集的就播哪个（没收集到的不播，图鉴里点着看的也不算收集）；<b>右键</b>弹菜单；<b>托盘图标</b>单击显示/隐藏、双击打开设置。</div>`,
     `<div class="note">右键菜单的<b>「安静一小时」</b>：这一小时里不演场景和小动作，不对系统事件、前台应用和 Git 反应，不说早安晚安、饭点和节日的话，不主动问你的事，不举每周小结卡片，长任务中间也不喝咖啡；Claude 说的话、完成的气泡和动画都不显示（任务照样记进回顾和记忆）。权限请求、提问和出错照常弹出，请求提示音不响；额度到 80%、95% 的提醒等安静结束后再说。睡觉照常，只是不说晚安。到点自己结束，菜单里也能提前取消；鼠标放在它身上能看到还剩几分钟。</div>`,

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { SMALL_ROOM, sizesOn, columnOf, fitting } = await import("../ui/boxes.js");
+const { SMALL_ROOM, sizesOn, columnOf, fitting, growsIn } = await import("../ui/boxes.js");
 
 const SCREENS = [
   [1366, 728],
@@ -21,6 +21,16 @@ test("each size is bigger than the one before, the large one a quarter of the sc
     assert.ok(large.words * large.high >= (w * h) / 8, `${w}x${h}: not much of a large one`);
     assert.ok(columnOf(large) + 16 < w);
   }
+});
+
+test("a box waits a little before it gets the next size, longer when it just got this one", () => {
+  // Too full just now, long after it got its size; then still so a moment later, and then.
+  assert.equal(growsIn(10_000, 1_000, 10_000), 600);
+  assert.equal(growsIn(10_400, 1_000, 10_000), 200);
+  assert.equal(growsIn(10_700, 1_000, 10_000), 0);
+  // It got its size a moment ago: that counts, however full it is.
+  assert.equal(growsIn(10_700, 10_000, 10_000), 1_300);
+  assert.equal(growsIn(12_000, 10_000, 10_000), 0);
 });
 
 test("lines don't get too long to read on a wide screen", () => {

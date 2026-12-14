@@ -56,6 +56,12 @@
     return parts.filter((p) => p.group !== "内部");
   }
 
+  /** A drawing `w` by `h`, as a data URL. */
+  function drawn(w, h) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 16 10" preserveAspectRatio="none"><rect width="16" height="10" fill="#7fa8b8"/><rect x="2" y="1" width="9" height="6" fill="#fff"/><rect x="2" y="1" width="9" height="1" fill="#2b2b2b"/><rect x="9" y="4" width="5" height="4" fill="#ffe27a"/></svg>`;
+    return `data:image/svg+xml;base64,${btoa(svg)}`;
+  }
+
   const answers = {
     get_config: () => structuredClone(config),
     set_config: ({ config: c }) => Object.assign(config, c) && null,
@@ -112,6 +118,9 @@
         return { id: Date.now() + i, name, path, kind: bad ? "" : kind, size: kind === "folder" ? 0 : 23456, error: bad ? "读不了这种文件" : null };
       }),
     ai_picture: () => ({ id: Date.now(), name: "粘贴的图片", path: "粘贴的图片 1", kind: "picture", size: 34567, error: null }),
+    // A made-up desktop, for any picture the page shows; a made-up icon, for some of the sites.
+    ai_picture_get: () => drawn(1568, 980),
+    site_icon: ({ url }) => (/github|wiki/.test(url) ? drawn(32, 32) : null),
     copied_files: () => [],
     ai_chat: () => "",
     menu_items: () => [
