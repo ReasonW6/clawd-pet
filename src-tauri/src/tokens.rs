@@ -6,12 +6,12 @@
 //! Nothing but numbers is kept, in `~/.clawd-pet/tokens.json`: Claude Code deletes old
 //! transcripts (after 30 days unless told otherwise), and what was counted of them stays. By
 //! quarters of an hour since 1970, which the page puts into the user's own hours (ui/tokens.js):
-//! every time zone is whole quarters off. With them, how far each transcript was read and the
-//! messages of the last days, by the hashes of their ids.
+//! every time zone is whole quarters off. With them, how far each transcript was read, by the
+//! hash of its path, and the messages of the last days, by the hashes of their ids.
 
 use crate::lock::Locked;
 use crate::memory::day_number;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -40,18 +40,19 @@ struct Kept {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Seen {
-    /// How far each was read.
-    #[serde(serialize_with = "named")]
-    files: HashMap<PathBuf, u64>,
+    /// How far each was read, by the hash of its path (`key`): which folders the user works in
+    /// isn't written down.
+    #[serde(rename = "read")]
+    files: HashMap<u64, u64>,
     /// Each message of the last days by the hash of its id, with when it came and what it took.
     /// A message is several records in a transcript, one for each of its blocks, and a session
     /// branched off another has its messages over again in its own.
     messages: HashMap<u64, (u32, [u32; 4])>,
 }
 
-/// The paths that can be written down; one that can't is read again from the start.
-fn named<S: Serializer>(files: &HashMap<PathBuf, u64>, s: S) -> Result<S::Ok, S::Error> {
-    s.collect_map(files.iter().filter_map(|(path, at)| Some((path.to_str()?, at))))
+/// What a transcript goes by in `Seen::files`.
+fn key(path: &Path) -> u64 {
+    crate::recap::hash(&path.to_string_lossy())
 }
 
 struct Store {
@@ -136,7 +137,7 @@ impl Seen {
         read || self.files.len() != had.len()
     }
 
-    fn read_in(&mut self, dir: &Path, from: u32, had: &HashMap<PathBuf, u64>, read: &mut bool) {
+    fn read_in(&mut self, dir: &Path, from: u32, had: &HashMap<u64, u64>, read: &mut bool) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
             if kind.is_dir() {
@@ -147,12 +148,12 @@ impl Seen {
                 if written.is_some_and(|t| t.as_secs() / 900 < u64::from(from)) {
                     continue;
                 }
-                let was = had.get(&path).copied();
+                let was = had.get(&key(&path)).copied();
                 // Shorter than it was, it is another one by now.
                 let at = was.filter(|at| *at <= meta.len()).unwrap_or(0);
                 let end = if meta.len() > at { self.read(&path, at).unwrap_or(at) } else { at };
                 *read |= was != Some(end);
-                self.files.insert(path, end);
+                self.files.insert(key(&path), end);
             }
         }
     }
@@ -161,6 +162,10 @@ impl Seen {
     fn forget(&mut self, before: u32) -> bool {
         let had = self.messages.len();
         self.messages.retain(|_, (when, _)| *when >= before);
+        // All of 190 days, read the first time, may have taken megabytes: they go back.
+        if self.messages.len() < self.messages.capacity() / 2 {
+            self.messages.shrink_to_fit();
+        }
         self.messages.len() != had
     }
 
@@ -321,7 +326,8 @@ mod tests {
         let text = serde_json::to_string(&kept).unwrap();
 
         let mut kept: Kept = serde_json::from_str(&text).unwrap();
-        assert_eq!(kept.seen.files[&main], before.len() as u64);
+        assert_eq!(kept.seen.files[&key(&main)], before.len() as u64);
+        assert!(!text.contains("clawd-pet-tokens-anew"), "{text}");
         std::fs::write(&main, before + &said("b", "2026-12-14T05:01:00Z", [5, 0, 0, 5])).unwrap();
         assert!(kept.seen.read_all(&dir, 0));
         // Only what came after was read: the message from before isn't there again.
@@ -340,6 +346,11 @@ mod tests {
         assert!(seen.forget(15));
         assert_eq!(seen.messages.keys().collect::<Vec<_>>(), [&2]);
         assert!(!seen.forget(15));
+        // What the many took goes back once they are gone.
+        seen.messages.extend((100..10_000).map(|id| (id, (0, [1; 4]))));
+        let big = seen.messages.capacity();
+        assert!(seen.forget(15));
+        assert!(seen.messages.capacity() < big / 10, "{}", seen.messages.capacity());
     }
 
     #[test]
