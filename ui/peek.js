@@ -107,7 +107,8 @@ export function peekKeys(e) {
     if (!turn) return;
     e.preventDefault();
     turn.click();
-    openers()[0]?.focus();
+    // A page with nothing to open keeps the focus on its row, for Escape to go back from.
+    (openers()[0] ?? focusOf(card.about))?.focus();
   }
 }
 

@@ -1255,14 +1255,17 @@ function drawStep(row, steps, m) {
   if (online(at)) [row.looked, row.first] = [steps, steps.indexOf(at)];
   // Only a row with something to it is a button: one alone is read out as what it says. One that
   // went online takes the focus all the same, for its card to come up with it (look); having
-  // no title, as the card says it, it says in full what it looked up to a screen reader.
+  // no title, as the card says it, it says in full what it looked up to a screen reader, as a
+  // group, since a label on a plain div may go unread.
   if (many || at.tries) {
     line.setAttribute("role", "button");
     line.tabIndex = 0;
+  } else if (online(at)) {
+    line.setAttribute("role", "group");
+    line.tabIndex = 0;
   } else {
     line.removeAttribute("role");
-    if (online(at)) line.tabIndex = 0;
-    else line.removeAttribute("tabindex");
+    line.removeAttribute("tabindex");
   }
   if (!many && online(at)) line.setAttribute("aria-label", [rowWords({ ...at, state }), about].filter(Boolean).join(" "));
   else line.removeAttribute("aria-label");
@@ -1281,6 +1284,7 @@ function drawStep(row, steps, m) {
     if (online(s)) {
       [one.looked, one.first] = [[s], 0];
       one.tabIndex = 0;
+      one.setAttribute("role", "group");
       one.setAttribute("aria-label", [rowWords(s), detailOf(s)].filter(Boolean).join(" "));
     }
   });
