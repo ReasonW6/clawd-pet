@@ -15,6 +15,11 @@
   --clawd-deep: #b05025;
   --bad: #c0392b;
   --paper: #fbf6ee;
+  /* What bubbles, cards and the menu are drawn on: a little light from above. */
+  --paper-top: #fffdf9;
+  --paper-bottom: #fff3e4;
+  /* The pixel shadow under what stands up. */
+  --drop: rgba(43, 43, 43, 0.14);
   font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
   font-size: 12px;
   color: var(--ink);
@@ -130,9 +135,10 @@ body {
   max-height: 100%;
   box-sizing: border-box;
   padding: 9px 14px;
-  background: var(--paper);
+  background: linear-gradient(var(--paper-top), var(--paper-bottom));
   border: 2px solid var(--ink);
   border-radius: 18px;
+  box-shadow: inset 0 1px 0 #fff;
   /* A filter rather than box-shadow, so the tail gets the shadow too. */
   filter: drop-shadow(2px 3px 0 rgba(0, 0, 0, 0.13));
   pointer-events: auto;
@@ -155,7 +161,7 @@ body {
   bottom: -16px;
   width: 20px;
   height: 18px;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 18'%3E%3Cpath d='M5 0V2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2V0Z' fill='%23fbf6ee'/%3E%3Cpath d='M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2' fill='none' stroke='%232b2b2b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 18'%3E%3Cpath d='M5 0V2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2V0Z' fill='%23fff3e4'/%3E%3Cpath d='M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2' fill='none' stroke='%232b2b2b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
     no-repeat;
 }
 
@@ -163,6 +169,7 @@ body {
 .below > #bubble::after {
   top: -16px;
   bottom: auto;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 18'%3E%3Cpath d='M5 0V2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2V0Z' fill='%23fffdf9'/%3E%3Cpath d='M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2' fill='none' stroke='%232b2b2b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   transform: scaleY(-1);
 }
 
@@ -528,18 +535,32 @@ body {
 
 .perm button {
   font: inherit;
-  padding: 4px 10px;
+  padding: 4px 11px;
   border: 2px solid var(--ink);
-  border-radius: 6px;
+  border-radius: 7px;
   background: #fff;
   cursor: pointer;
-  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.15);
+  box-shadow: 2px 2px 0 var(--drop);
+  transition:
+    background 0.15s,
+    transform 0.12s,
+    box-shadow 0.12s;
 }
 
+.perm button:where(:enabled:hover) {
+  background: #fff5ee;
+}
+
+/* Goes down into its shadow. */
 .perm button:active,
 .perm button.pressed {
   transform: translate(1px, 1px);
-  box-shadow: 1px 1px 0 rgba(0, 0, 0, 0.15);
+  box-shadow: 1px 1px 0 var(--drop);
+}
+
+.perm button:focus-visible {
+  outline: 2px solid var(--clawd);
+  outline-offset: 2px;
 }
 
 .perm button.allow {
@@ -547,8 +568,16 @@ body {
   color: #fff;
 }
 
+.perm button.allow:enabled:hover {
+  background: #9a4420;
+}
+
 .perm button.deny {
-  background: #f1f1f1;
+  background: #f5ede1;
+}
+
+.perm button.deny:enabled:hover {
+  background: #efe4d3;
 }
 
 /* Where to open Claude (pet.js, drawClaude): what it is for shows as words, not as code. */
@@ -693,9 +722,10 @@ body {
   scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  /* Room for the rows' shadows, which the scroll box would clip. */
-  margin: 0 -4px 8px;
+  gap: 6px;
+  /* Room for the rows' shadows, which the scroll box would clip, and on the right for its
+     scrollbar, so that the rows are as wide as the one to write in under them. */
+  margin: 0 -12px 8px -4px;
   padding: 1px 4px 3px;
 }
 
@@ -721,9 +751,9 @@ body {
   box-sizing: border-box;
   padding: 5px 8px;
   border: 2px solid var(--ink);
-  border-radius: 8px;
+  border-radius: 9px;
   background: #fff;
-  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.12);
+  box-shadow: 2px 2px 0 var(--drop);
   text-align: left;
   font: inherit;
   color: inherit;
@@ -731,7 +761,7 @@ body {
 }
 
 .ask .opt:hover {
-  background: #fff7f1;
+  background: #fff5ee;
 }
 
 .ask .opt.on {
@@ -889,7 +919,7 @@ body {
 }
 
 .ask .actions .back {
-  background: #f1f1f1;
+  background: #f5ede1;
 }
 
 .perm button:disabled {
@@ -908,10 +938,12 @@ body {
   flex-direction: column;
   min-width: 136px;
   padding: 5px;
-  background: var(--paper);
+  background: linear-gradient(var(--paper-top), var(--paper-bottom));
   border: 2px solid var(--ink);
   border-radius: 12px;
-  filter: drop-shadow(2px 3px 0 rgba(0, 0, 0, 0.13));
+  box-shadow:
+    2px 3px 0 var(--drop),
+    inset 0 1px 0 #fff;
   animation: menu-pop 0.12s ease-out;
 }
 
@@ -935,7 +967,7 @@ body {
   color: var(--ink);
   font: inherit;
   font-size: 12.5px;
-  line-height: 17px;
+  line-height: 18px;
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
@@ -972,7 +1004,7 @@ body {
 
 #menu .sep {
   margin: 4px 8px;
-  border-top: 2px dashed rgba(43, 43, 43, 0.16);
+  border-top: 1px dashed rgba(43, 43, 43, 0.22);
 }
 
 /* On its way out as the app quits (pet.js, farewell): only the pet itself. */
@@ -1153,95 +1185,81 @@ body.tight #quota-card {
   }
 }
 
-/* The details, over the pet's feet while the bars are hovered. */
+/* The details, over the bars while they are hovered: a card as the chat's are (.peek), put in its
+   place by pet.js. Nothing in it to click. */
 #quota-card {
-  position: absolute;
-  left: calc(8px + var(--off-left, 0px));
-  right: calc(8px + var(--off-right, 0px));
-  bottom: calc(38px + max(var(--below), var(--off-bottom, 0px)));
-  display: flex;
-  justify-content: center;
   pointer-events: none;
-  z-index: 2;
 }
 
-.qcard {
-  min-width: 186px;
-  padding: 8px 12px 7px;
-  background: var(--paper);
-  border: 2px solid var(--ink);
-  border-radius: 12px;
-  filter: drop-shadow(2px 3px 0 rgba(0, 0, 0, 0.13));
-  animation: pop 0.16s ease-out;
-  transform-origin: 50% 100%;
+#quota-card .paper {
+  width: 203px;
+  padding: 9px 10px 8px;
 }
 
 .qrow {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  line-height: 17px;
 }
 
-.qrow + .qrow,
 .qsub + .qrow {
-  margin-top: 6px;
-}
-
-.qname {
-  width: 3.4em;
-  font-weight: bold;
-}
-
-/* Twenty 4 px pixels with 1 px gaps. */
-.qbar {
-  position: relative;
-  flex: none;
-  width: 99px;
-  height: 6px;
-  background: rgba(43, 43, 43, 0.12);
-  -webkit-mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 5px);
-  mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 5px);
-}
-
-.qbar b {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: #257de0;
-}
-
-.qbar.hot b {
-  background: #f2a600;
-}
-
-.qbar.full b {
-  background: #dc3c3d;
-}
-
-.qbar.stale b {
-  background: #a8a8a8;
+  margin-top: 9px;
 }
 
 .qpct {
-  margin-left: auto;
-  font-weight: bold;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
 
+/* Twenty 8 px pixels with 1 px gaps. */
+.qbar {
+  width: 179px;
+  height: 7px;
+  margin: 3px 0 4px;
+  background: rgba(43, 43, 43, 0.1);
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 8px, transparent 8px 9px);
+  mask: repeating-linear-gradient(90deg, #000 0 8px, transparent 8px 9px);
+}
+
+/* Lighter along the top, as a pixel with the light on it. */
+.qbar i {
+  display: block;
+  max-width: 100%;
+  height: 100%;
+  background: #257de0;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.28);
+}
+
+.qbar.hot i {
+  background: #f2a600;
+}
+
+.qbar.full i {
+  background: #dc3c3d;
+}
+
+.qbar.stale i {
+  background: #a8a8a8;
+}
+
 .qsub {
-  /* By the bar: the name's 3.4em is in its own, bigger letters. */
-  margin: 1px 0 0 49px;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
   color: var(--muted);
   font-size: 11px;
+  line-height: 15px;
   white-space: nowrap;
 }
 
 .qfoot {
-  margin-top: 7px;
-  padding-top: 5px;
-  border-top: 1px dashed rgba(43, 43, 43, 0.2);
-  color: var(--muted);
-  font-size: 11px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(43, 43, 43, 0.18);
+  color: #8d8072;
+  font-size: 10.5px;
+  line-height: 14px;
 }
 
 .qfoot.stale {
@@ -1275,8 +1293,6 @@ body.tight #quota-card {
 }
 
 .msg {
-  --paper-top: #fffdf9;
-  --paper-bottom: #fff3e4;
   --sent-top: #f19b6e;
   --sent-bottom: #e17f50;
   position: absolute;
@@ -3320,7 +3336,7 @@ body.tight #quota-card {
   padding: 8px 10px 8px;
   border: 2px solid var(--ink);
   border-radius: 12px;
-  background: linear-gradient(#fffdf9, #fff6ea);
+  background: linear-gradient(var(--paper-top), var(--paper-bottom));
   box-shadow:
     2px 3px 0 rgba(0, 0, 0, 0.16),
     inset 0 1px 0 #fff;
@@ -3340,7 +3356,7 @@ body.tight #quota-card {
   height: 8px;
   border: solid var(--ink);
   border-width: 0 2px 2px 0;
-  background: #fff6ea;
+  background: var(--paper-bottom);
   transform: rotate(45deg);
 }
 
@@ -3348,7 +3364,7 @@ body.tight #quota-card {
   top: -6px;
   bottom: auto;
   border-width: 2px 0 0 2px;
-  background: #fffdf9;
+  background: var(--paper-top);
 }
 
 .peek .top {

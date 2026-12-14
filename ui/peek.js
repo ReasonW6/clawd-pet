@@ -162,13 +162,17 @@ export function placePeek(same = () => null) {
   const size = { width: innerWidth, height: innerHeight };
   const spot = cardSpot({ at, seen: shown(card.about), off: edges(), w, h, ...size });
   if (!spot) return drop();
-  const { x, above, edge, arrow } = spot;
-  card.el.classList.toggle("under", !above);
-  card.el.style.left = `${x}px`;
-  card.el.style.top = above ? "" : `${edge}px`;
-  card.el.style.bottom = above ? `${innerHeight - edge}px` : "";
-  card.el.style.setProperty("--at", `${arrow}px`);
-  card.el.style.setProperty("--gap", `${GAP}px`);
+  putCard(card.el, spot);
+}
+
+/** Puts a card (`.peek`) where `cardSpot` said. */
+export function putCard(box, { x, above, edge, arrow }) {
+  box.classList.toggle("under", !above);
+  box.style.left = `${x}px`;
+  box.style.top = above ? "" : `${edge}px`;
+  box.style.bottom = above ? `${innerHeight - edge}px` : "";
+  box.style.setProperty("--at", `${arrow}px`);
+  box.style.setProperty("--gap", `${GAP}px`);
 }
 
 /** Where a card `w` by `h` goes for a thing at `at` (a rect), seen only between `seen.top` and
