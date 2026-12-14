@@ -519,10 +519,16 @@ body {
   justify-content: flex-end;
 }
 
-/* The answers, kept together at the right. */
+/* The answers, together at the right: on lines of their own only when hotkeys too long for one
+   line are on them, and none of them broken in two. */
 .perm .answers {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
+}
+
+.perm .answers button {
   white-space: nowrap;
 }
 
@@ -588,10 +594,6 @@ body {
 
 .perm button.allow:enabled:hover {
   background: #9a4420;
-}
-
-.perm button.deny {
-  background: #fff;
 }
 
 /* Allowing from now on: between the two, with a little of the allow button's orange. */

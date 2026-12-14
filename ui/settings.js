@@ -3092,7 +3092,13 @@ function initRecap() {
   map.onpointerleave = () => tipOf(null);
   // From the keyboard: the day with the focus shows as the one under the cursor does, Enter or
   // Space opens it, and the arrows go a day up or down and a week left or right.
-  map.addEventListener("focusin", (e) => e.target.dataset.day && tipOf(e.target.dataset.day));
+  // The day with the focus is the one Tab comes back to, whether it got there by the keys or a click.
+  map.addEventListener("focusin", (e) => {
+    const { day } = e.target.dataset;
+    if (!day) return;
+    for (const c of heat.cells) c.el.tabIndex = c.el === e.target ? 0 : -1;
+    tipOf(day);
+  });
   map.addEventListener("focusout", (e) => !map.contains(e.relatedTarget) && tipOf(null));
   map.addEventListener("keydown", (e) => {
     const { day } = e.target.dataset;
@@ -3107,12 +3113,14 @@ function initRecap() {
     e.preventDefault();
     const to = heat.cells.find((c) => c.day === addDays(day, step));
     if (!to) return;
-    e.target.tabIndex = -1;
-    to.el.tabIndex = 0;
     to.el.focus();
   });
-  // The map scrolls away from under it.
-  document.querySelector("main").addEventListener("scroll", () => tipOf(null));
+  // The map scrolls away from under it; the card of the day with the keyboard's focus goes along,
+  // as a day only half in sight is scrolled to when the arrows get to it.
+  document.querySelector("main").addEventListener("scroll", () => {
+    const at = document.activeElement;
+    tipOf(map.contains(at) && at.matches(":focus-visible") ? at.dataset.day : null);
+  });
   document.querySelector('nav button[data-tab="recap"]').addEventListener("click", showRecap);
   listen("recap-open", (e) => {
     openRecapWeek(e.payload);
