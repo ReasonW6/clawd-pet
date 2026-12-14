@@ -24,6 +24,7 @@ mod server;
 mod store;
 mod sysmon;
 mod token;
+mod tokens;
 mod transcript;
 mod update;
 
@@ -100,23 +101,34 @@ const ROOM_STEP: f64 = 40.0;
 /// Not saved: the window starts without it.
 static EXTRA_ROOM: AtomicU64 = AtomicU64::new(0);
 
-/// How much wider than ROOM_WIDTH the room for bubbles is (logical px, as f64 bits), for a
-/// long reply in the chat, whose box gets wider as well. Not saved either.
-static EXTRA_WIDTH: AtomicU64 = AtomicU64::new(0);
-/// The most that gets to.
+/// How much more room than BUBBLE_SPACE and CHAT_SPACE, and how much wider than ROOM_WIDTH, the
+/// biggest box of a reply takes on the pet's screen (logical px, as f64 bits), from the page
+/// (`set_chat_room`). There all the time the chat is on, not made once a reply gets long: for
+/// a few frames after its window got bigger, the WebView still shows what was in it where it
+/// was from the corner, so the pet and the chat would jump. Room that nothing is drawn in costs
+/// next to nothing (docs/dev/window.md). Not saved either.
+static CHAT_ROOM: AtomicU64 = AtomicU64::new(0);
+static CHAT_WIDTH: AtomicU64 = AtomicU64::new(0);
+/// The most the width gets to.
 const EXTRA_WIDTH_MAX: f64 = 1000.0;
 
 fn extra_room() -> f64 {
     f64::from_bits(EXTRA_ROOM.load(Ordering::SeqCst))
 }
 
-fn extra_width() -> f64 {
-    f64::from_bits(EXTRA_WIDTH.load(Ordering::SeqCst))
+/// The room the window starts with, which its place is saved for.
+fn start_room(cfg: &Config) -> f64 {
+    BUBBLE_SPACE + if cfg.ai.enabled { CHAT_SPACE } else { 0.0 }
 }
 
-/// The room for bubbles above the pet, and under its status line, before it grows.
+/// The room for bubbles above the pet, and under its status line, before it grows for a tall one.
 fn base_room(cfg: &Config) -> f64 {
-    BUBBLE_SPACE + if cfg.ai.enabled { CHAT_SPACE } else { 0.0 }
+    start_room(cfg) + if cfg.ai.enabled { f64::from_bits(CHAT_ROOM.load(Ordering::SeqCst)) } else { 0.0 }
+}
+
+/// How wide the room for bubbles is.
+fn room_width(cfg: &Config) -> f64 {
+    ROOM_WIDTH + if cfg.ai.enabled { f64::from_bits(CHAT_WIDTH.load(Ordering::SeqCst)) } else { 0.0 }
 }
 
 /// The room for bubbles above the pet, and under its status line.
@@ -144,6 +156,18 @@ fn grown(now: f64, need: f64, base: f64, most: f64) -> f64 {
     }
 }
 
+/// How much more room than it starts with the chat gets for boxes up to `high`: in whole steps,
+/// so that it comes to whole physical pixels at any scale, and the pet is saved where it is.
+fn heightened(high: f64) -> f64 {
+    let more = high - BUBBLE_SPACE - CHAT_SPACE;
+    // Not -0.0, as above.
+    if more > 0.0 {
+        ((more / ROOM_STEP).ceil() * ROOM_STEP).min(EXTRA_MAX)
+    } else {
+        0.0
+    }
+}
+
 /// How much wider than ROOM_WIDTH the room for bubbles gets for one that takes `wide` across.
 fn widened(wide: f64) -> f64 {
     // Not -0.0, as above.
@@ -165,7 +189,7 @@ fn window_width(cfg: &Config, room: f64) -> f64 {
 
 /// From the top: the room for bubbles, the pet, its status line, the room again.
 fn window_size(cfg: &Config) -> LogicalSize<f64> {
-    LogicalSize::new(window_width(cfg, ROOM_WIDTH + extra_width()), 2.0 * bubble_room(cfg) + cfg.size as f64 + LABEL_SPACE)
+    LogicalSize::new(window_width(cfg, room_width(cfg)), 2.0 * bubble_room(cfg) + cfg.size as f64 + LABEL_SPACE)
 }
 
 /// What the window's layout hangs on, copied out of the config (logical px).
@@ -773,6 +797,12 @@ fn recap_card(week: String) {
     recap::card_shown(&week);
 }
 
+/// The tokens Claude Code used (`tokens::snapshot`). Off the main thread: it may read for a while.
+#[tauri::command(async)]
+fn tokens_get() -> serde_json::Value {
+    tokens::snapshot()
+}
+
 /// The weekly card was clicked: the settings open on that week's recap.
 #[tauri::command]
 fn recap_open(week: String, app: AppHandle) {
@@ -1213,6 +1243,7 @@ fn resize_anchored(w: &WebviewWindow, old: &Config, new: &Config) {
 
 /// From one window size and layout to another, the pet's bottom-center staying put.
 fn move_anchored(w: &WebviewWindow, old: (LogicalSize<f64>, Layout), new: (LogicalSize<f64>, Layout)) {
+    edges::widened((new.0.width - old.0.width) / 2.0);
     let scale = w.scale_factor().unwrap_or(1.0);
     if let Ok(pos) = w.outer_position() {
         let x = pos.x + half_shift(old.0.width, new.0.width, scale);
@@ -1220,6 +1251,7 @@ fn move_anchored(w: &WebviewWindow, old: (LogicalSize<f64>, Layout), new: (Logic
         w.set_size(new.0).or_log("resize the window");
         w.set_position(PhysicalPosition::new(x, y.round() as i32)).or_log("move the resized window");
     }
+    edges::resized(w);
 }
 
 /// How far right (physical px) the window's left edge goes for its middle to stay put, from
@@ -1232,11 +1264,10 @@ fn half_shift(from: f64, to: f64, scale: f64) -> i32 {
 }
 
 /// From the page: the room the bubble on show takes above the pet (`px`, logical, 0 for
-/// none), and across (`wide`, for a chat with a long reply in it, 0 otherwise). The room for
-/// bubbles grows for one taller than it, as far as the screen shows (`grown`), or wider, and
-/// goes back once it's gone. The pet stays where it is.
+/// none). The room for bubbles grows for one taller than it, as far as the screen shows
+/// (`grown`), and goes back once it's gone. The pet stays where it is.
 #[tauri::command]
-fn set_bubble_need(px: f64, wide: f64, window: WebviewWindow, state: State<'_, AppState>) {
+fn set_bubble_need(px: f64, window: WebviewWindow, state: State<'_, AppState>) {
     // Not while the pet is dragged: the system's move loop goes on from the window's rect
     // as it was, and would cut it short or let the pet jump. The page asks again when
     // it's dropped.
@@ -1250,16 +1281,29 @@ fn set_bubble_need(px: f64, wide: f64, window: WebviewWindow, state: State<'_, A
     let most =
         edges::work_span(&window).map_or(f64::INFINITY, |(top, bottom)| (old.room - top).max(bottom - old.room - old.size - LABEL_SPACE));
     let extra = grown(extra_room(), px, base_room(&cfg), most);
-    let wider = widened(wide);
     let before = window_size(&cfg);
-    let same = EXTRA_ROOM.swap(extra.to_bits(), Ordering::SeqCst) == extra.to_bits();
-    if EXTRA_WIDTH.swap(wider.to_bits(), Ordering::SeqCst) == wider.to_bits() && same {
+    if EXTRA_ROOM.swap(extra.to_bits(), Ordering::SeqCst) != extra.to_bits() {
+        move_anchored(&window, (before, old), (window_size(&cfg), Layout::of(&cfg)));
+    }
+}
+
+/// From the page: the room the biggest box of a reply takes on this screen (logical px), above
+/// the pet and across. The page says so as it starts and on another screen, whether or not the
+/// chat is on: the window has that room only while it is. The pet stays where it is.
+#[tauri::command]
+fn set_chat_room(high: f64, wide: f64, window: WebviewWindow, state: State<'_, AppState>) {
+    // As above.
+    if state.dragging.load(Ordering::SeqCst) {
         return;
     }
+    let cfg = state.config.locked().clone();
+    let before = (window_size(&cfg), Layout::of(&cfg));
+    CHAT_ROOM.store(heightened(high).to_bits(), Ordering::SeqCst);
+    CHAT_WIDTH.store(widened(wide).to_bits(), Ordering::SeqCst);
     let after = window_size(&cfg);
-    edges::widened((after.width - before.width) / 2.0);
-    move_anchored(&window, (before, old), (after, Layout::of(&cfg)));
-    edges::resized(&window);
+    if after != before.0 {
+        move_anchored(&window, before, (after, Layout::of(&cfg)));
+    }
 }
 
 fn place_initially(w: &WebviewWindow, cfg: &Config) {
@@ -1484,6 +1528,7 @@ fn main() {
             menu_items,
             menu_pick,
             set_bubble_need,
+            set_chat_room,
             hooks_installed,
             hooks_set,
             quota_get,
@@ -1532,6 +1577,7 @@ fn main() {
             recap_get,
             recap_card,
             recap_open,
+            tokens_get,
             collection::collection_known,
             collection::collection_seen,
             collection::collection_cheered,
@@ -1570,6 +1616,7 @@ fn main() {
             quota::refresh_relay();
             collection::load(data_dir.join("collection.json"));
             recap::load(data_dir.join("recap.json"));
+            tokens::load(data_dir.join("tokens.json"));
             let shared = Arc::new(Shared::default());
             shared.bubbles.store(cfg.bubbles, Ordering::SeqCst);
             transcript::show_replies(cfg.replies);
@@ -1637,11 +1684,11 @@ fn main() {
                 let st = window.state::<AppState>();
                 let scale = window.scale_factor().unwrap_or(1.0);
                 let mut cfg = st.config.locked();
-                // Where it would be without the room grown for a tall or a wide bubble, which
-                // the window starts without.
+                // Where it would be without the room for the chat's bigger boxes and a tall
+                // bubble, which the window starts without.
                 let width = window_width(&cfg, ROOM_WIDTH);
                 cfg.x = Some(p.x + half_shift(window_size(&cfg).width, width, scale));
-                cfg.y = Some(p.y + (extra_room() * scale).round() as i32);
+                cfg.y = Some(p.y + ((bubble_room(&cfg) - start_room(&cfg)) * scale).round() as i32);
                 cfg.width = Some(width);
                 st.dirty.store(true, Ordering::SeqCst);
             }
@@ -1688,6 +1735,22 @@ mod tests {
         let cfg = Config::default();
         let (size, width) = (cfg.size as f64, window_width(&cfg, ROOM_WIDTH + 500.0));
         assert_eq!(width / 2.0 + BODY_SHARE * size / 2.0, ROOM_WIDTH + 500.0);
+    }
+
+    #[test]
+    fn the_chat_has_room_for_its_biggest_box_in_whole_pixels() {
+        let start = BUBBLE_SPACE + CHAT_SPACE;
+        for none in [0.0, 200.0, start, f64::NAN] {
+            assert_eq!(heightened(none).to_bits(), 0.0f64.to_bits());
+        }
+        assert_eq!(heightened(start + 1.0), ROOM_STEP);
+        assert_eq!(heightened(f64::INFINITY), EXTRA_MAX);
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
+            for high in [466.0, 568.0, 910.0, 1404.0] {
+                assert!(start + heightened(high) >= high);
+                assert_eq!((heightened(high) * scale).fract(), 0.0, "{scale} {high}");
+            }
+        }
     }
 
     #[test]

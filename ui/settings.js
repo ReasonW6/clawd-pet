@@ -2579,6 +2579,13 @@ const SHADES = [10, 25, 45];
 
 let recap = { days: {} };
 let recapView = "week";
+/** What the heat map is of: time at work ("busy"), or the tokens used ("tokens"). */
+let recapBy = "busy";
+/** tokens.js, once it is needed. */
+let tokenKit = null;
+/** The tokens used by day and hour, as tokens.js has them, with the steps from one shade to the
+ *  next; null until they have been counted. */
+let tokens = null;
 /** The first day of the period shown, "YYYY-MM-DD". */
 let recapStart = null;
 
@@ -2661,6 +2668,21 @@ async function showRecap() {
   $("recap-nohooks").hidden = await invoke("hooks_installed");
   if (recap.open != null) openRecapWeek(recap.open);
   drawRecap();
+  if (recapBy === "tokens") countTokens();
+}
+
+/** Has the backend count the tokens used up to now, which takes a while the first time, and
+ *  shows them. */
+async function countTokens() {
+  try {
+    tokenKit ??= await import("./tokens.js");
+    const { days, first } = tokenKit.daysOf((await invoke("tokens_get")).slots);
+    tokens = { days, first, steps: tokenKit.stepsOf(days) };
+  } catch (e) {
+    if (!tokens) $("recap-heat").textContent = `没能数出来：${e}`;
+    return;
+  }
+  if (recapBy === "tokens") drawRecap();
 }
 
 /** From the weekly card: that week. */
@@ -2678,15 +2700,36 @@ function drawRecap() {
   const days = periodDays(recapView, recapStart);
   const data = days.map((d) => recap.days[d] || null);
   const end = days.at(-1);
-  const earliest = Object.keys(recap.days).sort()[0] || today;
+  const known = [Object.keys(recap.days).sort()[0], recapBy === "tokens" && tokens?.first?.day];
+  const earliest = known.filter(Boolean).sort()[0] || today;
   $("recap-prev").disabled = recapStart <= earliest;
   $("recap-next").disabled = end >= today;
   $("recap-range").textContent = rangeText(days, today);
   drawStats(days, data);
-  $("recap-when-title").textContent = recapView === "day" ? "每个钟头忙了多久" : "什么时候在忙";
-  if (recapView === "day") drawHours(days[0], data[0], today);
-  else drawHeat(days, data, today);
+  drawWhen(days, today);
   drawProjects(data);
+}
+
+/** The heat map of the days on show, or of one day a bar for each hour; under it, what its
+ *  shades and marks stand for. */
+function drawWhen(days, today) {
+  const byTokens = recapBy === "tokens";
+  const titles = byTokens ? ["每个钟头用了多少 token", "什么时候用了多少 token"] : ["每个钟头忙了多久", "什么时候在忙"];
+  $("recap-when-title").textContent = titles[recapView === "day" ? 0 : 1];
+  $("recap-tokens-note").hidden = !byTokens;
+  const waiting = byTokens && !tokens;
+  $("recap-sum").hidden = !byTokens || waiting;
+  $("recap-legend").hidden = waiting;
+  if (waiting) {
+    $("recap-heat").className = "recap-waiting";
+    $("recap-heat").textContent = "正在翻 Claude Code 的对话记录，第一次要等几秒…";
+    return;
+  }
+  if (byTokens) drawSum(days);
+  const at = byTokens ? tokensAt(days) : busyAt;
+  if (recapView === "day") drawHours(days[0], today, at);
+  else drawHeat(days, today, at);
+  drawLegend(byTokens);
 }
 
 function rangeText(days, today) {
@@ -2756,12 +2799,79 @@ function shade(secs) {
   return `l${1 + SHADES.filter((x) => m >= x).length}`;
 }
 
-function cellTitle(day, h, d) {
+/** "2026年12月14日 周一 14:00–15:00". */
+function hourText(day, h) {
   const span = `${String(h).padStart(2, "0")}:00–${String((h + 1) % 24).padStart(2, "0")}:00`;
-  const when = `${longDay(day)} 周${WEEKDAYS[weekday(day)]} ${span}`;
-  if (!d || !(d.seen & (1 << h))) return `${when}\n没开着`;
+  return `${longDay(day)} 周${WEEKDAYS[weekday(day)]} ${span}`;
+}
+
+/** What hour `h` of `day` shows: its shade (or "none", with nothing known of it), how high its
+ *  bar is in steps of 12, and what it says with the cursor on it; `did`: tasks were done in it,
+ *  `note`: what is over its bar. Here, how long it was busy. */
+function busyAt(day, h) {
+  const d = recap.days[day];
+  if (!d || !(d.seen & (1 << h))) return { shade: "none", text: "没开着" };
   const m = Math.round(d.busy[h] / 60);
-  return `${when}\n${m ? `忙了 ${m} 分钟` : "没在忙"}${d.done[h] ? ` · 搞定 ${d.done[h]} 个` : ""}`;
+  return {
+    shade: shade(d.busy[h]),
+    // In 5-minute steps, so the bars keep to a pixel grid.
+    high: Math.ceil(d.busy[h] / 300),
+    did: d.done[h] > 0,
+    note: d.done[h] || "",
+    text: `${m ? `忙了 ${m} 分钟` : "没在忙"}${d.done[h] ? ` · 搞定 ${d.done[h]} 个` : ""}`,
+  };
+}
+
+/** The same for the tokens used: the bars of `days` as high as they are to the highest. */
+function tokensAt(days) {
+  const { countText, shadeOf } = tokenKit;
+  const order = (h) => RECAP_HOURS.indexOf(h);
+  const most = Math.max(1, ...days.flatMap((day) => (tokens.days.get(day) ?? []).map((t) => t?.all ?? 0)));
+  return (day, h) => {
+    const { first } = tokens;
+    if (!first || day < first.day || (day === first.day && order(h) < order(first.hour))) return { shade: "none", text: "没有记录" };
+    const t = tokens.days.get(day)?.[h];
+    if (!t?.all) return { shade: "l0", high: 0, text: "没用 token" };
+    return {
+      shade: `l${shadeOf(t.all, tokens.steps)}`,
+      high: Math.max(1, Math.round((t.all / most) * 12)),
+      note: t.all === most ? countText(most) : "",
+      text: `用了 ${countText(t.all)} token\n${tokenParts(t)}`,
+    };
+  };
+}
+
+/** What `t` tokens were. */
+function tokenParts(t) {
+  const parts = [["输出", t.back], ["新输入", t.sent], ["写缓存", t.written], ["读缓存", t.read]];
+  return parts.map(([name, n]) => `${name} ${tokenKit.countText(n)}`).join(" · ");
+}
+
+/** Over the heat map: the tokens of all the days on show. */
+function drawSum(days) {
+  const sum = tokenKit.sumOf(days.flatMap((day) => tokens.days.get(day) ?? []));
+  const box = $("recap-sum");
+  if (!sum.all) return (box.textContent = "这段时间没用 token");
+  box.replaceChildren("一共 ", el("b", "", tokenKit.countText(sum.all)), " token", el("small", "", tokenParts(sum)));
+}
+
+/** Under the heat map: every shade and mark there is on it, and what it stands for. */
+function drawLegend(byTokens) {
+  const cell = (cls) => el("i", `cell ${cls}`);
+  const item = (...parts) => {
+    const box = el("span");
+    box.append(...parts);
+    return box;
+  };
+  const { texts, unit } = byTokens ? tokenKit.stepTexts(tokens.steps) : { texts: [`<${SHADES[0]}`, `${SHADES[0]}–${SHADES[1]}`, `${SHADES[1]}–${SHADES[2]}`, `${SHADES[2]}+`], unit: "分钟" };
+  const scale = item(...texts.flatMap((text, i) => [cell(`l${i + 1}`), i < 3 ? text : `${text} ${unit}`]));
+  scale.className = "scale";
+  const items = [item(cell("none"), byTokens ? "没有记录" : "没开着"), item(cell("l0"), byTokens ? "没用" : "没在忙"), scale];
+  // Where the tasks done in an hour are on it: a dot in its cell (a month's are too small for
+  // one), or how many over its bar.
+  if (!byTokens && recapView === "week") items.push(item(cell("l2 did"), "搞定了任务"));
+  if (!byTokens && recapView === "day") items.push(item(el("b", "n", "2"), "搞定的任务数"));
+  $("recap-legend").replaceChildren(...items);
 }
 
 /** Whether hour `h` of `day` is still to come. */
@@ -2772,15 +2882,14 @@ function ahead(day, h, today) {
   return RECAP_HOURS.indexOf(h) > RECAP_HOURS.indexOf(now.getHours());
 }
 
-/** A week or a month: a row for each day, a cell for each hour. */
-function drawHeat(days, data, today) {
+/** A week or a month: a row for each day, a cell for each hour, with what `at` has for it. */
+function drawHeat(days, today, at) {
   const box = $("recap-heat");
   box.innerHTML = "";
   box.className = `heat ${recapView}`;
   box.append(el("span"));
   for (const h of RECAP_HOURS) box.append(el("span", "hour", h % 3 ? "" : String(h)));
-  days.forEach((day, i) => {
-    const d = data[i];
+  for (const day of days) {
     const name = el("span", "day");
     const w = weekday(day);
     name.innerHTML = recapView === "week" ? `周${WEEKDAYS[w]}<small>${parseDay(day).getDate()}</small>` : `${parseDay(day).getDate()}<small>周${WEEKDAYS[w]}</small>`;
@@ -2790,32 +2899,38 @@ function drawHeat(days, data, today) {
     for (const h of RECAP_HOURS) {
       const cell = el("i", "cell");
       if (ahead(day, h, today)) cell.classList.add("ahead");
-      else if (!d || !(d.seen & (1 << h))) cell.classList.add("none");
-      else cell.classList.add(shade(d.busy[h]));
-      if (d?.done[h]) cell.classList.add("did");
-      if (!cell.classList.contains("ahead")) cell.title = cellTitle(day, h, d);
+      else {
+        const { shade, did, text } = at(day, h);
+        cell.classList.add(shade);
+        cell.classList.toggle("did", Boolean(did));
+        cell.title = `${hourText(day, h)}\n${text}`;
+      }
       box.append(cell);
     }
-  });
+  }
 }
 
-/** One day: a bar for each hour, how many minutes of it were busy, with the tasks done in it. */
-function drawHours(day, d, today) {
+/** One day: a bar for each hour, with what `at` has for it. */
+function drawHours(day, today, at) {
   const box = $("recap-heat");
   box.innerHTML = "";
   box.className = "hours";
   for (const h of RECAP_HOURS) {
     const col = el("div", "col");
     const bar = el("i", "bar");
+    let note = "";
     if (ahead(day, h, today)) col.classList.add("ahead");
-    else if (!d || !(d.seen & (1 << h))) col.classList.add("none");
     else {
-      // In 5-minute steps, so the bars keep to a pixel grid.
-      bar.style.setProperty("--h", Math.ceil(d.busy[h] / 300));
-      bar.classList.add(shade(d.busy[h]));
-      col.title = cellTitle(day, h, d);
+      const a = at(day, h);
+      if (a.shade === "none") col.classList.add("none");
+      else {
+        bar.style.setProperty("--h", a.high);
+        bar.classList.add(a.shade);
+        note = a.note ?? "";
+      }
+      col.title = `${hourText(day, h)}\n${a.text}`;
     }
-    col.append(el("span", "n", d?.done[h] ? String(d.done[h]) : ""), bar, el("span", "hour", h % 3 ? "" : String(h)));
+    col.append(el("span", "n", String(note)), bar, el("span", "hour", h % 3 ? "" : String(h)));
     box.append(col);
   }
 }
@@ -2870,6 +2985,13 @@ function initRecap() {
       recapView = radio.value;
       recapStart = periodStart(recapView, days.includes(today) ? today : days[0]);
       drawRecap();
+    };
+  }
+  for (const radio of document.querySelectorAll("input[name=recap-by]")) {
+    radio.onchange = () => {
+      recapBy = radio.value;
+      drawRecap();
+      if (recapBy === "tokens") countTokens();
     };
   }
   $("recap-prev").onclick = () => {

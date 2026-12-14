@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { turnsOf, cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, grouped, partsOf, answerIn } = await import("../ui/thread.js");
+const { turnsOf, cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, grouped, partsOf, answerIn, quotesOf, tidy } = await import("../ui/thread.js");
 
 const asks = (m) => m.kind === "me";
 const me = (n) => ({ kind: "me", n });
@@ -273,4 +273,15 @@ test("steps of a kind in a row are one, unless something was said in between", (
   assert.deepEqual(laid("再查查看", [step("search", 0), step("search", 3)]), ["search×1", "再查查", "search×1", "看"]);
   // Each request that went wrong tells of its own tries.
   assert.deepEqual(laid("", [step("retry", 0), step("round", 0), step("retry", 0)]), ["retry×1", "retry×1"]);
+});
+
+test("only the words quoted are taken out of what a message was given", () => {
+  const files = [{ kind: "quote", quote: "第一句" }, { kind: "text", name: "a.txt" }, { kind: "quote", quote: "第二句\n还有一行" }];
+  assert.deepEqual(quotesOf(files), ["第一句", "第二句\n还有一行"]);
+  assert.deepEqual(quotesOf([]), []);
+});
+
+test("text out of the page has no stray spaces or blank lines", () => {
+  assert.equal(tidy("\n\n一行  \n\n\n\n二\u00a0行\t\n  缩进\n"), "一行\n\n二 行\n  缩进");
+  assert.equal(tidy(" \n "), "");
 });

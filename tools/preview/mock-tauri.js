@@ -73,6 +73,7 @@
     collection_seen: () => null,
     collection_get: () => ({ since: Date.now() - 864e5 * 30, visited: 0, seen: {} }),
     recap_get: () => ({ days: {}, cardWeek: "", open: null }),
+    tokens_get: () => ({ slots: [] }),
     memory_get: () => ({ met: false, known: 0, days: 0, chats: 0, tasks: 0, milestones: [], notes: [], lastDream: "", lastTidied: 0, portrait: "", portraitDay: "", undo: null }),
     ai_usage: () => ({ month: "", sent: 0, cached: 0, back: 0, kinds: {} }),
     // The real lists are static data in ai.rs, which needs Tauri to build: one made-up

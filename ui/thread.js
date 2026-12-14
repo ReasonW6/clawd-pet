@@ -245,3 +245,15 @@ export function answerIn(parts, ended) {
   const i = parts.findLastIndex((p) => p.text);
   return ended || i === parts.length - 1 ? i : -1;
 }
+
+/** The words quoted with a message, out of all it was given (`files`, files.js). */
+export const quotesOf = (files) => files.filter((f) => f.kind === "quote").map((f) => f.quote);
+
+/** Text out of the page as it is to be read elsewhere: no spaces at the ends of lines, nor more
+ *  than one blank line in a row, or any around it. */
+export const tidy = (text) =>
+  text
+    .replace(/\u00a0/g, " ")
+    .replace(/[ \t]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();

@@ -33,10 +33,12 @@ import {
   startChat,
   chatRects,
   cursorOut,
-  chatNeed,
+  chatRoom,
   takeFiles,
+  chatMenu,
   END_NAMES,
 } from "./chat.js";
+import { pickedWords, placePick } from "./quote.js";
 import {
   QUOTA_STALE_MS,
   QUOTA_HIDE_MS,
@@ -1963,10 +1965,12 @@ function pickSide(el, need) {
 
 // A bubble taller than the room for it (a long question, a long command) is shown whole:
 // the room grows for it, above the pet and under its status line alike, and goes back
-// once it's gone; for a long reply in the chat, whose box gets bigger (chat.js), it grows
-// wider too. The page says how much room there is to be; how much the room grows by, in what
-// steps and up to where, is for main.rs (`set_bubble_need`), which knows the room and where
-// the screen ends. The pet stays where it is.
+// once it's gone. The page says how much room there is to be; how much the room grows by, in
+// what steps and up to where, is for main.rs (`set_bubble_need`), which knows the room and
+// where the screen ends. The pet stays where it is.
+//
+// The chat's replies get bigger boxes as they go (chat.js), but the room for those is there
+// from the start (`set_chat_room`): the pet and the chat jump for a moment as the window grows.
 
 /** Above the pet the bubble's tail and margins take this much, and the drawing may start
  *  at the sprite's top. */
@@ -1974,17 +1978,23 @@ const BUBBLE_MARGIN = 22;
 /** The room last asked for, so as not to ask again for the same; null after the window
  *  changed (a new size or config, a move near an edge), when the answer may be another. */
 let roomAsked = null;
+/** The room for the chat last told of. */
+let chatRoomTold = "";
 
 function growRoom() {
   // Not while it's dragged: the system's move loop goes by the window's rect as it was,
   // and the most room there is changes with where the pet is (`onDragEnd` asks again).
   if (dragging) return;
-  const { high, wide } = chatNeed();
-  const px = Math.max(bubble.hidden ? 0 : Math.ceil(bubbleHeight() + BUBBLE_MARGIN), high && high + BUBBLE_MARGIN);
-  const need = `${px}x${wide}`;
-  if (need === roomAsked) return;
-  roomAsked = need;
-  invoke("set_bubble_need", { px, wide });
+  // Another only on another screen.
+  const { high, wide } = chatRoom();
+  if (`${high}x${wide}` !== chatRoomTold) {
+    chatRoomTold = `${high}x${wide}`;
+    invoke("set_chat_room", { high: high + BUBBLE_MARGIN, wide });
+  }
+  const px = bubble.hidden ? 0 : Math.ceil(bubbleHeight() + BUBBLE_MARGIN);
+  if (px === roomAsked) return;
+  roomAsked = px;
+  invoke("set_bubble_need", { px });
 }
 
 /** The bubble's height with all it has in it, however little room it has now. */
@@ -2241,15 +2251,23 @@ document.addEventListener("contextmenu", (e) => {
   // Opened from the keyboard (the menu key, Shift+F10), nothing was pressed: what has it now.
   const was = focusAtPress ?? document.activeElement;
   focusAtPress = null;
-  if (e.target.closest("#chat .msg")) return; // copy and paste in the chat
+  if (e.target.closest("#chat textarea")) return; // paste and the like, the system's own
   e.preventDefault();
-  if (!e.target.closest("#menu")) openMenu(e.clientX, e.clientY, was);
+  if (e.target.closest("#menu")) return;
+  if (!e.target.closest("#chat .msg")) return openMenu(e.clientX, e.clientY, was);
+  // On a bubble of the chat: what to do with what it says.
+  const items = chatMenu(e.target, pickedWords() || wordsAtPress, { x: e.clientX, y: e.clientY });
+  if (!items.length) return;
+  menuSeq++;
+  showMenu(e.clientX, e.clientY, was, items);
+  placePick();
 });
 
 // ---------------------------------------------------------------- menu
 
 // The pet's own menu, drawn like its bubbles rather than the system's: the same items as
-// the tray's (main.rs, `menu_items`), picked through `menu_pick`.
+// the tray's (main.rs, `menu_items`), picked through `menu_pick`. One on a bubble of the chat
+// looks the same, with what to do with its words (chat.js, chatMenu).
 /** Counts the menus opened and closed, so that items coming back late open nothing. */
 let menuSeq = 0;
 /** Where it was opened, for placing it again when the window's part on screen changes. */
@@ -2260,12 +2278,19 @@ let menuReturn = null;
 /** What had the focus as the right button went down: the press itself moves it off the
  *  chat's box (to the page, the pet not taking the focus), before the menu opens. */
 let focusAtPress = null;
+/** The words picked in the chat then, which the press may have let go of. */
+let wordsAtPress = "";
 
-/** `was`: what had the focus before the click that opens it. */
+/** The pet's own menu. `was`: what had the focus before the click that opens it. */
 async function openMenu(x, y, was = document.activeElement) {
   const seq = ++menuSeq;
   const items = await invoke("menu_items");
   if (seq !== menuSeq || leaving) return;
+  showMenu(x, y, was, items.map((item) => item && { text: item.text, act: () => invoke("menu_pick", { id: item.id }) }));
+}
+
+/** A menu of `items`, `{ text, act }` each, null for a line between them. */
+function showMenu(x, y, was, items) {
   if (menuEl.hidden) menuReturn = was && was !== document.body && !menuEl.contains(was) ? was : null;
   menuEl.innerHTML = "";
   for (const item of items) {
@@ -2277,7 +2302,7 @@ async function openMenu(x, y, was = document.activeElement) {
     b.setAttribute("role", "menuitem");
     b.onclick = () => {
       closeMenu(true);
-      invoke("menu_pick", { id: item.id });
+      item.act();
     };
     menuEl.append(b);
   }
@@ -2328,6 +2353,7 @@ document.addEventListener(
     if (e.target.closest("#menu")) return;
     // Right-clicked again with the menu open, what it would have given back.
     if (e.button === 2) focusAtPress = menuEl.hidden ? document.activeElement : menuReturn;
+    wordsAtPress = e.button === 2 ? pickedWords() : "";
     closeMenu();
   },
   true,
@@ -2529,7 +2555,6 @@ const pet = {
   queueHitRects,
   pickSide,
   chatHeight,
-  growRoom,
   askClaude,
   askingClaude: () => Boolean(claudeCard()),
   /** A chat opens: it is up, and leaves what it was doing. */

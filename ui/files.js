@@ -1,8 +1,9 @@
 // The files the user gives the chat (chat.js), as little chips with their names: in the box
 // for the next message, where each can be taken out again, and on the message they went
-// with. What is in them stays in the backend (ai/files.rs). No page state in here.
+// with. What is in them stays in the backend (ai/files.rs). Words quoted from the chat
+// (quote.js) go along with them, as `{ kind: "quote", quote }`. No page state in here.
 
-import { el } from "./util.js";
+import { el, pix } from "./util.js";
 import { art } from "./steps.js";
 
 /** Whether `text` may have the path of a file or a folder in it, for the backend to look. */
@@ -37,12 +38,41 @@ const SHOWN = new WeakSet();
 
 const DRAWN = { text: "doc", picture: "picture", pdf: "pdf", folder: "folder" };
 
+/** The button that takes `f` out again. */
+function dropButton(f, drop, title) {
+  const x = el("button", "drop", "×");
+  x.title = title;
+  // As on the copy button: the focus stays in the box.
+  x.addEventListener("mousedown", (e) => e.preventDefault());
+  x.onclick = (e) => {
+    e.stopPropagation();
+    drop(f);
+  };
+  return x;
+}
+
+/** Words quoted: the start of them, all of them in the tooltip. */
+function quoteChip(f, drop) {
+  const chip = el("span", "chip quote");
+  chip.classList.toggle("fresh", !SHOWN.has(f));
+  SHOWN.add(f);
+  chip.innerHTML = pix("quote");
+  chip.append(el("span", "words", f.quote.replace(/\s+/g, " ")));
+  chip.title = f.quote.length > 600 ? `${f.quote.slice(0, 600)}…` : f.quote;
+  if (drop) chip.append(dropButton(f, drop, "不引用了"));
+  return chip;
+}
+
 /** The chips for `files`; null when there are none. `drop`, if they can be taken out: called
  *  with the one that was. */
 export function chips(files, drop = null) {
   if (!files.length) return null;
   const box = el("div", "files");
   for (const f of files) {
+    if (f.kind === "quote") {
+      box.append(quoteChip(f, drop));
+      continue;
+    }
     const chip = el("span", "chip");
     // Pops in once, not each time the row is drawn again.
     chip.classList.toggle("fresh", !SHOWN.has(f));
@@ -62,17 +92,7 @@ export function chips(files, drop = null) {
       name.ariaLabel = `看图：${f.name}`;
     } else chip.title = [f.path, f.error].filter(Boolean).join("\n");
     chip.append(name, el("small", "", about(f)));
-    if (drop) {
-      const x = el("button", "drop", "×");
-      x.title = "不给它看了";
-      // As on the copy button: the focus stays in the box.
-      x.addEventListener("mousedown", (e) => e.preventDefault());
-      x.onclick = (e) => {
-        e.stopPropagation();
-        drop(f);
-      };
-      chip.append(x);
-    }
+    if (drop) chip.append(dropButton(f, drop, "不给它看了"));
     box.append(chip);
   }
   return box;

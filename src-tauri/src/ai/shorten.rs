@@ -50,13 +50,18 @@ pub async fn shorten(t: &Target, chat: &[Turn]) -> Result<Option<Vec<Turn>>, Fai
     let Some((asked, before)) = chat.split_last() else { return Ok(None) };
     let (head, middle, tail) = split(&asked.text);
     let question = format!("{head}{}{tail}", if middle.is_empty() { "" } else { "……" });
-    let lens: Vec<usize> = chat.iter().map(|h| h.text.chars().count()).collect();
+    // What a turn says and the words it quotes, which go to the model along with it.
+    let lens: Vec<usize> = chat.iter().map(|h| pieces(h).map(|(_, p)| p.chars().count()).sum()).collect();
     let all: usize = lens.iter().sum();
-    if let Some(i) = lens.iter().position(|&n| n > LONG && n > all / 2) {
-        let (head, middle, tail) = split(&chat[i].text);
-        let short = digest(t, middle, &question).await?;
+    if let Some((i, quote)) = most(chat, all) {
         let mut chat = chat.to_vec();
-        chat[i].text = format!("{head}\n（这里原来很长，下面是压缩后的内容：）\n{short}\n（压缩的内容到这里为止）\n{tail}");
+        let piece = match quote {
+            Some(j) => &mut chat[i].quotes[j],
+            None => &mut chat[i].text,
+        };
+        let (head, middle, tail) = split(piece);
+        let short = digest(t, middle, &question).await?;
+        *piece = format!("{head}\n（这里原来很长，下面是压缩后的内容：）\n{short}\n（压缩的内容到这里为止）\n{tail}");
         chat[i].short = true;
         return Ok(Some(chat));
     }
@@ -69,11 +74,29 @@ pub async fn shorten(t: &Target, chat: &[Turn]) -> Result<Option<Vec<Turn>>, Fai
     Ok(Some(vec![turn("user", "前面聊得太长了，先压缩一下，再接着聊。".into()), turn("assistant", short), asked.clone()]))
 }
 
+/// What `h` says (None) and each of the words it quotes (by their place), which a long one
+/// is put shorter by itself in.
+fn pieces(h: &Turn) -> impl Iterator<Item = (Option<usize>, &str)> {
+    std::iter::once((None, h.text.as_str())).chain(h.quotes.iter().enumerate().map(|(j, q)| (Some(j), q.as_str())))
+}
+
+/// The one piece of `chat` that is most of it (`all` characters), where there is one: the
+/// turn it is in, and which of its quotes, or None for what the turn says.
+fn most(chat: &[Turn], all: usize) -> Option<(usize, Option<usize>)> {
+    chat.iter()
+        .enumerate()
+        .flat_map(|(i, h)| pieces(h).map(move |(quote, p)| (i, quote, p.chars().count())))
+        .find(|&(_, _, n)| n > LONG && n > all / 2)
+        .map(|(i, quote, _)| (i, quote))
+}
+
 /// A turn as it goes into what the model puts shorter: with where the files it came with are,
 /// which the chat then goes on without.
 fn said(h: &Turn) -> String {
     let files: String = files::paths(&h.files).iter().map(|path| format!("\n（附了文件 {path}）")).collect();
-    format!("{}：{}{files}", if h.role == "user" { "用户" } else { "你" }, h.text)
+    let quoted = h.quoted();
+    let quoted = if quoted.is_empty() { quoted } else { format!("\n{quoted}") };
+    format!("{}：{quoted}{}{files}", if h.role == "user" { "用户" } else { "你" }, h.text)
 }
 
 /// The start and the end of `text`, which stay as they are, with what is in between.
@@ -116,6 +139,24 @@ mod tests {
         assert_eq!(split("短"), ("短", "", ""));
         let text = "头".repeat(ENDS) + "中间" + &"尾".repeat(ENDS);
         assert_eq!(split(&text), ("头".repeat(ENDS).as_str(), "中间", "尾".repeat(ENDS).as_str()));
+    }
+
+    #[test]
+    fn a_long_quote_is_put_shorter_by_itself() {
+        let turn = |text: &str, quotes: &[&str]| Turn {
+            text: text.into(),
+            quotes: quotes.iter().map(|&q| q.into()).collect(),
+            ..Default::default()
+        };
+        let long = "长".repeat(LONG + 1);
+        let all = |chat: &[Turn]| chat.iter().map(|h| pieces(h).map(|(_, p)| p.chars().count()).sum::<usize>()).sum();
+        let chat = [turn("你好", &[]), turn("翻译一下", &["短的", &long])];
+        assert_eq!(most(&chat, all(&chat)), Some((1, Some(1))));
+        let chat = [turn(&long, &["短的"]), turn("什么意思", &[])];
+        assert_eq!(most(&chat, all(&chat)), Some((0, None)));
+        // Two long ones: neither is most of it.
+        let chat = [turn(&long, &[]), turn("翻译一下", &[&long])];
+        assert_eq!(most(&chat, all(&chat)), None);
     }
 
     #[test]
