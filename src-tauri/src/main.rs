@@ -676,6 +676,20 @@ fn ai_picture(request: tauri::ipc::Request) -> Result<ai::files::Shown, String> 
     Ok(ai::files::paste(chat, picture.clone()))
 }
 
+/// Picture `id` of chat number `chat`, for the page to show: one the user gave it, or a
+/// screenshot it looked at. None once it is gone.
+#[tauri::command(async)]
+fn ai_picture_get(chat: u64, id: u64) -> Option<String> {
+    ai::files::picture_of(chat, id)
+}
+
+/// The icon of the site that page `url` is on, which a search of chat number `chat` found or
+/// which it read; none for any other page.
+#[tauri::command]
+async fn site_icon(chat: u64, url: String) -> Option<String> {
+    ai::icons::icon_of(chat, &url).await
+}
+
 /// Chat number `chat` is over: its files are let go of.
 #[tauri::command]
 fn ai_files_gone(chat: u64) {
@@ -1002,13 +1016,12 @@ fn come_out(app: &AppHandle) {
     }
 }
 
-/// Opens Claude, or brings it forward. With both the desktop app and the command line there,
-/// neither remembered and the app not running, the pet asks which (`claude_answer`).
+/// Brings Claude forward, if it runs. If not, the pet asks whether to open it, and where, with
+/// both the desktop app and the command line there and neither remembered (`claude_answer`).
 fn open_claude(app: &AppHandle) {
     let chosen = handoff::End::parse(&app.state::<AppState>().config.locked().claude_end);
     match handoff::way(chosen) {
         handoff::Way::To(end) => handoff::open(end),
-        handoff::Way::Ask(ends) if ends.len() == 1 => handoff::open(ends[0]),
         handoff::Way::Ask(ends) => {
             come_out(app);
             app.emit_to("main", "claude-pick", ends).or_log("emit claude-pick");
@@ -1495,6 +1508,8 @@ fn main() {
             ai_files,
             ai_files_gone,
             ai_picture,
+            ai_picture_get,
+            site_icon,
             copied_files,
             ai_cancel,
             ai_models,

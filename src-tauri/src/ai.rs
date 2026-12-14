@@ -4,15 +4,17 @@
 //! memory.rs keeps what is worth remembering). Replies stream back as `ai`
 //! events `{ id, kind, text }`: kind is "text" (more of the reply), "unsay" (what came
 //! last was thinking: text is the whole reply without it), what it does on the way, each
-//! where it comes in the text: "look" (taking a screenshot; "look-fail" if that failed,
-//! "blind" when the model can't take images), "web-start" then "web-done" or "web-fail"
+//! where it comes in the text: "look" (taking a screenshot; "look-shot" once it is there, with
+//! its number for the page to show it by, "look-fail" if that failed, "blind" when the model
+//! can't take images), "web-start" then "web-done" or "web-fail"
 //! for each time it goes online (`Speaker::web`; speaker.rs tells what they carry), "sources"
 //! (the pages it found or read, by the numbers the reply points at them with: `exa::Source`;
 //! sent just before the "web-done" of the search or the reading they are from),
 //! "recall" (text is the notes it reads), "setting" (text says what changed), "file" (the name
 //! of the one it reads; "file-fail" if that failed), "claude-ask" (where to open Claude is up to
-//! the user, text has what for: `answer_claude`), "claude" (work went to it; "claude-no" when
-//! the user wouldn't, "claude-fail" when it couldn't), and "round"
+//! the user, text has what for: `answer_claude`), "claude" (it is open, where is in `end`;
+//! "claude-no" when the user wouldn't, "claude-fail" when it couldn't, with `why`; `bare` in
+//! each: it was only to be opened, no work went to it), and "round"
 //! once the tools of a round have run: what it says from there on is about what they gave;
 //! "retry" (a request went wrong and is sent again after a moment, going on from what it had
 //! said: `Again`, `Going`);
@@ -34,6 +36,7 @@ mod brief;
 mod exa;
 mod fail;
 pub mod files;
+pub mod icons;
 mod office;
 pub mod pictures;
 mod prompts;
@@ -687,8 +690,9 @@ async fn converse(
                     }
                     emit(app, id, "look", "");
                     let shot = look(eye).await;
-                    if shot.is_err() {
-                        emit(app, id, "look-fail", "");
+                    match &shot {
+                        Ok(jpeg) => emit(app, id, "look-shot", files::keep_shot(chat, jpeg)),
+                        Err(_) => emit(app, id, "look-fail", ""),
                     }
                     shot.map(Output::Shot)
                 }
@@ -893,22 +897,25 @@ pub fn answer_claude(id: u64, end: Option<End>) {
     }
 }
 
-/// Hands the work in `input` over to Claude Code (`CLAUDE_TOOL`), once the user has said where
-/// if that isn't clear. `wary`: the chat read something someone else wrote (a page, a file, the
-/// screen), so the user sees the task first wherever it goes. Gives back what became of it.
+/// Hands the work in `input` over to Claude Code (`CLAUDE_TOOL`), or with none only opens it,
+/// once the user has said whether and where if that isn't clear. `wary`: the chat read something
+/// someone else wrote (a page, a file, the screen), so the user sees the task first wherever it
+/// goes. Gives back what became of it.
 async fn hand_over(app: &AppHandle, id: u64, input: &Value, wary: bool) -> Result<String, String> {
+    let task = input["task"].as_str().unwrap_or("").trim();
+    let bare = task.is_empty();
     // Before the user is asked anything: the model can still put it right.
-    let work = handoff::Work::new(input["task"].as_str().unwrap_or(""), input["folder"].as_str())?;
+    let work = if bare { None } else { Some(handoff::Work::new(task, input["folder"].as_str())?) };
     let chosen = End::parse(&app.state::<crate::AppState>().config.locked().claude_end);
     let way = tauri::async_runtime::spawn_blocking(move || handoff::way(chosen)).await.map_err(|e| e.to_string())?;
     // Where it may go, and whether the user is asked: as the way to it says, or, settled as
     // it is, only to look the task over (`check`).
     let (ends, check) = match way {
         Way::Nowhere => {
-            emit(app, id, "claude-fail", "没找到 Claude");
+            emit(app, id, "claude-fail", json!({ "why": "没找到 Claude", "bare": bare }));
             return Err("这台电脑上没装 Claude 桌面版，也没装命令行版".into());
         }
-        Way::To(end) if !wary => (vec![end], None),
+        Way::To(end) if bare || !wary => (vec![end], None),
         Way::To(end) => (vec![end], Some(true)),
         Way::Ask(ends) => (ends, Some(false)),
     };
@@ -917,18 +924,32 @@ async fn hand_over(app: &AppHandle, id: u64, input: &Value, wary: bool) -> Resul
         Some(check) => {
             let (tell, mut told) = tauri::async_runtime::channel(1);
             *ASKED.locked() = Some((id, tell));
-            emit(app, id, "claude-ask", json!({ "ends": ends, "task": input["task"], "check": check }));
+            emit(app, id, "claude-ask", json!({ "ends": ends, "task": task, "check": check }));
             match told.recv().await.flatten() {
                 Some(end) => end,
                 None => {
-                    emit(app, id, "claude-no", "");
-                    return Ok("用户选了不打开 Claude，这件事没有交过去。".into());
+                    emit(app, id, "claude-no", json!({ "bare": bare }));
+                    return Ok(if bare {
+                        "用户选了不打开 Claude。"
+                    } else {
+                        "用户选了不打开 Claude，这件事没有交过去。"
+                    }
+                    .into());
                 }
             }
         }
     };
+    let Some(work) = work else {
+        tauri::async_runtime::spawn_blocking(move || handoff::open(end)).await.or_log("open Claude");
+        emit(app, id, "claude", json!({ "end": end, "bare": true }));
+        return Ok(match end {
+            End::Desktop => "Claude 桌面版打开了，没有填任务。",
+            End::Cli => "打开了一个终端窗口，里面是 Claude Code，没有填任务。",
+        }
+        .into());
+    };
     let in_folder = work.give(end);
-    emit(app, id, "claude", end);
+    emit(app, id, "claude", json!({ "end": end, "bare": false }));
     let done = match end {
         End::Desktop => "任务填进 Claude 桌面版的新会话了，用户在那边按发送才会开始。",
         End::Cli => "打开了一个终端窗口，任务填进 Claude Code 了，用户在那边按回车才会开始。",

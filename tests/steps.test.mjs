@@ -2,9 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { art, drawings, headWords, rowWords, detailOf, took, triedLast, stateOf, countOf } = await import("../ui/steps.js");
+const { art, drawings, headWords, rowWords, detailOf, aboutAll, foundOf, took, triedLast, stateOf, countOf } = await import("../ui/steps.js");
 
-const STEPS = ["search", "link", "read", "look", "recall", "setting", "file", "claude", "shorten", "retry"];
+const STEPS = ["search", "link", "read", "look", "recall", "setting", "file", "claude", "open", "shorten", "retry"];
 
 test("every step has its words and its drawing", () => {
   for (const how of STEPS) {
@@ -33,6 +33,20 @@ test("a step says what it was about", () => {
   assert.equal(detailOf({ how: "read", what: urls }), "hltv.org、zhuanlan.zhihu.com");
   assert.equal(detailOf({ how: "link", what: ["不是网址"] }), "不是网址");
   assert.equal(detailOf({ how: "look", note: "这个模型看不了图" }), "这个模型看不了图");
+});
+
+test("steps taken together say what each was about, the one it is at first", () => {
+  const steps = ["甲", "乙", "丙", "甲"].map((what) => ({ how: "search", what: [what] }));
+  assert.equal(aboutAll(steps, steps[3]), "甲 · 丙 · 乙");
+  assert.equal(aboutAll(steps, steps[1]), "乙 · 甲 · 丙");
+  assert.equal(aboutAll([{ how: "look" }, { how: "look" }], { how: "look" }), "");
+});
+
+test("a search that is over says how many pages it found, if that is known", () => {
+  assert.equal(foundOf({ how: "search", state: "done", found: [1, 2, 3] }), "3 个网页");
+  assert.equal(foundOf({ how: "search", state: "done" }), "");
+  assert.equal(foundOf({ how: "search", state: "busy", found: [1] }), "");
+  assert.equal(foundOf({ how: "read", state: "done", found: [1] }), "");
 });
 
 test("how long it took", () => {

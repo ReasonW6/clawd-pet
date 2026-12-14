@@ -117,6 +117,19 @@ fn numbered(chat: u64, url: &str, give: bool) -> Option<usize> {
     Some(at + 1)
 }
 
+/// Whether page `url` has a number in `chat`: a search found it, or it was read. The model can't
+/// have made such an address up.
+pub fn has_number(chat: u64, url: &str) -> bool {
+    let s = NUMBERED.locked();
+    s.0 == chat && norm(url).is_some_and(|url| s.1.contains(&url))
+}
+
+/// Page `url` gets a number in `chat`, as if a search had found it.
+#[cfg(test)]
+pub fn number_for_test(chat: u64, url: &str) {
+    number(chat, url);
+}
+
 /// Starts keeping pages for `chat`, forgetting another chat's.
 pub fn seen_open(chat: u64) {
     {

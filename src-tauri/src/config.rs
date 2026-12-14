@@ -276,7 +276,7 @@ pub struct Config {
     /// Show the first line of what Claude says above the pet while it works.
     pub replies: bool,
     /// Where to open Claude, "desktop" or "cli" (handoff.rs); empty to be asked when it isn't
-    /// clear.
+    /// clear. Whether to open it is asked all the same while it doesn't run.
     pub claude_end: String,
     /// Show how much of the Claude plan's 5-hour and weekly windows is used (quota.rs).
     pub quota: bool,

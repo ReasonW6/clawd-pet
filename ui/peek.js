@@ -1,17 +1,24 @@
 // The little card that comes up over the chat with the cursor (or the keyboard's focus) on
-// something that has more to it: the pages a reply points at, what it looked up on its way, and
-// what went wrong with it. One at a time, by what it is about, inside the part of the window on
-// screen.
+// something that has more to it: the pages a reply points at, what it looked up on its way, the
+// pictures it was given or took, and what went wrong with it. One at a time, by what it is
+// about, inside the part of the window on screen.
 
 import { el, clamp } from "./util.js";
 import { art, rowWords } from "./steps.js";
 import { hostOf, siteOf } from "./cites.js";
+import { iconHere, iconOf } from "./icons.js";
 import { tell } from "./trouble.js";
 
-/** The cursor rests on a thing this long before its card comes, and may be off both for this
- *  long on its way over. */
-const SHOW_MS = 130;
+/** The cursor is on a thing this long before its card comes: one only passing by brings up none. */
+export const SHOW_MS = 400;
+/** The same with another card up already: sooner, to go from one to the next, but not at once, as
+ *  there may be others on the way to that card. */
+const NEXT_MS = 250;
+/** The cursor may be off both for this long on its way over. */
 const HIDE_MS = 180;
+/** With a picture up big, off it for this long: the window grows for that, and under way, the cursor
+ *  may seem to be off what it is still on. */
+const HIDE_BIG_MS = 1200;
 /** Room left round the card, and between it and what it is about (part of the card's box, so
  *  that the cursor gets across). */
 const MARGIN = 6;
@@ -25,6 +32,8 @@ let moved = () => {};
 /** { el, about, above } while it is up. */
 let card = null;
 let timer = 0;
+/** What the card coming up is about, until it is up. */
+let coming = null;
 
 /** `box`: what the card goes in; `around`: how much of each side of the window is off the
  *  screen; `onMove`: called when the card comes, goes or moves. */
@@ -32,22 +41,29 @@ export function startPeek(box, around, onMove) {
   [host, edges, moved] = [box, around, onMove];
 }
 
-/** The card for `about` in a moment, filled by `draw(box)`; right away with `now`. */
+/** The card for `about` in a moment, filled by `draw(box)`; right away with `now`. The moment
+ *  counts from the first call: the cursor going on to another part of the same thing doesn't
+ *  start it again. */
 export function peek(about, draw, now = false) {
-  clearTimeout(timer);
+  if (coming === about && !now) return;
+  stayPeeking();
   if (card?.about === about) return;
-  timer = setTimeout(() => show(about, draw), now || card ? 0 : SHOW_MS);
+  coming = about;
+  timer = setTimeout(() => show(about, draw), now ? 0 : card ? NEXT_MS : SHOW_MS);
 }
 
 /** The cursor went off it: so does the card, unless it comes back in time. */
 export function unpeek(now = false) {
-  clearTimeout(timer);
+  stayPeeking();
   if (now) drop();
-  else timer = setTimeout(drop, HIDE_MS);
+  else timer = setTimeout(drop, card?.el.querySelector(".big") ? HIDE_BIG_MS : HIDE_MS);
 }
 
-/** The cursor is on the card: it stays. */
-export const stayPeeking = () => clearTimeout(timer);
+/** The cursor is on the card: it stays, and no other comes. */
+export function stayPeeking() {
+  clearTimeout(timer);
+  coming = null;
+}
 
 /** Where the card takes clicks, if it is up. */
 export const peekRect = () => card?.el.getBoundingClientRect();
@@ -122,6 +138,7 @@ function drop() {
 }
 
 function show(about, draw) {
+  coming = null;
   drop();
   if (!about.isConnected) return;
   const box = el("div", "peek");
@@ -207,11 +224,21 @@ export function swapWords(box, text) {
 
 const TILES = ["#b05025", "#3f6f78", "#6fab74", "#8a6fae", "#c4862b", "#5b7fb5"];
 
-/** A site's name as a little tile, its first letter on a colour of its own. */
+/** A site as a little tile: its icon, or, until that is here and where there is none, its first
+ *  letter on a colour of its own. */
 function tileOf(url, tile = el("i", "tile")) {
   const name = siteOf(url);
-  tile.textContent = name[0].toUpperCase();
-  tile.style.background = TILES[[...name].reduce((n, c) => n + c.charCodeAt(0), 0) % TILES.length];
+  const site = hostOf(url);
+  tile.dataset.site = site;
+  const show = (icon) => {
+    if (tile.dataset.site !== site) return; // it is for another page by now
+    tile.classList.toggle("icon", Boolean(icon));
+    tile.textContent = icon ? "" : name[0].toUpperCase();
+    tile.style.background = icon ? `url("${icon}") center / contain no-repeat` : TILES[[...name].reduce((n, c) => n + c.charCodeAt(0), 0) % TILES.length];
+  };
+  const icon = iconHere(url);
+  show(icon);
+  if (icon === undefined) iconOf(url).then((icon) => icon && show(icon));
   return tile;
 }
 
@@ -334,6 +361,41 @@ export function drawSearches(box, steps, pages, open, i) {
     return page;
   };
   return leaf(box, top, steps.length, "次搜索", draw, i);
+}
+
+// ---- pictures
+
+/** Draws pictures `list` into the card one at a time: what each is (`name`), and the `picture`,
+ *  whose `img` is there once it has loaded, `null` when it can't be had, and `here` promises that.
+ *  `i`: the first one shown; `big`: as big as there is room for, and `zoom` is for a click to make
+ *  it that, or small again. */
+export function drawPictures(box, list, { i, big, zoom }) {
+  box.classList.add("pictures");
+  box.classList.toggle("big", big);
+  const top = el("div", "top");
+  const said = el("span", "site");
+  top.append(said);
+  const draw = (i) => {
+    const { name, picture } = list[i];
+    swapWords(said, name);
+    const page = el("button", "page");
+    page.title = big ? "缩小" : "看大图";
+    page.onclick = zoom;
+    const show = (img) => page.replaceChildren(img ?? el("small", "", "这张图已经不在了"));
+    if (picture.img !== undefined) show(picture.img);
+    else {
+      page.classList.add("coming");
+      picture.here.then((img) => {
+        page.classList.remove("coming");
+        show(img);
+        if (!page.isConnected) return;
+        placePeek();
+        moved();
+      });
+    }
+    return page;
+  };
+  return leaf(box, top, list.length, "张图", draw, i);
 }
 
 // ---- what went wrong

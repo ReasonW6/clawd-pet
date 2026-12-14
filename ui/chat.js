@@ -22,12 +22,13 @@
 
 import { MIN, now, pick, el, clamp } from "./util.js";
 import { cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn } from "./thread.js";
-import { art, headWords, rowWords, detailOf, stateOf, countOf, took, triedLast, online } from "./steps.js";
+import { art, headWords, rowWords, detailOf, aboutAll, foundOf, stateOf, countOf, took, triedLast, online } from "./steps.js";
 import { chips, mayNameFile, nameOf } from "./files.js";
 import { labels, withLinks, spotIn, atSpot } from "./cites.js";
 import { tell, report } from "./trouble.js";
-import { SMALL_ROOM, sizesOn, columnOf, fitting } from "./boxes.js";
-import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, intoPeek, peekKeys, swapWords, drawSources, drawSearches, drawTrouble } from "./peek.js";
+import { SMALL_ROOM, sizesOn, columnOf, fitting, growsIn } from "./boxes.js";
+import { startIcons } from "./icons.js";
+import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, intoPeek, peekKeys, swapWords, drawSources, drawSearches, drawPictures, drawTrouble } from "./peek.js";
 
 const { invoke } = window.__TAURI__.core;
 const chatEl = document.getElementById("chat");
@@ -74,10 +75,14 @@ const AIM_MS = 450;
 const SCROLLBAR = 8;
 /** The part of the column the small bubbles are in, the pet in the middle of it. */
 const LANE = 300;
-/** A reply's box stays a size at least this long (ms) before it gets the next one, so that each
- *  is seen; and the window is made big enough for all of them once the box is this full. */
-const SIZE_MS = 750;
+/** A reply's box takes this long (ms) to get to another size (when it does, boxes.js has); and the
+ *  window is made big enough for all of them once the box is this full. */
+const BLOW_MS = 900;
 const SOON_FULL = 0.6;
+/** How long its words take to come up laid out afresh meanwhile, and those as they were before to
+ *  go (style.css `sized`, `ghost`). */
+const SIZED_MS = 600;
+const GHOST_MS = 360;
 /** What a box is to have to spare once its reply is done, for what comes under it: the box for
  *  the next message. */
 const NEXT_BOX = 46;
@@ -165,8 +170,8 @@ const PULL = [300, 24, 0.3]; // 0.69: the tug, and back
 const COME = [170, 19, 0.2]; // 0.73: what was folded away, in its own time
 const COME_FADE = [110, 20, 0.002]; // 0.95
 const GLIDE = [420, 38, 0.3]; // 0.93
-const BLOW = [210, 13.5, 0.3]; // 0.47: a box getting another size, well past it and back
-const WOBBLE = [430, 11, 0.002]; // 0.27: and wobbling like jelly
+const BLOW = [64, 14.4, 0.3]; // 0.9: a box getting another size, unhurried, and no further
+const WOBBLE = [430, 11, 0.002]; // 0.27: and giving a little like jelly
 
 // Tails lean in towards the pet: the reply's, near its left end, bends right; the
 // user's, near its right end, bends left (the same drawing, mirrored by CSS). Each
@@ -182,6 +187,9 @@ const FOLD_ICON = '<svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><pat
 const REDO_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7"/><path d="M13.4 1.8v3h-3"/></svg>';
 const EDIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.2 2.8a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L6 13H3v-3z"/><path d="M9 4l3 3"/></svg>';
 
+/** Links the model wrote out itself are numbered from here on, past those of the searches. */
+const OWN_LINKS = 1000;
+
 /** `opener`: what the pet said to start the chat, when it brought something up. */
 export function openChat(opener = "") {
   if (chat) return chatPoke();
@@ -195,8 +203,10 @@ export function openChat(opener = "") {
   const thread = { items: [], stack: [], browse: null, editing: null, folded: -1, letGo: null, hadBox: false, held: [], reading: false };
   // sources: the pages its searches found, by the number replies point at them with.
   const sources = new Map();
-  const at = (url) => [...sources.values()].find((s) => s.url === url) ?? keepSource(sources, { n: 1000 + sources.size, url, title: "", date: "", about: "" });
-  Object.assign(thread, { sources, cites: labels((n) => sources.get(n), at), pull: null });
+  // pictures: those the cards have shown, by number (pictureOf).
+  const pictures = new Map();
+  const at = (url) => [...sources.values()].find((s) => s.url === url) ?? keepSource(sources, { n: OWN_LINKS + sources.size, url, title: "", date: "", about: "" });
+  Object.assign(thread, { sources, pictures, cites: labels((n) => sources.get(n), at), pull: null });
   chat = { seq: ++chatSeq, req: 0, history: [], ...thread, phase: "idle", reply: null, quietSince: now(), looked: false, opener, log: [], searched: false, ...started };
   // The room made for the last chat, whose bubbles may not be gone yet, isn't this one's.
   makeRoom(false);
@@ -381,7 +391,7 @@ export function cursorOut() {
   let any = Boolean(chat?.browse?.wheeled);
   if (any) chat.browse.wheeled = false;
   for (const m of msgs) any = m.el.classList.contains("hover") || any;
-  unpeek(true);
+  unpeek();
   if (!any) return;
   for (const m of msgs) hover(m, false);
   pet.queueHitRects();
@@ -1035,6 +1045,11 @@ export function onAi({ id, kind, text }) {
     chat.looked = true;
     addStep(r, "look");
     pet.playOnce(ANIMS.chatSnap[0], { force: true, minMs: 0 });
+  } else if (kind === "look-shot") {
+    // There to be seen in its card (look).
+    const s = r.steps.findLast((x) => x.how === "look");
+    if (s) s.shot = text;
+    stepChanged(r);
   } else if (kind === "look-fail" || kind === "blind") {
     for (const s of r.steps) {
       if (s.how !== "look" || (kind === "look-fail" && s.state !== "busy")) continue;
@@ -1082,16 +1097,18 @@ export function onAi({ id, kind, text }) {
     pet.render();
   } else if (kind === "claude-ask") {
     // Where to open Claude, or whether to, is asked over the pet.
-    addStep(r, "claude");
+    addStep(r, text.task ? "claude" : "open");
     pet.askClaude({ id, ...text });
   } else if (kind === "claude" || kind === "claude-no" || kind === "claude-fail") {
-    if (!r.steps.some((s) => s.how === "claude" && s.state === "busy")) addStep(r, "claude");
-    const s = r.steps.findLast((x) => x.how === "claude");
+    // Only opened, with no work going to it (`bare`), that is what the step says.
+    const how = text.bare ? "open" : "claude";
+    if (!r.steps.some((s) => s.how === how && s.state === "busy")) addStep(r, how);
+    const s = r.steps.findLast((x) => x.how === how);
     s.state = kind === "claude" ? "done" : "fail";
-    if (kind === "claude") s.what = [END_NAMES[text]];
-    else s.note = kind === "claude-no" ? "你说先不了" : text;
+    if (kind === "claude") s.what = [END_NAMES[text.end]];
+    else s.note = kind === "claude-no" ? "你说先不了" : text.why;
     stepChanged(r);
-    if (kind === "claude") pet.playOnce(ANIMS.claudeHandoff[0], { force: true, minMs: 0 });
+    if (kind === "claude" && !text.bare) pet.playOnce(ANIMS.claudeHandoff[0], { force: true, minMs: 0 });
   } else if (kind === "retry") {
     // The same request gone wrong again, some words on or none: still the one step. What was
     // being said goes on from where it broke off, so the step goes before that.
@@ -1231,33 +1248,37 @@ function drawText(box, text, r) {
 
 /**
  * A step among the words of reply `m`: its drawing, which moves while it is under way, what it
- * is, and what it is about. Several of a kind in a row are one, about the one it is at, with
- * how many there are, and open up to show each. A try of what went wrong says more of that in
- * a card (look), and copies it when clicked.
+ * is, and what it is about. Several of a kind in a row are one, about the one it is at and, as
+ * far as there is room, the others, with how many there are, and open up to show each. A try of
+ * what went wrong says more of that in a card (look), and copies it when clicked; a screenshot
+ * shows in one, big when clicked.
  */
 function drawStep(row, steps, m) {
   const state = stateOf(steps);
   const at = steps.findLast((s) => s.state === "busy") ?? steps.at(-1);
   const many = steps.length > 1;
-  const about = detailOf(at);
-  const src = JSON.stringify([state, steps.map((s) => [s.state, rowWords(s), detailOf(s)])]);
+  const about = many ? aboutAll(steps, at) : detailOf(at);
+  const shots = steps.filter((s) => s.shot);
+  const src = JSON.stringify([state, steps.map((s) => [s.state, rowWords(s), detailOf(s), foundOf(s), s.shot])]);
   if (row.src === src) return;
   row.src = src;
   if (!row.firstChild) buildStep(row, at.how, m);
   const { line, words, what, count, each } = row.bits;
   for (const s of ["busy", "fail"]) row.classList.toggle(s, state === s);
   row.classList.toggle("many", many);
+  row.classList.toggle("shot", shots.length > 0);
   swapWords(words, rowWords({ ...at, state }));
   swapWords(what, about);
-  row.title = many || at.tries || online(at) ? "" : about;
+  row.title = many || at.tries || online(at) || shots.length ? "" : about;
   line.tries = at.tries;
+  row.shots = shots;
   // What it looked up is in its card (look), from the one it is at on.
   if (online(at)) [row.looked, row.first] = [steps, steps.indexOf(at)];
   // Only a row with something to it is a button: one alone is read out as what it says. One that
   // went online takes the focus all the same, for its card to come up with it (look); having
   // no title, as the card says it, it says in full what it looked up to a screen reader, as a
   // group, since a label on a plain div may go unread.
-  if (many || at.tries) {
+  if (many || at.tries || shots.length) {
     line.setAttribute("role", "button");
     line.tabIndex = 0;
   } else if (online(at)) {
@@ -1269,18 +1290,24 @@ function drawStep(row, steps, m) {
   }
   if (!many && online(at)) line.setAttribute("aria-label", [rowWords({ ...at, state }), about].filter(Boolean).join(" "));
   else line.removeAttribute("aria-label");
-  if (!many) return relookSteps(row);
-  const [times, lost] = countOf(steps);
+  const [times, lost] = many ? countOf(steps) : [foundOf(at), ""];
   if (count.textContent !== times + lost) {
     row.bits.count = el("small", "count", times); // afresh, so that it pops
     row.bits.count.append(el("span", "lost", lost));
     count.replaceWith(row.bits.count);
   }
+  if (!many) return relookSteps(row);
   line.setAttribute("aria-expanded", Boolean(row.open));
   steps.forEach((s, i) => {
     const one = each.children[i] ?? each.appendChild(el("div"));
     one.className = `one ${s.state}`;
-    one.textContent = detailOf(s) || rowWords(s);
+    one.replaceChildren(el("span", "", detailOf(s) || `第 ${i + 1} 次`), el("small", "", foundOf(s)));
+    if (s.shot) {
+      one.shots = [s];
+      one.classList.add("pic");
+      one.tabIndex = 0;
+      one.setAttribute("role", "button");
+    }
     if (online(s)) {
       [one.looked, one.first] = [[s], 0];
       one.tabIndex = 0;
@@ -1318,6 +1345,7 @@ function buildStep(row, how, m) {
     e.stopPropagation();
     if (line.role !== "button") return;
     if (line.tries) return copyTrouble(line);
+    if (!row.classList.contains("many")) return zoom(row);
     unpeek(true); // what its card said is there now
     row.open = !row.open;
     row.classList.toggle("open", row.open);
@@ -1414,13 +1442,11 @@ function showRowBack(m) {
   moveBack(b);
 }
 
-/** Opens up or closes `box` in bubble `m`, the bubble keeping to its size (stepFolds). */
+/** Opens up or closes `box` in bubble `m`, the bubble keeping to its size (stepFolds): it may get
+ *  higher for it, and scrolls where there is no more room, but is no wider for a click. */
 function slide(m, box, open) {
   const from = box.hidden ? 0 : box.offsetHeight;
   box.style.height = "";
-  // Done, the reply gets the size of box it takes like that.
-  box.hidden = !open;
-  if (m.finished) suit(m);
   box.hidden = false;
   const height = new Spring(from, FOLD);
   height.to = open ? box.offsetHeight : 0;
@@ -1470,20 +1496,26 @@ function gauge(m) {
 }
 
 /** A reply under way that doesn't fit its box any more is blown up to the next size, if the window
- *  has more room than it takes now. `others`: how high what is up with it is. */
+ *  has more room than it takes now, and nothing opened in it is being looked at. `others`: how high
+ *  what is up with it is. */
 function swell(r, others) {
-  if (!r?.work || r.finished || !r.sp) return;
+  if (r) r.filling = false;
+  if (!r?.work || r.finished || !r.sp || r.stay) return;
   const room = highOf(r.size) - CHAT_TOP_ROOM - others;
   if (r.nh > room * SOON_FULL) makeRoom();
-  if (r.size === sizes.length - 1 || r.nh <= room) return;
-  clearTimeout(r.swelling);
-  const left = SIZE_MS - (now() - (r.sizedAt ?? r.since));
-  // Too soon after the last time; looked at again then, as nothing more may come in for a while.
-  if (left > 0) return void (r.swelling = setTimeout(() => chat?.reply === r && layoutChat(), left));
+  if (r.size === sizes.length - 1 || r.nh <= room) return void (r.fullAt = null);
   const wide = (i) => Math.min(sizes[i].words, chatEl.clientWidth - ACTS_ROOM.ai - SCROLLBAR);
   const high = (i) => Math.min(chatEl.clientHeight, highOf(i));
   const next = r.size + 1;
-  if (wide(next) >= wide(r.size) + 20 || high(next) >= high(r.size) + 20) resize(r, next);
+  if (wide(next) < wide(r.size) + 20 && high(next) < high(r.size) + 20) return;
+  r.fullAt ??= now();
+  clearTimeout(r.swelling);
+  const left = growsIn(now(), r.sizedAt ?? r.since, r.fullAt);
+  if (left <= 0) return resize(r, next);
+  // Looked at again then, as nothing more may come in for a while. Its words scroll by until
+  // then, with no scrollbar for that little.
+  r.filling = true;
+  r.swelling = setTimeout(() => chat?.reply === r && layoutChat(), left);
 }
 
 /** A reply that is done has the smallest size of box that what shows of it fits in. */
@@ -1518,16 +1550,18 @@ function refit(m) {
   layoutChat();
 }
 
-/** Box `m` goes over to size `i`, wobbling like a balloon that air is blown into, or let out of;
- *  what is up with it gets a nudge. */
+/** Box `m` goes over to size `i`, like a balloon that air is slowly blown into, or let out of: its
+ *  words as they were fade out over them laid out afresh. */
 function resize(m, i) {
   const up = i > m.size;
+  const was = !CALM.matches && m.sp && m.el.isConnected && ghostOf(m);
   // Wider, what is in it takes less height. The box gets no lower for that, and fills up again as
   // more comes in; done, it is as high as it takes.
   m.least = up && !m.finished && m.sp ? m.sp.h.to : 0;
   const at = m.stay && m.stay.offsetTop - m.card.scrollTop;
   m.size = i;
   m.sizedAt = now();
+  m.fullAt = null;
   m.el.dataset.size = i;
   gauge(m);
   // What is being read in it stays where it is on the card, as far as it can.
@@ -1536,23 +1570,41 @@ function resize(m, i) {
   // Without going past it, with less motion asked for.
   for (const s of [m.sp.w, m.sp.h]) [s.k, s.c, s.eps] = CALM.matches ? SIZE : BLOW;
   if (!CALM.matches) {
-    m.sp.j.vel += up ? 2.2 : -1.5;
-    for (const x of msgs) if (x !== m && x.sp && !x.gone) x.sp.j.vel += up ? 0.8 : -0.5;
+    m.sp.j.vel += up ? 0.3 : -0.2;
     if (up) puff(m);
-    // Its words, laid out afresh, come back into focus (style.css).
+    if (was) {
+      m.el.append(was);
+      setTimeout(() => was.remove(), GHOST_MS);
+    }
+    // Its words, laid out afresh, come up as the box gets there (style.css).
+    clearTimeout(m.sizing);
     m.body.classList.remove("sized");
     void m.body.offsetWidth;
     m.body.classList.add("sized");
+    // Over with that, or what comes into the reply later would come up so too.
+    m.sizing = setTimeout(() => m.body.classList.remove("sized"), SIZED_MS);
   }
   animate();
 }
 
-/** Little pixels fly off all round box `m` (style.css). */
+/** What shows of the words of `m` as they are laid out now, to lie over it for a moment; but for
+ *  the line on top, which stays where it is, clear of those that went by under it. */
+function ghostOf(m) {
+  const ghost = el("div", m.card.scrollTop > 0 && m.head?.classList.contains("live") ? "ghost under" : "ghost");
+  ghost.inert = true;
+  const body = m.body.cloneNode(true);
+  body.classList.remove("sized");
+  body.style.cssText = `width: ${m.body.offsetWidth}px; max-width: none; top: ${-m.card.scrollTop}px`;
+  ghost.append(body);
+  return ghost;
+}
+
+/** Little pixels drift off all round box `m` (style.css). */
 function puff(m) {
   const box = el("div", "puff");
   for (let i = 0; i < 10; i++) box.append(el("i"));
   m.el.append(box);
-  setTimeout(() => box.remove(), 700);
+  setTimeout(() => box.remove(), 1300);
 }
 
 function foldDone(m) {
@@ -2162,7 +2214,9 @@ export function layoutChat() {
       // nothing left to scroll at rest, and setting it here would jump to the top.
       m.card.scrollLeft = 0;
       const landed = m === chat.landed && staying.has(m);
-      settle(m, { y: y - (chat.pull?.out ?? 0), w: m.nw + (scroll ? SCROLLBAR : 0), h, s: 1, o: 1 }, landed);
+      // About to grow, it has no scrollbar.
+      m.card.classList.toggle("filling", Boolean(m.filling));
+      settle(m, { y: y - (chat.pull?.out ?? 0), w: m.nw + (scroll && !m.filling ? SCROLLBAR : 0), h, s: 1, o: 1 }, landed);
       if (landed) {
         m.el.style.height = `${m.sp.h.v}px`;
         m.card.scrollTop = chatEl.classList.contains("below") ? 0 : m.card.scrollHeight;
@@ -2571,7 +2625,7 @@ function frame(t) {
     const { y, w, h, s, o, j } = m.sp;
     // At its new size, or a while after it got it, as its words may keep it on the move, it goes
     // back to keeping up with them as ever.
-    const settled = (x) => x.v === x.to || now() - (m.sizedAt ?? 0) > SIZE_MS;
+    const settled = (x) => x.v === x.to || now() - (m.sizedAt ?? 0) > BLOW_MS;
     for (const x of [w, h]) if (x.k === BLOW[0] && settled(x)) [x.k, x.c, x.eps] = SIZE;
     const [width, height] = [clamp(w.v, 0, chatWidth), Math.max(0, h.v)];
     const [x, tail] = placeX(m, width);
@@ -2626,7 +2680,7 @@ function stepFolds(dt) {
   for (const m of folding) if (chat.browse && m.opening) showRowBack(m);
   for (const m of folding) {
     // On its way to another size of box, it gets there in its own time.
-    if (!m.sp || now() - (m.sizedAt ?? 0) < SIZE_MS) continue;
+    if (!m.sp || now() - (m.sizedAt ?? 0) < BLOW_MS) continue;
     m.sp.h.v = m.sp.h.to;
     m.sp.h.vel = 0;
   }
@@ -2635,15 +2689,26 @@ function stepFolds(dt) {
 
 // ---- the card that says more (peek.js)
 
-/** What has one: the pages a reply points at, what it looked up on its way (steps taken together
- *  as one, or, opened up, each of them), and what went wrong. */
-const PEEKS = '.cite, .step.online:not(.open), .step.online.open .one, .step[data-how="retry"] .line, .err button.why';
+/** What has one: the pages a reply points at, what it looked up on its way and the screenshots it
+ *  took (steps taken together as one, or, opened up, each of them), the pictures it was given, and
+ *  what went wrong. */
+const PEEKS =
+  '.cite, .step:is(.online, .shot):not(.open), .step.online.open .one, .step.open .one.pic, .files .chip.pic, .step[data-how="retry"] .line, .err button.why';
 
 /** What draws the card for `at`, one of PEEKS, if it has one. */
 function drawerOf(at) {
   if (at.tries) return (box) => (at.card = drawTrouble(box, at.tries, () => copyOut(report(at.tries))));
   const open = (url) => invoke("open_link", { url });
   if (at.dataset.cites) return (box) => (at.card = drawSources(box, pagesOf(at), open));
+  if (at.file || at.shots?.length) {
+    const name = (i) => (at.shots.length > 1 ? `它第 ${i + 1} 次看到的屏幕` : "它看到的屏幕");
+    const list = at.file
+      ? [{ name: at.file.name, picture: pictureOf(at.file.id) }]
+      : at.shots.map((s, i) => ({ name: name(i), picture: pictureOf(s.shot) }));
+    // The latest, or the one gone through to.
+    const i = Math.min(cardOf(at)?.at() ?? Infinity, list.length - 1);
+    return (box) => (at.card = drawPictures(box, list, { i, big: Boolean(at.big), zoom: () => zoom(at) }));
+  }
   if (!at.looked) return null;
   if (at.looked[0].how !== "search") {
     const pages = at.looked.flatMap(readBy);
@@ -2658,6 +2723,36 @@ function drawerOf(at) {
   return (box) => (at.card = drawSearches(box, at.looked, foundBy, open, i));
 }
 
+/** Picture number `id` of the chat, as the backend has it (files.rs): `img` once it is here, null
+ *  if it can't be had, and `here`, which promises that. Asked for once. */
+function pictureOf(id) {
+  const { seq, pictures } = chat;
+  if (pictures.has(id)) return pictures.get(id);
+  const p = { img: undefined };
+  const load = async () => {
+    const img = new Image();
+    img.draggable = false;
+    img.src = (await invoke("ai_picture_get", { chat: seq, id })) ?? "";
+    await img.decode();
+    return img;
+  };
+  p.here = load()
+    .catch(() => null)
+    .then((img) => (p.img = img));
+  pictures.set(id, p);
+  return p;
+}
+
+/** A click on `at`, which has pictures, or on one in its card: as big as there is room for, the
+ *  window made bigger for that, or back to how it comes up. */
+function zoom(at) {
+  const up = peeksAt(at);
+  if (!up) look(at, true);
+  at.big = !(up && at.big);
+  if (at.big) makeRoom();
+  if (up) relook(at);
+}
+
 /** The pages search `step` found; nothing when the provider didn't say. */
 const foundBy = (step) => step.found?.map((n) => chat.sources.get(n)).filter(Boolean);
 
@@ -2669,7 +2764,9 @@ function look(at, now = false) {
   const draw = chat && drawerOf(at);
   if (!draw) return;
   if (at.dataset.cites) at.spot = spotOf(at);
-  peek(at, draw, now);
+  if (!peeksAt(at)) at.big = false;
+  // With what there is to say by the time it comes: there may be more by then.
+  peek(at, (box) => (drawerOf(at) ?? draw)(box), now);
 }
 
 /** Where label `at` is, to find it again once its words are drawn again: its reply, and which
@@ -2769,6 +2866,12 @@ export function startChat(p) {
     chatEl.classList.toggle("nowrap", localStorage.getItem("codeWrap") === "false");
   } catch {}
   startPeek(chatEl, () => pet.edges, pet.queueHitRects);
+  startIcons(async (url) => {
+    // Only for pages its searches found or that it read, as the backend would say no to others
+    // (ai/icons.rs); they may come in later, so nothing is settled about the site yet.
+    const known = chat && [...chat.sources.values()].some((s) => s.url === url && s.n < OWN_LINKS);
+    return known ? invoke("site_icon", { chat: chat.seq, url }) : undefined;
+  });
   barEl.addEventListener("pointerdown", dragBar);
   // As on the copy button: the focus stays in the box.
   viewEl.addEventListener("mousedown", (e) => e.preventDefault());
@@ -2830,10 +2933,13 @@ export function startChat(p) {
       refit();
       return;
     }
+    const pic = !e.target.closest(".drop") && e.target.closest(".files .chip.pic, .step.open .one.pic");
+    if (pic) return zoom(pic);
     const cite = e.target.closest(".cite");
     if (cite) {
       // The one its card shows, if it is up.
       const page = cardOf(cite)?.current() ?? pagesOf(cite)[0];
+      if (!peeksAt(cite)) unpeek(true); // clicked before its card came: it needn't any more
       if (page) invoke("open_link", { url: page.url });
       return;
     }
@@ -2865,6 +2971,10 @@ export function startChat(p) {
   chatEl.addEventListener("keydown", (e) => {
     if (e.target.closest(".peek")) return peekKeys(e);
     const at = e.target.closest(PEEKS);
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches(".chip.pic .name, .one.pic")) {
+      e.preventDefault();
+      return zoom(at);
+    }
     const card = at && cardOf(at);
     if (!card) return;
     const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key];

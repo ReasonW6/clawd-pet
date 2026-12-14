@@ -3,7 +3,7 @@
 //! The start of each goes along with the message it came with (`beside`), read once, so that
 //! the chat stays the same for the provider's cache; the rest of a long one, and what is in a
 //! folder, the model reads with a tool (`read`). Nothing the user didn't give can be read, and
-//! the page only ever gets names and sizes.
+//! the page only ever gets names and sizes, and the pictures to show (`picture_of`).
 
 use super::{office, pictures};
 use crate::lock::Locked;
@@ -37,6 +37,8 @@ const MAX_PATHS: usize = 10;
 pub const MAX_PICTURES: usize = 40;
 /// The biggest picture pasted into the chat that is taken, in bytes.
 pub const MAX_PASTED: usize = 50 << 20;
+/// Screenshots of a chat kept for the page to show, at most, the latest.
+const MAX_SHOTS: usize = 12;
 /// Places on the disk looked at for one path in a message, at most.
 const MAX_LOOKS: usize = 40;
 
@@ -93,6 +95,9 @@ struct Shelf {
     /// The chat's number. They only go up: one opened after another has a bigger one.
     chat: u64,
     files: Vec<Given>,
+    /// What it looked at of the screen, base64 JPEGs by number: only for the page to show, the
+    /// model has each for the one turn.
+    shots: Vec<(u64, String)>,
     /// Which of `ROOMS` they have to fit in.
     room: usize,
     /// The latest chat that is over; none up to it takes files any more.
@@ -101,9 +106,12 @@ struct Shelf {
 
 static SHELF: Mutex<Shelf> = Mutex::new(Shelf::of(0, 0));
 
+/// Numbers the files and the screenshots.
+static IDS: AtomicU64 = AtomicU64::new(1);
+
 impl Shelf {
     const fn of(chat: u64, gone: u64) -> Shelf {
-        Shelf { chat, files: Vec::new(), room: 0, gone }
+        Shelf { chat, files: Vec::new(), shots: Vec::new(), room: 0, gone }
     }
 
     fn find(&self, id: u64) -> Option<&Given> {
@@ -200,7 +208,6 @@ pub fn paste(chat: u64, picture: Vec<u8>) -> Shown {
 /// Puts it on the shelf, with a number to find it by. Not for a chat that is over by now, or
 /// one that another opened since (it was read slowly): the files of that one stay.
 fn put(chat: u64, mut shown: Shown, source: Source, stamp: Option<(u64, SystemTime)>, content: Result<Content, String>) -> Shown {
-    static IDS: AtomicU64 = AtomicU64::new(1);
     shown.id = IDS.fetch_add(1, Ordering::Relaxed);
     let mut shelf = SHELF.locked();
     let refused = if !shelf.open(chat) {
@@ -218,6 +225,36 @@ fn put(chat: u64, mut shown: Shown, source: Source, stamp: Option<(u64, SystemTi
     }
     shelf.files.push(Given { shown: shown.clone(), source, stamp, content, words: None });
     shown
+}
+
+/// Keeps a screenshot (a base64 JPEG) `chat` looked at until the chat is over, in memory only:
+/// its number, for the page to show it by. None for a chat that is over by now.
+pub fn keep_shot(chat: u64, jpeg: &str) -> Option<u64> {
+    let mut shelf = SHELF.locked();
+    if !shelf.open(chat) {
+        return None;
+    }
+    if shelf.shots.len() == MAX_SHOTS {
+        shelf.shots.remove(0);
+    }
+    let id = IDS.fetch_add(1, Ordering::Relaxed);
+    shelf.shots.push((id, jpeg.to_owned()));
+    Some(id)
+}
+
+/// The picture number `id` in `chat` is, as the model gets it: one the user gave, or a
+/// screenshot. The page shows it to the user, whose it is; of other files it gets nothing.
+pub fn picture_of(chat: u64, id: u64) -> Option<String> {
+    let shelf = SHELF.locked();
+    if shelf.chat != chat {
+        return None;
+    }
+    let given = || match &shelf.find(id).filter(|g| g.shown.kind == "picture")?.content {
+        Ok(Content::Pictures { jpegs, .. }) => jpegs.first(),
+        _ => None,
+    };
+    let jpeg = shelf.shots.iter().find(|(n, _)| *n == id).map(|(_, jpeg)| jpeg).or_else(given)?;
+    Some(format!("data:image/jpeg;base64,{jpeg}"))
 }
 
 /// Takes the files and folders whose paths are in `text`, what the user is sending.
@@ -810,7 +847,26 @@ mod tests {
         let (told, pictures) = beside(&[first.id, second.id], true, &mut 1);
         assert!(told.contains("这张这次没发") && pictures.len() == 1);
         assert!(read(77, &[first.id], &first.path, 0, true).is_err());
+        // The page can show it, until the chat is over; not one of another chat.
+        assert!(picture_of(77, first.id).unwrap().starts_with("data:image/jpeg;base64,/9j/"));
+        assert!(picture_of(78, first.id).is_none());
         assert!(!paste(77, b"nothing".to_vec()).error.unwrap().is_empty());
         close(77);
+        assert!(picture_of(77, first.id).is_none());
+    }
+
+    #[test]
+    fn the_latest_screenshots_are_kept_until_the_chat_is_over() {
+        let _alone = crate::ai::tests::ONE_AT_A_TIME.locked();
+        fresh();
+        let shots: Vec<u64> = (0..=MAX_SHOTS).map(|n| keep_shot(80, &format!("shot{n}")).unwrap()).collect();
+        assert_eq!(picture_of(80, shots[0]), None);
+        assert_eq!(picture_of(80, shots[1]).as_deref(), Some("data:image/jpeg;base64,shot1"));
+        // Of a file that is no picture, the page gets nothing.
+        let dir = Dir::new("shown");
+        let text = attach(80, &dir.file("a.txt", "字"));
+        assert!(text.id > 0 && picture_of(80, text.id).is_none());
+        close(80);
+        assert!(picture_of(80, shots[1]).is_none() && keep_shot(80, "late").is_none());
     }
 }

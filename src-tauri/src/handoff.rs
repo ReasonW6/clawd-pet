@@ -44,19 +44,23 @@ const MAX_LINK: usize = 16_000;
 const MAX_CLI: usize = 5_000;
 
 /// Where to open Claude now. `chosen`: the end the user had it remember
-/// (`Config::claude_end`).
+/// (`Config::claude_end`). Only while the desktop app runs is it settled without asking: then
+/// what was remembered is opened straight away, the command line too (a new terminal each time).
+/// Otherwise nothing is started without asking.
 pub fn way(chosen: Option<End>) -> Way {
     pick(&installed(), chosen, running())
 }
 
-/// What was remembered, as long as it is there; the desktop app while it runs; otherwise the
-/// user is asked.
+/// With the desktop app running: what was remembered, as long as it is there, or else that app.
+/// Otherwise the user is asked: whether to open what was remembered, or which of those there are.
 fn pick(installed: &[End], chosen: Option<End>, running: bool) -> Way {
-    match chosen.filter(|end| installed.contains(end)) {
-        Some(end) => Way::To(end),
-        None if installed.is_empty() => Way::Nowhere,
-        None if running => Way::To(End::Desktop),
-        None => Way::Ask(installed.to_vec()),
+    let chosen = chosen.filter(|end| installed.contains(end));
+    if installed.is_empty() {
+        Way::Nowhere
+    } else if running {
+        Way::To(chosen.unwrap_or(End::Desktop))
+    } else {
+        Way::Ask(chosen.map_or_else(|| installed.to_vec(), |end| vec![end]))
     }
 }
 
@@ -170,9 +174,12 @@ mod tests {
         assert_eq!(pick(&both, None, true), Way::To(Desktop));
         assert_eq!(pick(&[Desktop], None, false), Way::Ask(vec![Desktop]));
         assert_eq!(pick(&both, None, false), Way::Ask(vec![Desktop, Cli]));
-        // What was remembered, as long as it is still there.
+        // What was remembered, as long as it is still there: where, not whether.
         assert_eq!(pick(&both, Some(Cli), true), Way::To(Cli));
+        assert_eq!(pick(&both, Some(Desktop), false), Way::Ask(vec![Desktop]));
+        assert_eq!(pick(&both, Some(Cli), false), Way::Ask(vec![Cli]));
         assert_eq!(pick(&[Desktop], Some(Cli), false), Way::Ask(vec![Desktop]));
+        assert_eq!(pick(&[Desktop], Some(Cli), true), Way::To(Desktop));
     }
 
     #[test]

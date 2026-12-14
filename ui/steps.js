@@ -15,6 +15,7 @@ const WORDS = {
   setting: { head: "正在改设置", row: "改设置", failed: "没改成设置" },
   file: { head: "正在读文件", row: "读文件", failed: "没读成文件" },
   claude: { head: "要交给 Claude", row: "交给 Claude 去做", failed: "没交给 Claude" },
+  open: { head: "要打开 Claude", row: "打开 Claude", failed: "没打开 Claude" },
   shorten: { head: "聊得太长，正在压缩", row: "压缩太长的内容", failed: "没压缩成" },
   retry: { head: "出错了，正在重试", row: "重试", failed: "重试没成" },
 };
@@ -51,6 +52,16 @@ export function detailOf({ how, what = [], note }) {
   if (note) return note;
   return how === "read" || how === "link" ? sites(what) : what.join("、");
 }
+
+/** What steps taken together were about, in one line, as much of it as there is room for: the
+ *  one it is at (`at`) first, and then the others, the latest first; each thing once. */
+export function aboutAll(steps, at) {
+  const all = [at, ...steps.filter((s) => s !== at).reverse()].map(detailOf).filter(Boolean);
+  return [...new Set(all)].join(" · ");
+}
+
+/** How many pages a search found, in words; nothing where that isn't known. */
+export const foundOf = ({ how, state, found }) => (how === "search" && state === "done" && found ? `${found.length} 个网页` : "");
 
 /** Whether a step went online, and has a card for what it looked up (peek.js). */
 export const online = ({ how }) => how === "search" || how === "read" || how === "link";
@@ -185,6 +196,7 @@ const ART = {
   retry: [TURN, turned(TURN)],
   file: [scrolled(0), scrolled(1), scrolled(2), scrolled(3)],
   claude: [moved(CLAWD, 0, 2), CLAWD],
+  open: [moved(CLAWD, 0, 2), CLAWD],
   // What the user gave it, by kind (files.js).
   doc: [PAGE],
   pdf: [redrawn(PAGE, { 5: ".KRRRRRK.", 6: ".KRRRRRK." })],
