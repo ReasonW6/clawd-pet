@@ -44,8 +44,9 @@ const MAX_LINK: usize = 16_000;
 const MAX_CLI: usize = 5_000;
 
 /// Where to open Claude now. `chosen`: the end the user had it remember
-/// (`Config::claude_end`). Nothing is started without asking: only while the desktop app runs
-/// is it settled.
+/// (`Config::claude_end`). Only while the desktop app runs is it settled without asking: then
+/// what was remembered is opened straight away, the command line too (a new terminal each time).
+/// Otherwise nothing is started without asking.
 pub fn way(chosen: Option<End>) -> Way {
     pick(&installed(), chosen, running())
 }

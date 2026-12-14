@@ -27,7 +27,7 @@ import { chips, mayNameFile, nameOf } from "./files.js";
 import { labels, withLinks, spotIn, atSpot } from "./cites.js";
 import { tell, report } from "./trouble.js";
 import { SMALL_ROOM, sizesOn, columnOf, fitting, growsIn } from "./boxes.js";
-import { startIcons, iconOf } from "./icons.js";
+import { startIcons } from "./icons.js";
 import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, intoPeek, peekKeys, swapWords, drawSources, drawSearches, drawPictures, drawTrouble } from "./peek.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -1572,8 +1572,10 @@ function resize(m, i) {
   if (!CALM.matches) {
     m.sp.j.vel += up ? 0.3 : -0.2;
     if (up) puff(m);
-    m.el.append(was);
-    setTimeout(() => was.remove(), GHOST_MS);
+    if (was) {
+      m.el.append(was);
+      setTimeout(() => was.remove(), GHOST_MS);
+    }
     // Its words, laid out afresh, come up as the box gets there (style.css).
     clearTimeout(m.sizing);
     m.body.classList.remove("sized");
@@ -1684,8 +1686,6 @@ function finishReply(r) {
     else if (!r.head.disabled) fold(r, false, true);
   }
   if (!r.foldLater && !r.fold) suit(r);
-  // The sites it points at have their icons by the time one is looked at.
-  for (const at of r.body.querySelectorAll(".cite")) for (const s of pagesOf(at)) iconOf(s.url);
   chat.phase = "idle";
   // Typing straight away carries on the chat, unless the focus went elsewhere at any
   // point since the message was sent, or text in the reply is being selected.

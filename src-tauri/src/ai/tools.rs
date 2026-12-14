@@ -161,7 +161,6 @@ fn claude_input() -> Value {
             "task": { "type": "string", "description": "要做什么，最多约 1500 个汉字。用户只说打开 Claude、没说要它做什么时不填，就只打开，输入框空着。" },
             "folder": { "type": "string", "description": "在哪个文件夹里做，完整路径。和 task 一起填。" },
         },
-        "required": [],
     })
 }
 

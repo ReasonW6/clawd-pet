@@ -7,7 +7,7 @@ import { MIN } from "./util.js";
 
 /** Drawn this big (px), for a tile of 16 on a fine screen. */
 const SIDE = 32;
-/** Sites kept, at most, those asked for longest ago going first. */
+/** Sites kept, at most, those asked for longest ago going first (each ask puts its site last). */
 const KEPT = 200;
 /** A site that gave none is asked again after this long. */
 const AGAIN_MS = 10 * MIN;
@@ -32,21 +32,28 @@ export function iconHere(url) {
 /** The same once it is known, asked for only once for all the pages of a site. */
 export function iconOf(url) {
   const host = hostOf(url);
-  if (!icons.has(host)) {
-    const coming = fetchIcon(url)
-      .then((src) => (src ? small(src) : src))
-      .catch(() => null)
-      .then((icon) => {
-        if (icon === undefined) icons.delete(host);
-        else icons.set(host, icon);
-        // The network may have been down.
-        if (icon === null) setTimeout(() => icons.get(host) === null && icons.delete(host), AGAIN_MS);
-        return icon;
-      });
-    icons.set(host, coming);
-    if (icons.size > KEPT) icons.delete(icons.keys().next().value);
+  if (icons.has(host)) {
+    // Asked for again: it goes last, to be let go of after the others.
+    const icon = icons.get(host);
+    icons.delete(host);
+    icons.set(host, icon);
+    return Promise.resolve(icon);
   }
-  return Promise.resolve(icons.get(host));
+  const coming = fetchIcon(url)
+    .then((src) => (src ? small(src) : src))
+    .catch(() => null)
+    .then((icon) => {
+      // Let go of meanwhile, to keep to KEPT, it isn't put back.
+      if (icons.get(host) !== coming) return icon;
+      if (icon === undefined) icons.delete(host);
+      else icons.set(host, icon);
+      // The network may have been down.
+      if (icon === null) setTimeout(() => icons.get(host) === null && icons.delete(host), AGAIN_MS);
+      return icon;
+    });
+  icons.set(host, coming);
+  if (icons.size > KEPT) icons.delete(icons.keys().next().value);
+  return coming;
 }
 
 /** Picture `src` in a square of SIDE, as a PNG. */
