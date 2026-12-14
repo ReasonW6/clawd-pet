@@ -2256,7 +2256,7 @@ document.addEventListener("contextmenu", (e) => {
   if (e.target.closest("#menu")) return;
   if (!e.target.closest("#chat .msg")) return openMenu(e.clientX, e.clientY, was);
   // On a bubble of the chat: what to do with what it says.
-  const items = chatMenu(e.target, pickedWords() || wordsAtPress);
+  const items = chatMenu(e.target, pickedWords() || wordsAtPress, { x: e.clientX, y: e.clientY });
   if (!items.length) return;
   menuSeq++;
   showMenu(e.clientX, e.clientY, was, items);

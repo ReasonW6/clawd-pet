@@ -256,7 +256,7 @@ Claude 没活给它的时候，它一段一段地演小场景（戴厨师帽 →
 | `%USERPROFILE%\.clawd-pet\memory\` | 记得的事和关系 |
 | `%USERPROFILE%\.clawd-pet\usage.json` | AI 聊天这个月用了多少 token |
 | `%USERPROFILE%\.clawd-pet\recap.json` | 回顾的统计，保留约半年 |
-| `%USERPROFILE%\.clawd-pet\tokens.json` | 每个钟点用了多少 token，在回顾里看过才有，保留约半年 |
+| `%USERPROFILE%\.clawd-pet\tokens.json` | 每个钟点用了多少 token，在回顾里看过才有，保留约半年；还有每个对话记录读到了哪、最近两天的消息（只有 id 的哈希和数字），重启后接着读 |
 | `%USERPROFILE%\.clawd-pet\collection.json` | 动画图鉴 |
 | `%USERPROFILE%\.clawd-pet\hook-token` | 本地服务的口令，hook 和状态栏中继带着它 |
 | `%USERPROFILE%\.clawd-pet\key-urls.json` | 每个密钥只发往的地址（不含密钥） |

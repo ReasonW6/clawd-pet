@@ -28,7 +28,7 @@ import { labels, withLinks, spotIn, atSpot } from "./cites.js";
 import { tell, report } from "./trouble.js";
 import { SMALL_ROOM, sizesOn, columnOf, fitting, growsIn } from "./boxes.js";
 import { startIcons } from "./icons.js";
-import { wordsIn, pickedWords, unpick, placePick, pickRect, startPick } from "./quote.js";
+import { wordsIn, pickedWords, unpick, placePick, pickRect, startPick, waiting } from "./quote.js";
 import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, intoPeek, peekKeys, swapWords, drawSources, drawSearches, drawPictures, drawTrouble } from "./peek.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -652,12 +652,12 @@ function quoteWords(text) {
 }
 
 /** What the menu on a bubble has (pet.js), for a click on `target` in one; `words`: those picked
- *  as the button went down. Empty where there is nothing to copy. */
-export function chatMenu(target, words) {
+ *  as the button went down; `at`: where the menu opens. Empty where there is nothing to copy. */
+export function chatMenu(target, words, at) {
   const m = [...msgs].find((x) => x.el.contains(target));
   if (!m || m.gone) return [];
   const items = [];
-  if (words) items.push({ text: "复制所选内容", act: () => copyOut(words) }, { text: "引用所选内容", act: () => unpickTo(words) });
+  if (words) items.push({ text: "复制所选内容", act: () => copyOut(words) }, { text: "引用所选内容", act: () => unpickTo(words, at) });
   const link = target.closest("a[href]")?.getAttribute("href");
   if (link) items.push({ text: "复制链接", act: () => copyOut(link) });
   const markdown = withLinks(copyText(m), (n) => chat?.sources.get(n));
@@ -669,9 +669,12 @@ export function chatMenu(target, words) {
   return items;
 }
 
-function unpickTo(words) {
-  quoteWords(words);
+/** Quotes `words` from the menu opened at `at`; where there is no box for them yet, says so
+ *  there, as the button by them does. */
+function unpickTo(words, at) {
+  const shown = quoteWords(words);
   unpick();
+  if (!shown) waiting(at);
 }
 
 /** What bubble `m` says as it reads, without the marks of its Markdown; the same part of it as

@@ -1,16 +1,17 @@
 //! How many tokens Claude Code used and when, for the settings page's recap: counted from its
 //! transcripts (`~/.claude/projects`), which have them by message. Only when the page asks, and
 //! once it has, every day: there may be gigabytes of them, so after the first time only what was
-//! added since is read.
+//! added since is read, the pet started anew too.
 //!
-//! Nothing but the numbers is kept, in `~/.clawd-pet/tokens.json`: Claude Code deletes old
+//! Nothing but numbers is kept, in `~/.clawd-pet/tokens.json`: Claude Code deletes old
 //! transcripts (after 30 days unless told otherwise), and what was counted of them stays. By
 //! quarters of an hour since 1970, which the page puts into the user's own hours (ui/tokens.js):
-//! every time zone is whole quarters off.
+//! every time zone is whole quarters off. With them, how far each transcript was read and the
+//! messages of the last days, by the hashes of their ids.
 
 use crate::lock::Locked;
 use crate::memory::day_number;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -21,6 +22,9 @@ use std::time::SystemTime;
 /// As long as the recap keeps its days (recap.rs).
 const KEEP_DAYS: u32 = 190;
 const QUARTERS_A_DAY: u32 = 96;
+/// How long a message is kept by its id. Its blocks come within seconds, and one from longer ago
+/// that comes again (in a session branched off another) can't make its quarter count more.
+const RECENT_DAYS: u32 = 2;
 
 /// Tokens sent as new, written to the cache, read from it, and what came back.
 type Count = [u64; 4];
@@ -29,30 +33,37 @@ type Count = [u64; 4];
 #[serde(default)]
 struct Kept {
     slots: BTreeMap<u32, Count>,
+    seen: Seen,
 }
 
-/// What was read of the transcripts since the pet started.
-#[derive(Default)]
+/// What was read of the transcripts.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Seen {
     /// How far each was read.
+    #[serde(serialize_with = "named")]
     files: HashMap<PathBuf, u64>,
-    /// Each message by the hash of its id, with when it came and what it took. A message is
-    /// several records in a transcript, one for each of its blocks, and a session branched off
-    /// another has its messages over again in its own.
+    /// Each message of the last days by the hash of its id, with when it came and what it took.
+    /// A message is several records in a transcript, one for each of its blocks, and a session
+    /// branched off another has its messages over again in its own.
     messages: HashMap<u64, (u32, [u32; 4])>,
+}
+
+/// The paths that can be written down; one that can't is read again from the start.
+fn named<S: Serializer>(files: &HashMap<PathBuf, u64>, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_map(files.iter().filter_map(|(path, at)| Some((path.to_str()?, at))))
 }
 
 struct Store {
     path: PathBuf,
     kept: Kept,
-    seen: Seen,
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
 
 pub fn load(path: PathBuf) {
     let kept = crate::store::load(&path);
-    *STORE.locked() = Some(Store { path, kept, seen: Seen::default() });
+    *STORE.locked() = Some(Store { path, kept });
 }
 
 /// Everything there is, up to now: `slots`, `[quarter, new, written, read, back]` each, oldest
@@ -62,8 +73,10 @@ pub fn snapshot() -> Value {
     let from = now.saturating_sub(KEEP_DAYS * QUARTERS_A_DAY);
     let mut store = STORE.locked();
     let Some(s) = store.as_mut() else { return json!({ "slots": [] }) };
-    s.seen.read_all(&crate::hooks::claude_dir().join("projects"), from);
-    if s.kept.take(&s.seen, from) {
+    let read = s.kept.seen.read_all(&crate::hooks::claude_dir().join("projects"), from);
+    let counted = s.kept.take(from);
+    let forgot = s.kept.seen.forget(now.saturating_sub(RECENT_DAYS * QUARTERS_A_DAY));
+    if read || counted || forgot {
         if let Ok(text) = serde_json::to_string(&s.kept) {
             // Not written, it goes along with the next.
             let _ = crate::store::write(&s.path, &text);
@@ -89,9 +102,9 @@ impl Kept {
     /// Takes over what was counted, and lets go of what is older than `from`. Where a transcript
     /// is gone by now there is less to count than there was: what was counted then stays. Whether
     /// anything changed.
-    fn take(&mut self, seen: &Seen, from: u32) -> bool {
+    fn take(&mut self, from: u32) -> bool {
         let mut fresh: BTreeMap<u32, Count> = BTreeMap::new();
-        for (at, count) in seen.messages.values() {
+        for (at, count) in self.seen.messages.values() {
             let slot = fresh.entry(*at).or_default();
             for (sum, n) in slot.iter_mut().zip(count) {
                 *sum += u64::from(*n);
@@ -115,26 +128,40 @@ impl Kept {
 impl Seen {
     /// Reads on in every transcript under `dir`, those of subagents in folders of their own
     /// included. Links aren't followed. One not written to since `from` has nothing to count.
-    fn read_all(&mut self, dir: &Path, from: u32) {
+    /// Lets go of where those that are gone were read to. Whether anything changed.
+    fn read_all(&mut self, dir: &Path, from: u32) -> bool {
+        let had = std::mem::take(&mut self.files);
+        let mut read = false;
+        self.read_in(dir, from, &had, &mut read);
+        read || self.files.len() != had.len()
+    }
+
+    fn read_in(&mut self, dir: &Path, from: u32, had: &HashMap<PathBuf, u64>, read: &mut bool) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
             if kind.is_dir() {
-                self.read_all(&path, from);
+                self.read_in(&path, from, had, read);
             } else if kind.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jsonl")) {
                 let Ok(meta) = entry.metadata() else { continue };
                 let written = meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
                 if written.is_some_and(|t| t.as_secs() / 900 < u64::from(from)) {
                     continue;
                 }
-                let at = self.files.get(&path).copied().unwrap_or(0);
+                let was = had.get(&path).copied();
                 // Shorter than it was, it is another one by now.
-                let at = if meta.len() < at { 0 } else { at };
-                if meta.len() > at {
-                    let end = self.read(&path, at).unwrap_or(at);
-                    self.files.insert(path, end);
-                }
+                let at = was.filter(|at| *at <= meta.len()).unwrap_or(0);
+                let end = if meta.len() > at { self.read(&path, at).unwrap_or(at) } else { at };
+                *read |= was != Some(end);
+                self.files.insert(path, end);
             }
         }
+    }
+
+    /// Lets go of the messages that came before `before`. Whether there were any.
+    fn forget(&mut self, before: u32) -> bool {
+        let had = self.messages.len();
+        self.messages.retain(|_, (when, _)| *when >= before);
+        self.messages.len() != had
     }
 
     /// Reads the whole lines of `path` from `at` on; how far that went.
@@ -168,8 +195,6 @@ struct Record {
     #[serde(rename = "type")]
     kind: String,
     timestamp: String,
-    #[serde(default)]
-    uuid: String,
     message: Message,
 }
 
@@ -197,7 +222,9 @@ fn used(line: &str) -> Option<(u64, u32, [u32; 4])> {
     let r: Record = serde_json::from_str(line).ok().filter(|r: &Record| r.kind == "assistant")?;
     let u = r.message.usage;
     let count = [u.input_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens, u.output_tokens].map(|n| n.unwrap_or(0));
-    let id = r.message.id.unwrap_or(r.uuid);
+    // Each block of a message is a record of its own, so without the message's id there is no
+    // telling which go together: such a record isn't counted.
+    let id = r.message.id.filter(|id| !id.is_empty())?;
     Some((crate::recap::hash(&id), quarter(&r.timestamp)?, count))
 }
 
@@ -252,28 +279,74 @@ mod tests {
 
         let at = |s: &str| quarter(s).unwrap();
         let three = at("2026-12-14T03:00:00Z");
-        let mut seen = Seen::default();
         let mut kept = Kept::default();
-        seen.read_all(&dir, 0);
-        assert!(kept.take(&seen, 0));
+        assert!(kept.seen.read_all(&dir, 0));
+        assert!(kept.take(0));
         assert_eq!(kept.slots, BTreeMap::from([(three, [8, 100, 1000, 55])]));
         // Nothing new: nothing to write.
-        seen.read_all(&dir, 0);
-        assert!(!kept.take(&seen, 0));
+        assert!(!kept.seen.read_all(&dir, 0));
+        assert!(!kept.take(0));
 
         // The rest of the line came.
         std::fs::write(&main, first + &quoted + &half).unwrap();
-        seen.read_all(&dir, 0);
-        assert!(kept.take(&seen, 0));
+        assert!(kept.seen.read_all(&dir, 0));
+        assert!(kept.take(0));
         assert_eq!(kept.slots[&(three + 1)], [1, 1, 1, 1]);
 
-        // The transcripts gone, and the pet started anew: what was counted stays, until it is old.
+        // The transcripts gone: what was counted stays, until it is old.
         std::fs::remove_dir_all(&dir).unwrap();
-        let mut seen = Seen::default();
-        seen.read_all(&dir, 0);
-        assert!(!kept.take(&seen, 0));
+        assert!(kept.seen.read_all(&dir, 0));
+        assert!(kept.seen.files.is_empty());
+        assert!(!kept.take(0));
+        assert!(kept.seen.forget(u32::MAX));
+        assert!(!kept.take(0));
         assert_eq!(kept.slots.len(), 2);
-        assert!(kept.take(&seen, three + 1));
+        assert!(kept.take(three + 1));
         assert_eq!(kept.slots.len(), 1);
+    }
+
+    #[test]
+    fn a_pet_started_anew_reads_on_from_where_it_was() {
+        let dir = std::env::temp_dir().join(format!("clawd-pet-tokens-anew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("s1.jsonl");
+        let before = said("a", "2026-12-14T03:01:00Z", [1, 2, 3, 4]);
+        std::fs::write(&main, &before).unwrap();
+        let mut kept = Kept::default();
+        kept.seen.read_all(&dir, 0);
+        kept.take(0);
+        // Long ago by now: only the count of it stays.
+        kept.seen.forget(u32::MAX);
+        let text = serde_json::to_string(&kept).unwrap();
+
+        let mut kept: Kept = serde_json::from_str(&text).unwrap();
+        assert_eq!(kept.seen.files[&main], before.len() as u64);
+        std::fs::write(&main, before + &said("b", "2026-12-14T05:01:00Z", [5, 0, 0, 5])).unwrap();
+        assert!(kept.seen.read_all(&dir, 0));
+        // Only what came after was read: the message from before isn't there again.
+        assert_eq!(kept.seen.messages.len(), 1);
+        assert!(kept.take(0));
+        let at = |s: &str| quarter(s).unwrap();
+        assert_eq!(kept.slots, BTreeMap::from([(at("2026-12-14T03:00:00Z"), [1, 2, 3, 4]), (at("2026-12-14T05:00:00Z"), [5, 0, 0, 5])]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_recent_messages_are_kept() {
+        let mut seen = Seen::default();
+        seen.messages.insert(1, (10, [1; 4]));
+        seen.messages.insert(2, (20, [1; 4]));
+        assert!(seen.forget(15));
+        assert_eq!(seen.messages.keys().collect::<Vec<_>>(), [&2]);
+        assert!(!seen.forget(15));
+    }
+
+    #[test]
+    fn a_record_without_its_messages_id_counts_for_nothing() {
+        let line = said("a", "2026-12-14T03:01:00Z", [1, 2, 3, 4]);
+        assert!(used(&line).is_some());
+        assert_eq!(used(&line.replace(r#""id":"a","#, "")), None);
+        assert_eq!(used(&line.replace(r#""id":"a""#, r#""id":"""#)), None);
     }
 }

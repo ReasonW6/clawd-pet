@@ -138,6 +138,31 @@ export function placePick() {
  *  there; undefined while it is away. */
 export const pickRect = () => (button.hidden ? undefined : new DOMRect(button.offsetLeft, button.offsetTop, button.offsetWidth, button.offsetHeight));
 
+/** The button says where the words quoted went, while there is no box yet for them to show in:
+ *  where it is, or with it away, by `at` (`{ x, y }` in the window: where the menu that quoted
+ *  them was opened). */
+export function waiting(at = null) {
+  if (button.hidden && !at) return;
+  clearTimeout(button.saying);
+  draw("等它说完，会放进输入框");
+  if (button.hidden) {
+    button.hidden = false;
+    const { offsetWidth: w, offsetHeight: h } = button;
+    const edges = around();
+    const [left, right] = [MARGIN + edges.left, innerWidth - MARGIN - edges.right - w];
+    const [top, bottom] = [MARGIN + edges.top, innerHeight - MARGIN - edges.bottom - h];
+    const over = at.y - GAP - h >= top;
+    button.style.left = `${Math.round(clamp(at.x - w / 2, left, Math.max(left, right)))}px`;
+    button.style.top = `${Math.round(clamp(over ? at.y - GAP - h : at.y + GAP, top, Math.max(top, bottom)))}px`;
+    spot = "";
+  }
+  button.saying = setTimeout(() => {
+    button.saying = 0;
+    hide();
+  }, SAID_MS);
+  moved();
+}
+
 /** `chatEl`: what the bubbles are in; `edges`: how much of the window is off screen on each side;
  *  `onMove`: called when the button comes, goes or moves; `give`: takes the words quoted, and
  *  says whether they are in a box now (or else wait for one). */
@@ -152,13 +177,7 @@ export function startPick(chatEl, edges, onMove, give) {
     const shown = quote(text);
     getSelection().removeAllRanges();
     if (shown) return hide();
-    draw("等它说完，会放进输入框");
-    button.hidden = false;
-    button.saying = setTimeout(() => {
-      button.saying = 0;
-      hide();
-    }, SAID_MS);
-    moved();
+    waiting();
   };
   chatEl.addEventListener("pointerdown", (e) => {
     if (e.button === 0) picking = true;
