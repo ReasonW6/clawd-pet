@@ -376,9 +376,11 @@ for (const back of document.querySelectorAll("button.back")) {
   back.ariaLabel = back.title;
   back.onclick = from.onclick = () => backTo(back.dataset.back, back.dataset.under);
 }
+// Not with words written that aren't saved yet: the button is for that, a press of the mouse's
+// side button by mistake isn't.
 const goBack = (e) => {
   const back = document.querySelector("section.active .back");
-  if (!back || $("confirm").open) return;
+  if (!back || $("confirm").open || unsaved()) return;
   e.preventDefault();
   back.click();
 };
@@ -2232,6 +2234,14 @@ function startWrite() {
   text.focus();
 }
 
+/** Whether the page on show has words in it that aren't saved: a new note, or one being changed. */
+function unsaved() {
+  const page = document.querySelector("section.active")?.id;
+  if (page === "tab-memory-new") return Boolean($("memory-new-name").value.trim() || $("memory-new-text").value.trim());
+  if (page === "tab-memory-note" && !$("memory-write").hidden) return $("memory-text").value !== writingFrom.join("\n");
+  return false;
+}
+
 function closeWrite() {
   $("memory-write").hidden = true;
   $("memory-lines").hidden = false;
@@ -2892,8 +2902,9 @@ function drawHeat(days, today) {
   if (heat?.today !== today) buildHeat(today);
   const of = heatOf(heat.cells);
   const amounts = heat.cells.map(({ day }) => of.amount(day));
-  heat.cells.forEach(({ el: cell }, i) => {
+  heat.cells.forEach(({ day, el: cell }, i) => {
     cell.className = `cell ${amounts[i] === null ? "none" : `l${heatKit.shadeOf(amounts[i], of.steps)}`}`;
+    cell.ariaLabel = `${shortDay(day)} 周${WEEKDAYS[weekday(day)]}，${dayWords(of, day, amounts[i])}`;
   });
   const path = heatKit.outlineOf(days[0], days.at(-1), today);
   heat.line.style.opacity = path ? 1 : 0;
@@ -2917,9 +2928,13 @@ function drawHeat(days, today) {
 function buildHeat(today) {
   const box = $("heat-map");
   box.replaceChildren();
+  box.role = "group";
+  box.ariaLabel = "半年里的每一天：方向键换一天，回车看那天";
   for (const { first, month, col } of heatKit.monthsTo(today)) {
-    const name = el("button", "month", `${month}月`);
-    name.style.gridColumn = `${col + 2} / span 2`;
+    // Two columns' room, but none past the last one: a column more would push the cells along.
+    const last = col === heatKit.WEEKS - 1;
+    const name = el("button", last ? "month last" : "month", `${month}月`);
+    name.style.gridColumn = `${col + 2} / span ${last ? 1 : 2}`;
     name.onclick = () => {
       setPeriod("month", first);
       drawRecap();
@@ -2931,9 +2946,13 @@ function buildHeat(today) {
     name.style.gridRow = row + 2;
     box.append(name);
   }
+  // Each day a button with what it was as its name (drawHeat); one of them at a time is reached
+  // with Tab, the others from it with the arrow keys.
   const cells = heatKit.cellsTo(today).map(({ day, col, row }) => {
     const cell = el("i");
     cell.dataset.day = day;
+    cell.role = "button";
+    cell.tabIndex = day === today ? 0 : -1;
     cell.style.gridArea = `${row + 2} / ${col + 2}`;
     return { day, el: cell };
   });
@@ -2960,23 +2979,33 @@ function drawLegend(of, amounts) {
   $("heat-legend").classList.toggle("hush", !amounts.some(Boolean));
 }
 
-/** What the day under the cursor was, over it. */
+/** What `day`, with `amount`, was: first what the map's shade is of, then the rest. */
+const dayParts = (of, day, amount) => (amount ? of.tell(day) : [amount === null ? of.unknown : of.zero]);
+
+/** The same as words, for a screen reader: "2 小时 5 分，搞定 3 个任务". */
+const dayWords = (of, day, amount) => dayParts(of, day, amount).map((part) => (typeof part === "string" ? part : part.textContent)).join("，");
+
+/** What the day under the cursor, or with the focus on it, was: over it, or under it when there
+ *  is no room above. */
 function showDayTip() {
   const tip = $("heat-tip");
   const cell = heat.cells.find(({ day }) => day === heatDay);
   tip.hidden = !cell || !cell.el.offsetWidth;
   if (tip.hidden) return;
   const of = heatOf(heat.cells);
-  const amount = of.amount(heatDay);
-  const [said, ...more] = amount ? of.tell(heatDay) : [amount === null ? of.unknown : of.zero];
+  const [said, ...more] = dayParts(of, heatDay, of.amount(heatDay));
   const parts = el("div", "parts");
   parts.append(...more);
   tip.replaceChildren(el("small", "", `${shortDay(heatDay)} 周${WEEKDAYS[weekday(heatDay)]}`), el("b", "", said), ...(more.length ? [parts] : []));
   const at = cell.el.getBoundingClientRect();
   const mid = at.left + at.width / 2;
   const left = Math.max(8, Math.min(mid - tip.offsetWidth / 2, innerWidth - 8 - tip.offsetWidth));
+  // Not over the title bar either: the page scrolls under it.
+  const above = at.top - tip.offsetHeight - 7;
+  const under = above < document.querySelector("main").getBoundingClientRect().top + 4 && at.bottom + 7 + tip.offsetHeight <= innerHeight - 8;
+  tip.classList.toggle("under", under);
   tip.style.left = `${left}px`;
-  tip.style.top = `${at.top - tip.offsetHeight - 7}px`;
+  tip.style.top = `${under ? at.bottom + 7 : above}px`;
   tip.style.setProperty("--at", `${mid - left}px`);
 }
 
@@ -3061,6 +3090,27 @@ function initRecap() {
   };
   map.onpointerover = (e) => tipOf(e.target.dataset.day);
   map.onpointerleave = () => tipOf(null);
+  // From the keyboard: the day with the focus shows as the one under the cursor does, Enter or
+  // Space opens it, and the arrows go a day up or down and a week left or right.
+  map.addEventListener("focusin", (e) => e.target.dataset.day && tipOf(e.target.dataset.day));
+  map.addEventListener("focusout", (e) => !map.contains(e.relatedTarget) && tipOf(null));
+  map.addEventListener("keydown", (e) => {
+    const { day } = e.target.dataset;
+    if (!day) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      e.target.click();
+      return;
+    }
+    const step = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 }[e.key];
+    if (!step || e.altKey) return;
+    e.preventDefault();
+    const to = heat.cells.find((c) => c.day === addDays(day, step));
+    if (!to) return;
+    e.target.tabIndex = -1;
+    to.el.tabIndex = 0;
+    to.el.focus();
+  });
   // The map scrolls away from under it.
   document.querySelector("main").addEventListener("scroll", () => tipOf(null));
   document.querySelector('nav button[data-tab="recap"]').addEventListener("click", showRecap);

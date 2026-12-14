@@ -1437,26 +1437,27 @@ function drawBubble() {
     const args = summarize(p.tool_input);
     if (args) card.append(el("pre", "", args));
     // Handing it back to Claude on the left, as on a question card; above the buttons
-    // when they have key caps, which take the width.
+    // when they have key caps and there is no room for it beside them.
     const actions = el("div", req.caps ? "actions caps" : "actions");
+    const answers = el("span", "answers");
     const side = el("span", "side");
     const pass = button("回 Claude 里处理", "link", () => decide(req, "pass"));
     pass.title = "气泡收起，在 Claude Code 里照常作答";
     side.append(pass);
     if (perms.length > 1) side.append(el("span", "", `还有 ${perms.length - 1} 个在排队`));
-    actions.append(side);
     const deny = button("拒绝", "deny", () => decide(req, "deny"));
     keyCap(deny, "deny", req.caps);
-    actions.append(deny);
+    answers.append(deny);
     if (sug) {
       const b = button("总是允许", "", () => decide(req, "always", sug));
       b.title = suggestionText(sug);
       keyCap(b, "always", req.caps);
-      actions.append(b);
+      answers.append(b);
     }
     const allow = button("允许", "allow", () => decide(req, "allow"));
     keyCap(allow, "allow", req.caps);
-    actions.append(allow);
+    answers.append(allow);
+    actions.append(side, answers);
     card.append(actions);
     bubble.append(card);
     bubble.hidden = false;

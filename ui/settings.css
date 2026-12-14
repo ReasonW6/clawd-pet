@@ -2793,6 +2793,12 @@ button.danger:not(:disabled):hover {
   line-height: 14px;
 }
 
+/* Over the last column: from its right edge, leftwards, so as not to widen the grid. */
+.heat-map .month.last {
+  justify-self: end;
+  margin: 0 -3px 0 0;
+}
+
 .heat-map .month:hover {
   background: var(--clawd-soft);
   color: var(--clawd-deep);
@@ -2852,17 +2858,23 @@ button.danger:not(:disabled):hover {
   cursor: pointer;
 }
 
-.heat-map .cell:hover::before {
+.heat-map .cell:focus {
+  outline: none;
+}
+
+.heat-map .cell:hover::before,
+.heat-map .cell:focus-visible::before {
   box-shadow: 0 0 0 1.5px var(--clawd-deep);
 }
 
-/* Round the days on show, in the gap between the cells. */
+/* Round the days on show, in the gap between the cells: over the cells' own area of the grid,
+   so that it stays on them whatever the names over the columns take. */
 .heat-map svg {
   position: absolute;
-  right: 0;
-  bottom: 0;
-  width: calc(26 * var(--cell));
-  height: calc(7 * var(--cell));
+  grid-area: 2 / 2 / 9 / 28;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   overflow: visible;
   transform: translate(-0.5px, -0.5px);
   pointer-events: none;
@@ -2987,6 +2999,13 @@ button.danger:not(:disabled):hover {
   border-width: 0 2px 2px 0;
   background: var(--card);
   transform: rotate(45deg);
+}
+
+/* Under the day, when there is no room over it: the corner on top. */
+#heat-tip.under::after {
+  top: -6px;
+  bottom: auto;
+  border-width: 2px 0 0 2px;
 }
 
 #heat-tip small {
