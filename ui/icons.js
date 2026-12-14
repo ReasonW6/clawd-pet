@@ -25,8 +25,13 @@ export function startIcons(get) {
 /** The icon of the site page `url` is on, if it is here already; null when the site has none,
  *  undefined while that isn't known. */
 export function iconHere(url) {
-  const icon = icons.get(hostOf(url));
-  return icon instanceof Promise ? undefined : icon;
+  const host = hostOf(url);
+  const icon = icons.get(host);
+  if (icon === undefined || icon instanceof Promise) return undefined;
+  // Used again: it goes last, as with iconOf.
+  icons.delete(host);
+  icons.set(host, icon);
+  return icon;
 }
 
 /** The same once it is known, asked for only once for all the pages of a site. */
