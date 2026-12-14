@@ -8,7 +8,7 @@
 // then with a bar beside it for where in it that is. A bubble can be copied, and a message edited
 // and sent again, which stops the reply under way and drops what came after the message.
 // Files dropped on the pet go into the box and along with the message, as do those whose
-// path the message has in it.
+// path the message has in it, and words picked in a bubble to be quoted (quote.js).
 // The conversation lives here only until the chat is closed.
 //
 // A reply has a line on top saying what it is at, and shows what it did on the way (a
@@ -21,13 +21,14 @@
 // again mid-flight carries on smoothly from wherever it is.
 
 import { MIN, now, pick, el, clamp } from "./util.js";
-import { cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn } from "./thread.js";
+import { cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn, quotesOf } from "./thread.js";
 import { art, headWords, rowWords, detailOf, aboutAll, foundOf, stateOf, countOf, took, triedLast, online } from "./steps.js";
 import { chips, mayNameFile, nameOf } from "./files.js";
 import { labels, withLinks, spotIn, atSpot } from "./cites.js";
 import { tell, report } from "./trouble.js";
 import { SMALL_ROOM, sizesOn, columnOf, fitting, growsIn } from "./boxes.js";
 import { startIcons } from "./icons.js";
+import { wordsIn, pickedWords, unpick, placePick, pickRect, startPick } from "./quote.js";
 import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, intoPeek, peekKeys, swapWords, drawSources, drawSearches, drawPictures, drawTrouble } from "./peek.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -75,14 +76,11 @@ const AIM_MS = 450;
 const SCROLLBAR = 8;
 /** The part of the column the small bubbles are in, the pet in the middle of it. */
 const LANE = 300;
-/** A reply's box takes this long (ms) to get to another size (when it does, boxes.js has); and the
- *  window is made big enough for all of them once the box is this full. */
+/** A reply's box takes this long (ms) to get to another size (when it does, boxes.js has). */
 const BLOW_MS = 900;
-const SOON_FULL = 0.6;
-/** How long its words take to come up laid out afresh meanwhile, and those as they were before to
- *  go (style.css `sized`, `ghost`). */
-const SIZED_MS = 600;
-const GHOST_MS = 360;
+/** How long its words as they were before take to go, off those laid out afresh under them
+ *  (style.css `ghost`). */
+const GHOST_MS = 400;
 /** What a box is to have to spare once its reply is done, for what comes under it: the box for
  *  the next message. */
 const NEXT_BOX = 46;
@@ -208,8 +206,6 @@ export function openChat(opener = "") {
   const at = (url) => [...sources.values()].find((s) => s.url === url) ?? keepSource(sources, { n: OWN_LINKS + sources.size, url, title: "", date: "", about: "" });
   Object.assign(thread, { sources, pictures, cites: labels((n) => sources.get(n), at), pull: null });
   chat = { seq: ++chatSeq, req: 0, history: [], ...thread, phase: "idle", reply: null, quietSince: now(), looked: false, opener, log: [], searched: false, ...started };
-  // The room made for the last chat, whose bubbles may not be gone yet, isn't this one's.
-  makeRoom(false);
   if (opener) {
     const m = addMsg("ai");
     m.full = opener;
@@ -299,7 +295,6 @@ export function closeChat() {
   letPull(false);
   chat = null;
   chatEl.classList.remove("looking");
-  if (!msgs.size) makeRoom(false);
   pet.render();
 }
 
@@ -584,8 +579,8 @@ function fillCompose(m, text, files = []) {
 }
 
 /** Whether what is in box `m` can be sent: words, or files that could be read, once all of
- *  them have been. */
-const ready = (m) => !m.checking && !m.files.some((f) => f.pending) && Boolean(m.input.value.trim() || m.files.some((f) => f.kind));
+ *  them have been. Words quoted are only what the message is about. */
+const ready = (m) => !m.checking && !m.files.some((f) => f.pending) && Boolean(m.input.value.trim() || m.files.some((f) => f.kind && f.kind !== "quote"));
 
 /** The files in box `m`, over what is typed. `named`: some just came from what is typed, and
  *  are said to have. */
@@ -629,17 +624,69 @@ async function pasteFiles(pictures) {
   }
 }
 
-/** Takes `files`, shown at once by their names. `read` has the backend read those that
- *  aren't there yet, for chat number `seq`, and comes back with what became of each. */
-async function take(files, read) {
-  if (!chat) openChat();
-  const { seq } = chat;
+/** The box what is given to the chat goes into, on show: the one for the next message, or the
+ *  message being edited. Null while a reply is under way, when it waits in `chat.held`. */
+function boxForMore() {
   if (chat.browse && !chat.editing) {
     follow();
     layoutChat();
   }
   if (chat.standby) wakeCompose(chat.standby);
-  const box = composing() || (chat.phase === "idle" ? openCompose() : null);
+  return composing() || (chat.phase === "idle" ? openCompose() : null);
+}
+
+/** `text`, from a bubble of the chat, goes along with the next message as what it is about.
+ *  Whether it is in a box now; or else it waits for the next one. */
+function quoteWords(text) {
+  if (!chat || !text) return true;
+  const box = boxForMore();
+  const there = box ? box.files : chat.held;
+  if (!there.some((f) => f.quote === text)) there.push({ kind: "quote", quote: text });
+  chat.quietSince = now();
+  if (!box) return false;
+  drawFiles(box);
+  layoutChat();
+  reveal(box);
+  focusCompose(box);
+  return true;
+}
+
+/** What the menu on a bubble has (pet.js), for a click on `target` in one; `words`: those picked
+ *  as the button went down. Empty where there is nothing to copy. */
+export function chatMenu(target, words) {
+  const m = [...msgs].find((x) => x.el.contains(target));
+  if (!m || m.gone) return [];
+  const items = [];
+  if (words) items.push({ text: "复制所选内容", act: () => copyOut(words) }, { text: "引用所选内容", act: () => unpickTo(words) });
+  const link = target.closest("a[href]")?.getAttribute("href");
+  if (link) items.push({ text: "复制链接", act: () => copyOut(link) });
+  const markdown = withLinks(copyText(m), (n) => chat?.sources.get(n));
+  if (!markdown) return items;
+  if (items.length) items.push(null);
+  items.push({ text: "复制消息", act: () => copyOut(plainText(m)) });
+  // The user's own is as it was typed either way.
+  if (m.kind === "ai") items.push({ text: "复制为 Markdown", act: () => copyOut(markdown) });
+  return items;
+}
+
+function unpickTo(words) {
+  quoteWords(words);
+  unpick();
+}
+
+/** What bubble `m` says as it reads, without the marks of its Markdown; the same part of it as
+ *  the copy button has (copyText). */
+function plainText(m) {
+  const answer = m.kind === "ai" && m.body.querySelector(":scope > .text");
+  return answer ? wordsIn(answer.cloneNode(true)) : copyText(m);
+}
+
+/** Takes `files`, shown at once by their names. `read` has the backend read those that
+ *  aren't there yet, for chat number `seq`, and comes back with what became of each. */
+async function take(files, read) {
+  if (!chat) openChat();
+  const { seq } = chat;
+  const box = boxForMore();
   const there = box ? box.files : chat.held;
   const fresh = files.filter(({ path }) => !path || !there.some((f) => f.path === path)).map((f) => ({ ...f, pending: true }));
   there.push(...fresh);
@@ -858,6 +905,9 @@ function sendChat(m) {
   chat.counted = true;
   m.logged = logChat("user", text);
   const asked = { role: "user", text, files: idsOf(m.gave) };
+  // Apart from what the user said, which is all that counts as theirs (memory, links to open).
+  const quotes = quotesOf(m.gave);
+  if (quotes.length) asked.quotes = quotes;
   m.said = asked;
   chat.history.push(asked);
   if (chat.history.length > CHAT_HISTORY * 1.5) chat.history = chat.history.slice(-CHAT_HISTORY);
@@ -1483,10 +1533,10 @@ function fold(m, open, end = false) {
 
 const CALM = matchMedia("(prefers-reduced-motion: reduce)");
 
-/** How high the chat gets, its question and all, with a reply's box of size `i`. */
+/** How high the chat gets, its question and all, with a reply's box of size `i`: no higher than
+ *  the window has on screen. */
 function highOf(i) {
-  const there = roomFor && roomFor === chat ? chatEl.clientHeight : Infinity; // or else it grows to have it
-  return Math.min(there, i ? sizes[i].high : pet.chatHeight(SMALL_ROOM, chatEl.classList.contains("below")));
+  return Math.min(chatEl.clientHeight, i ? sizes[i].high : pet.chatHeight(SMALL_ROOM, chatEl.classList.contains("below")));
 }
 
 /** How big what is in `m` is, for its card to go around. */
@@ -1495,19 +1545,17 @@ function gauge(m) {
   m.nh = Math.max(m.least || 0, Math.ceil(m.body.offsetHeight) + 2 * CARD_BORDER);
 }
 
-/** A reply under way that doesn't fit its box any more is blown up to the next size, if the window
- *  has more room than it takes now, and nothing opened in it is being looked at. `others`: how high
- *  what is up with it is. */
+/** A reply under way that doesn't fit its box any more is blown up to the next size, if there is
+ *  more room on screen than it takes now, and nothing opened in it is being looked at. `others`:
+ *  how high what is up with it is. */
 function swell(r, others) {
   if (r) r.filling = false;
   if (!r?.work || r.finished || !r.sp || r.stay) return;
   const room = highOf(r.size) - CHAT_TOP_ROOM - others;
-  if (r.nh > room * SOON_FULL) makeRoom();
   if (r.size === sizes.length - 1 || r.nh <= room) return void (r.fullAt = null);
   const wide = (i) => Math.min(sizes[i].words, chatEl.clientWidth - ACTS_ROOM.ai - SCROLLBAR);
-  const high = (i) => Math.min(chatEl.clientHeight, highOf(i));
   const next = r.size + 1;
-  if (wide(next) < wide(r.size) + 20 && high(next) < high(r.size) + 20) return;
+  if (wide(next) < wide(r.size) + 20 && highOf(next) < highOf(r.size) + 20) return;
   r.fullAt ??= now();
   clearTimeout(r.swelling);
   const left = growsIn(now(), r.sizedAt ?? r.since, r.fullAt);
@@ -1539,7 +1587,6 @@ function suit(m) {
   m.el.dataset.size = m.size;
   if (more) more.hidden = false;
   if (work) [work.hidden, work.style.height] = was;
-  if (size) makeRoom();
   if (size !== m.size) resize(m, size);
 }
 
@@ -1551,7 +1598,7 @@ function refit(m) {
 }
 
 /** Box `m` goes over to size `i`, like a balloon that air is slowly blown into, or let out of: its
- *  words as they were fade out over them laid out afresh. */
+ *  words as they were fade out over them laid out afresh (ghostOf). */
 function resize(m, i) {
   const up = i > m.size;
   const was = !CALM.matches && m.sp && m.el.isConnected && ghostOf(m);
@@ -1563,6 +1610,10 @@ function resize(m, i) {
   m.sizedAt = now();
   m.fullAt = null;
   m.el.dataset.size = i;
+  // Laid out afresh, they are followed from where they end now.
+  m.tall = undefined;
+  m.rises = false;
+  m.behind = null;
   gauge(m);
   // What is being read in it stays where it is on the card, as far as it can.
   if (m.stay) m.card.scrollTop = m.stay.offsetTop - at;
@@ -1573,28 +1624,29 @@ function resize(m, i) {
     m.sp.j.vel += up ? 0.3 : -0.2;
     if (up) puff(m);
     if (was) {
+      for (const old of m.el.querySelectorAll(":scope > .ghost")) old.remove();
       m.el.append(was);
       setTimeout(() => was.remove(), GHOST_MS);
     }
-    // Its words, laid out afresh, come up as the box gets there (style.css).
-    clearTimeout(m.sizing);
-    m.body.classList.remove("sized");
-    void m.body.offsetWidth;
-    m.body.classList.add("sized");
-    // Over with that, or what comes into the reply later would come up so too.
-    m.sizing = setTimeout(() => m.body.classList.remove("sized"), SIZED_MS);
   }
   animate();
 }
 
-/** What shows of the words of `m` as they are laid out now, to lie over it for a moment; but for
- *  the line on top, which stays where it is, clear of those that went by under it. */
+/** What shows of the words of `m` as they are laid out now, to lie over it for a moment, on paper
+ *  of its own: those under it are there in full all along, and what shows of either is never
+ *  fainter than words are. The line on top stays where it is, clear of it. */
 function ghostOf(m) {
-  const ghost = el("div", m.card.scrollTop > 0 && m.head?.classList.contains("live") ? "ghost under" : "ghost");
+  const { scrollTop: gone, scrollHeight, clientHeight } = m.card;
+  const ghost = el("div", "ghost");
   ghost.inert = true;
+  const head = m.head?.isConnected ? Math.max(0, m.head.offsetTop + m.head.offsetHeight - gone) : 0;
+  ghost.style.setProperty("--clear", `${head}px`);
+  // Words going by under that line come out from under it softly.
+  ghost.style.setProperty("--soft", `${head && gone ? 12 : 2}px`);
   const body = m.body.cloneNode(true);
-  body.classList.remove("sized");
-  body.style.cssText = `width: ${m.body.offsetWidth}px; max-width: none; top: ${-m.card.scrollTop}px`;
+  // At their end, they stay there as the box gets higher, as those under it do.
+  const ended = gone > 0 && scrollHeight - clientHeight - gone < 2;
+  body.style.cssText = `position: absolute; width: ${m.body.offsetWidth}px; max-width: none; ${ended ? "bottom: 0" : `top: ${-gone}px`}`;
   ghost.append(body);
   return ghost;
 }
@@ -2181,7 +2233,7 @@ export function layoutChat() {
   if (list.includes(chat.reply)) swell(chat.reply, b ? 0 : all() - chat.reply.nh);
   const total = all();
   // As high as the biggest of the boxes brings with it.
-  const height = Math.min(chatEl.clientHeight, highOf(Math.max(0, ...(b ? chat.items : list).map((m) => m.size))));
+  const height = highOf(Math.max(0, ...(b ? chat.items : list).map((m) => m.size)));
   // One close button, on the top bubble that has one (looking back, the view has its own);
   // one tail, on the bubble next to the pet.
   const closer = b ? null : list.find((m) => m.el.querySelector(":scope > .x"));
@@ -2208,14 +2260,17 @@ export function layoutChat() {
       // A long reply scrolls rather than pushing the rest out of the window.
       const h = m.kind === "ai" ? clamp(height - CHAT_TOP_ROOM - (total - m.nh), 56, m.nh) : m.nh;
       const scroll = h < m.nh;
-      m.card.classList.toggle("scroll", scroll);
+      // Given more room, it is still too small for what is in it until it has grown: its words go
+      // by under the line on top until then (frame), or that line would jump.
+      m.growing = !scroll && Boolean(m.sp) && m.sp.h.v < m.nh - 1 && m.card.classList.contains("scroll");
+      m.card.classList.toggle("scroll", scroll || m.growing);
       // Scrolled while the card was catching up with what is in it. Up and down the
       // browser brings it back itself as the card grows: with its border counted it has
       // nothing left to scroll at rest, and setting it here would jump to the top.
       m.card.scrollLeft = 0;
       const landed = m === chat.landed && staying.has(m);
       // About to grow, it has no scrollbar.
-      m.card.classList.toggle("filling", Boolean(m.filling));
+      m.card.classList.toggle("filling", Boolean(m.filling || m.growing));
       settle(m, { y: y - (chat.pull?.out ?? 0), w: m.nw + (scroll && !m.filling ? SCROLLBAR : 0), h, s: 1, o: 1 }, landed);
       if (landed) {
         m.el.style.height = `${m.sp.h.v}px`;
@@ -2501,8 +2556,7 @@ export function chatRects() {
     const top = Math.min(r.top, b ? Math.max(side.top, viewEl.getBoundingClientRect().top) : side.top);
     return new DOMRect(r.x, top, r.width, Math.max(r.bottom, b ? 0 : side.bottom) - top);
   });
-  const card = peekRect();
-  if (card) acts.push(card);
+  for (const r of [peekRect(), pickRect()]) if (r) acts.push(r);
   if (!b) return [...rects(".msg:not(.gone, .standby) > .card, .msg:not(.gone, .standby, .nox) > .x"), ...acts];
   const around = [...rects(".view > .x, .view > .bar:not([hidden])"), ...acts];
   if (b.box) around.push(b.box.card.getBoundingClientRect());
@@ -2558,21 +2612,12 @@ let lastHits = 0;
 
 /** The three sizes of a reply's box on this screen. */
 let sizes = sizesOn(screen.availWidth, screen.availHeight);
-/** The chat the window has room for the biggest of them for: from when one of its replies is about
- *  to outgrow the small one until its bubbles have gone, so that it is resized no more than once
- *  each way. A chat opened meanwhile starts without (openChat). */
-let roomFor = null;
 
-/** The room the chat takes, for the window to grow to (pet.js, growRoom): px high and wide, 0 for
- *  no more than there is anyway. */
-export const chatNeed = () => (roomFor ? { high: sizes[2].high, wide: columnOf(sizes[2]) + 16 } : { high: 0, wide: 0 });
-
-function makeRoom(on = true) {
-  if (on && !chat) return;
-  const to = on ? chat : null;
-  if (roomFor === to) return;
-  roomFor = to;
-  pet.growRoom();
+/** The room the biggest of them takes on this screen, for the window to have (pet.js, growRoom):
+ *  px high and wide. */
+export function chatRoom() {
+  const big = sizesOn(screen.availWidth, screen.availHeight)[2];
+  return { high: big.high, wide: columnOf(big) + 16 };
 }
 
 function animate() {
@@ -2608,10 +2653,7 @@ function frame(t) {
       m.el.remove();
       msgs.delete(m);
       m.sp = null; // back on show later, it comes in afresh
-      if (!msgs.size) {
-        if (!chat) makeRoom(false);
-        pet.renderBubble(); // whatever the chat kept out of the way comes back
-      }
+      if (!msgs.size) pet.renderBubble(); // whatever the chat kept out of the way comes back
       continue;
     }
     // One on its way out goes as it was, cut where it was cut.
@@ -2637,13 +2679,18 @@ function frame(t) {
     m.el.style.transformOrigin = below ? `${tail}px -14px` : `${tail}px ${height + 14}px`;
     m.el.style.transform = `translate(${x}px, ${below ? y.v : -y.v}px) scale(${s.v * (1 + j.v)}, ${s.v * (1 - 0.8 * j.v)})`;
     m.el.style.opacity = clamp(o.v, 0, 1);
+    if (m.growing && (b || h.v >= m.nh - 1 || h.v === h.to)) {
+      m.growing = false;
+      if (!b) m.card.classList.remove("scroll", "filling");
+    }
     const held = b && !m.gone && b.spans.find((s) => s.m === m && s.extra);
     if (held) scrollCard(held, below);
     // Followed as it is written, its last words are what shows, once the view is back with them.
     else if (m.fold ? m.foldEnd : follows(m)) {
+      const rises = !m.fold && glide(m);
       if (m.behind?.run(dt)) moving = true;
       else m.behind = null;
-      m.card.scrollTop = m.card.scrollHeight - m.card.clientHeight - (m.behind?.v ?? 0);
+      m.card.scrollTop = rises ? 0 : m.card.scrollHeight - m.card.clientHeight - (m.behind?.v ?? 0);
     } else if (m.fold) m.card.scrollTop = 0;
     else if (m.opening) {
       m.card.scrollTop = showRow(m, m.card.scrollTop, h.to - 2 * CARD_BORDER);
@@ -2652,12 +2699,32 @@ function frame(t) {
   }
   if (b && placeClose(b, below, dt)) moving = true;
   placePeek(sameCite);
+  placePick();
   if (t - lastHits > 120 || !moving) {
     lastHits = t;
     pet.queueHitRects();
   }
   animating = moving;
   if (moving) requestAnimationFrame(frame);
+}
+
+/** As reply `m`, followed, gets longer, its words go up smoothly rather than a line at a time. In a
+ *  card that is getting as high as they are, they go with its top, the newest line coming into view
+ *  under them (gives back true then); in one that scrolls, they catch up with their end on a
+ *  spring. How far that is is kept here: the browser may have the card at the end by now. */
+function glide(m) {
+  const { scrollHeight: tall, clientHeight } = m.card;
+  const rises = !m.card.classList.contains("scroll");
+  // Until now all of them went with the top of the card.
+  const left = m.rises ? tall - clientHeight : tall - (m.tall ?? tall);
+  m.tall = tall;
+  m.rises = rises;
+  if (rises) m.behind = null;
+  else if (left > 0 && !CALM.matches) {
+    m.behind ??= new Spring(0, SCROLL);
+    m.behind.v = Math.min(m.behind.v + left, tall - clientHeight);
+  }
+  return rises;
 }
 
 /** What is folding up or opening moves on by `dt`, its bubble keeping to its size all the
@@ -2743,13 +2810,12 @@ function pictureOf(id) {
   return p;
 }
 
-/** A click on `at`, which has pictures, or on one in its card: as big as there is room for, the
- *  window made bigger for that, or back to how it comes up. */
+/** A click on `at`, which has pictures, or on one in its card: as big as there is room for, or
+ *  back to how it comes up. */
 function zoom(at) {
   const up = peeksAt(at);
   if (!up) look(at, true);
   at.big = !(up && at.big);
-  if (at.big) makeRoom();
   if (up) relook(at);
 }
 
@@ -2866,6 +2932,7 @@ export function startChat(p) {
     chatEl.classList.toggle("nowrap", localStorage.getItem("codeWrap") === "false");
   } catch {}
   startPeek(chatEl, () => pet.edges, pet.queueHitRects);
+  startPick(chatEl, () => pet.edges, pet.queueHitRects, quoteWords);
   startIcons(async (url) => {
     // Only for pages its searches found or that it read, as the backend would say no to others
     // (ai/icons.rs); they may come in later, so nothing is settled about the site yet.

@@ -109,7 +109,7 @@ Claude Code ──HTTP hook──▶ 127.0.0.1:23490（Rust）──事件──
 
 ## 回顾
 
-设置里的「回顾」按天、周、月看你和 Claude 一起忙了些什么：搞定几个任务、一起忙了多久、最晚几点收工、哪个钟点最忙，一张按钟点排开的热力图，还有最常忙的几个项目。
+设置里的「回顾」按天、周、月看你和 Claude 一起忙了些什么：搞定几个任务、一起忙了多久、最晚几点收工、哪个钟点最忙，一张按钟点排开的热力图，还有最常忙的几个项目。热力图可以换成看 token：每个钟点 Claude Code 用了多少，输出、新输入、写缓存、读缓存分开算，从它留在本机的对话记录里数。
 
 - 桌宠没开着的时间画成斜纹，和「开着但没在忙」区分开。
 - 周日晚上，它会举起一张小卡片，告诉你这周一起搞定了多少事。
@@ -166,6 +166,7 @@ Claude 没活给它的时候，它一段一段地演小场景（戴厨师帽 →
 - **改设置**：说「以后叫我老板」「安静点」「变大一点」，它会自己去改。
 - **长文随便贴**：输入不限字数。超过模型的上下文时，它会先把前面的压缩一下，再接着聊。
 - **往回翻、复制、改问题**：在气泡上滚动鼠标滚轮，能往回翻整段聊天（前面的收着时，多滚两下才拉出来），右边的小条标着翻到了哪里；长回复先滚它自己，滚到头再接着滚才翻到前面的话。滚回来或者点一下小螃蟹，就回到最新的地方。鼠标放到气泡上，旁边有复制按钮，最新的回复还有重新生成（写到一半也能点），自己发的话还有编辑：点了它马上停下正在写的回复，改完重新发送，后面的对话换成新的。
+- **引用、右键复制**：用鼠标选中气泡里的字，旁边会出「引用」，点了就带进下一条消息，接着问「这句什么意思」。在气泡上点右键，可以复制整条消息（纯文字或者 Markdown），也能复制、引用选中的那一段。
 - **回复排版**：Markdown、代码块、表格、链接、[KaTeX](https://katex.org) 公式都能显示。代码块写着语言，能一键复制，长的行自动折行，也可以换成横向滚动。
 - **服务商**：Anthropic、OpenAI、Gemini、xAI、Mistral、Groq、OpenRouter、DeepSeek、Kimi、智谱、通义千问、豆包、硅基流动、MiniMax、腾讯混元、百度千帆、阶跃星辰、Ollama、LM Studio，以及任意 OpenAI / Anthropic 兼容接口。推理档位按各家文档、按模型列出，文档没写的模型给低、中、高三档。「试一下」能直接测密钥和模型通不通。
 - **思维链**：有的模型把思考过程写在回复正文里（`<think>…</think>` 这类），会被去掉，只显示回答。
@@ -255,6 +256,7 @@ Claude 没活给它的时候，它一段一段地演小场景（戴厨师帽 →
 | `%USERPROFILE%\.clawd-pet\memory\` | 记得的事和关系 |
 | `%USERPROFILE%\.clawd-pet\usage.json` | AI 聊天这个月用了多少 token |
 | `%USERPROFILE%\.clawd-pet\recap.json` | 回顾的统计，保留约半年 |
+| `%USERPROFILE%\.clawd-pet\tokens.json` | 每个钟点用了多少 token，在回顾里看过才有，保留约半年 |
 | `%USERPROFILE%\.clawd-pet\collection.json` | 动画图鉴 |
 | `%USERPROFILE%\.clawd-pet\hook-token` | 本地服务的口令，hook 和状态栏中继带着它 |
 | `%USERPROFILE%\.clawd-pet\key-urls.json` | 每个密钥只发往的地址（不含密钥） |
@@ -316,16 +318,16 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 | [`ui/anims.js`](ui/anims.js) | 「剧本」：每种状态、场景、作息、情绪、节日、系统事件播哪些动画 |
 | [`ui/pet.js`](ui/pet.js) | 桌宠自己：场景调度、情绪、睡眠、互动、气泡、额度 |
 | [`ui/sessions.js`](ui/sessions.js) | Claude Code 的会话，和每个 hook 事件让桌宠做什么 |
-| [`ui/chat.js`](ui/chat.js) · [`thread.js`](ui/thread.js) · [`files.js`](ui/files.js) · [`steps.js`](ui/steps.js) · [`cites.js`](ui/cites.js) · [`trouble.js`](ui/trouble.js) · [`peek.js`](ui/peek.js) · [`icons.js`](ui/icons.js) · [`boxes.js`](ui/boxes.js) · [`markdown.js`](ui/markdown.js) | AI 聊天的气泡、往回翻和编辑，给它的文件，回复路上每一步的文字和小图标，引用来源的标签，出错的说明，悬停时的小卡片，回复框的三档大小，把回复的 Markdown 和公式画成 HTML |
+| [`ui/chat.js`](ui/chat.js) · [`thread.js`](ui/thread.js) · [`files.js`](ui/files.js) · [`quote.js`](ui/quote.js) · [`steps.js`](ui/steps.js) · [`cites.js`](ui/cites.js) · [`trouble.js`](ui/trouble.js) · [`peek.js`](ui/peek.js) · [`icons.js`](ui/icons.js) · [`boxes.js`](ui/boxes.js) · [`markdown.js`](ui/markdown.js) | AI 聊天的气泡、往回翻和编辑，给它的文件，引用选中的话，回复路上每一步的文字和小图标，引用来源的标签，出错的说明，悬停时的小卡片，回复框的三档大小，把回复的 Markdown 和公式画成 HTML |
 | [`ui/settings.html`](ui/settings.html) | 设置窗口 |
-| [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) | 时间等小工具、挑动画、额度计算 |
+| [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) · [`tokens.js`](ui/tokens.js) | 时间等小工具、挑动画、额度计算、token 热力图的计算 |
 | [`src-tauri/src/main.rs`](src-tauri/src/main.rs) | 窗口、托盘、鼠标穿透、配置 |
 | [`src-tauri/src/server.rs`](src-tauri/src/server.rs) | 接收 hook 的本地 HTTP 服务，挂起权限请求 |
 | [`src-tauri/src/hooks.rs`](src-tauri/src/hooks.rs) · [`transcript.rs`](src-tauri/src/transcript.rs) · [`hotkeys.rs`](src-tauri/src/hotkeys.rs) | 安装 hook、读会话记录、审批快捷键 |
 | [`src-tauri/src/desktop_sessions.rs`](src-tauri/src/desktop_sessions.rs) · [`claude_app.rs`](src-tauri/src/claude_app.rs) · [`handoff.rs`](src-tauri/src/handoff.rs) | 桌面版的分支会话、切到会话、打开 Claude 和把活交过去 |
 | [`src-tauri/src/quota.rs`](src-tauri/src/quota.rs) | Claude 额度和状态栏中继 |
 | [`src-tauri/src/ai.rs`](src-tauri/src/ai.rs) · [`ai/`](src-tauri/src/ai) · [`secrets.rs`](src-tauri/src/secrets.rs) · [`screen.rs`](src-tauri/src/screen.rs) | AI 聊天和读文件、密钥、截屏 |
-| [`src-tauri/src/memory.rs`](src-tauri/src/memory.rs) · [`recap.rs`](src-tauri/src/recap.rs) · [`collection.rs`](src-tauri/src/collection.rs) | 记忆、回顾、动画图鉴 |
+| [`src-tauri/src/memory.rs`](src-tauri/src/memory.rs) · [`recap.rs`](src-tauri/src/recap.rs) · [`tokens.rs`](src-tauri/src/tokens.rs) · [`collection.rs`](src-tauri/src/collection.rs) | 记忆、回顾、数 token、动画图鉴 |
 | [`src-tauri/src/sysmon.rs`](src-tauri/src/sysmon.rs) · [`git.rs`](src-tauri/src/git.rs) | 系统联动、Git 感知 |
 | [`src-tauri/src/edges.rs`](src-tauri/src/edges.rs) · [`gaze.rs`](src-tauri/src/gaze.rs) · [`drops.rs`](src-tauri/src/drops.rs) · [`autostart.rs`](src-tauri/src/autostart.rs) | 屏幕边缘和躲边、眼睛跟着鼠标、接住拖来的文件、开机自启 |
 | [`src-tauri/src/update.rs`](src-tauri/src/update.rs) · [`store.rs`](src-tauri/src/store.rs) | 检查、下载、安装更新；读写桌宠自己的文件 |

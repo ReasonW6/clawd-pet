@@ -101,6 +101,19 @@ pub struct Turn {
     /// The files the user gave with it, by number (files.rs).
     #[serde(default)]
     pub(crate) files: Vec<u64>,
+    /// Words from the chat that the user's message is about, picked there and quoted. Not the
+    /// user's own: a link in them isn't one the user gave, and memory doesn't take them for
+    /// something the user said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) quotes: Vec<String>,
+}
+
+impl Turn {
+    /// What it quotes, as Markdown has it, with a blank line after; empty with nothing quoted.
+    fn quoted(&self) -> String {
+        let quote = |q: &String| q.lines().map(|l| format!("> {l}").trim_end().to_owned() + "\n").collect::<String>() + "\n";
+        self.quotes.iter().filter(|q| !q.trim().is_empty()).map(quote).collect()
+    }
 }
 
 /// Whether the user gave any files in the chat: like a screenshot, not something to let out.
@@ -1074,7 +1087,7 @@ fn chat_messages(wire: Wire, history: &[Turn], sees: bool) -> Vec<Value> {
             return None;
         }
         let parts: Vec<&str> = [h.text.as_str(), &files, &h.tail].into_iter().filter(|s| !s.is_empty()).collect();
-        let text = parts.join("\n");
+        let text = h.quoted() + &parts.join("\n");
         if jpegs.is_empty() {
             return Some(json!({ "role": role, "content": text }));
         }
@@ -1629,6 +1642,19 @@ data: [DONE]
         assert_eq!(kinds(&events), ["text", "unsay", "shorten", "text", "short", "done"]);
         let events = turn(app, small_model(100_000, || cut("译文。".repeat(2000))), 4, &[&long]);
         assert_eq!(kinds(&events), ["text", "error"]);
+    }
+
+    #[test]
+    fn words_quoted_come_before_what_is_asked_of_them() {
+        let from_page =
+            json!({ "role": "user", "text": "什么意思", "tail": "（9:00）", "files": [], "quotes": ["第一行\n\n第二行", " ", "另一处"] });
+        let turn: Turn = serde_json::from_value(from_page).unwrap();
+        let msgs = chat_messages(Wire::OpenAi, std::slice::from_ref(&turn), true);
+        assert_eq!(msgs[0]["content"], "> 第一行\n>\n> 第二行\n\n> 另一处\n\n什么意思\n（9:00）");
+        // What the user said is still only that.
+        assert_eq!(turn.text, "什么意思");
+        // Without any, a turn is as it was before there were quotes.
+        assert!(serde_json::to_value(&turns(&["嗯"])[0]).unwrap().get("quotes").is_none());
     }
 
     #[cfg(windows)]

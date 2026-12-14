@@ -2579,15 +2579,20 @@ button.danger:not(:disabled):hover {
   height: 11px;
 }
 
-/* A task finished in that hour: a dot in the middle of its cell. */
-.heat.week .cell.did::after {
+/* A task finished in that hour: a dot in the middle of its cell, edged to show on every shade. */
+.heat.week .cell.did,
+.recap-legend .cell.did {
+  display: grid;
+  place-items: center;
+}
+
+.heat.week .cell.did::after,
+.recap-legend .cell.did::after {
   content: "";
-  display: block;
   width: 4px;
   height: 4px;
-  margin: 7px auto 0;
   background: #fff;
-  opacity: 0.8;
+  box-shadow: 0 0 0 1px var(--ink);
 }
 
 .heat .hour,
@@ -2663,6 +2668,10 @@ button.danger:not(:disabled):hover {
 }
 
 .hours .n {
+  /* One may be wider than its bar. */
+  display: flex;
+  justify-content: center;
+  white-space: nowrap;
   height: 14px;
   color: var(--clawd-deep);
   font-size: 11px;
@@ -2674,10 +2683,49 @@ button.danger:not(:disabled):hover {
   height: 10px;
 }
 
+/* What the heat map is of, beside its title. */
+.recap-title {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 18px 0 8px;
+}
+
+.recap-title h3 {
+  margin: 0 2px;
+}
+
+.recap-title .segmented span {
+  padding: 3px 11px;
+  font-size: 12px;
+}
+
+.recap-sum {
+  margin: 0 0 12px;
+}
+
+.recap-sum small {
+  margin-left: 10px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.recap-waiting {
+  padding: 44px 0;
+  color: var(--muted);
+  text-align: center;
+}
+
+.recap-legend[hidden] {
+  display: none;
+}
+
 .recap-legend {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 14px;
+  gap: 6px 11px;
   margin-top: 12px;
   color: var(--muted);
   font-size: 11px;
@@ -2690,8 +2738,18 @@ button.danger:not(:disabled):hover {
 }
 
 .recap-legend .cell {
-  width: 11px;
-  height: 11px;
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+/* Each shade by what it stands for, a little apart from the next. */
+.recap-legend .scale .cell:not(:first-child) {
+  margin-left: 4px;
+}
+
+.recap-legend .n {
+  color: var(--clawd-deep);
 }
 
 .row.project {

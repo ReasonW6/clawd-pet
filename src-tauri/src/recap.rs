@@ -67,7 +67,7 @@ struct Counted {
 }
 
 /// FNV-1a: the same for an id in every build, unlike the standard library's hasher.
-fn hash(s: &str) -> u64 {
+pub fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
@@ -126,6 +126,7 @@ pub fn event(kind: &str, detail: &Value, day: &str, at: &str) {
     if new_day {
         // A new day: the oldest go.
         s.state.days.retain(|d, _| day_number(d).is_some_and(|d| d > n - KEEP_DAYS));
+        crate::tokens::new_day();
     }
     let d = s.state.days.entry(day.to_owned()).or_default();
     match kind {

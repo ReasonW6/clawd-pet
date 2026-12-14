@@ -30,10 +30,11 @@ export function el(tag, cls, text) {
 }
 
 /** Little icons on a 7×7 pixel grid, like the pet (the settings page draws its own the same
- *  way): done, a warning. */
+ *  way): done, a warning, words quoted. */
 const PIX = {
   tick: ["......X", ".....XX", "X...XX.", "XX.XX..", ".XXX...", "..X....", "......."],
   bang: ["..XXX..", "..XXX..", "..XXX..", "..XXX..", ".......", "..XXX..", "..XXX.."],
+  quote: [".......", "XX..XX.", "XX..XX.", "XX..XX.", ".X...X.", "X...X..", "......."],
 };
 
 /** One of PIX as an inline SVG in the text's colour (`.pix` in style.css). */

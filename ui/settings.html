@@ -193,15 +193,19 @@
         <p class="hint" id="recap-nohooks" hidden>还没装 Claude Code 联动，它看不到 Claude 在忙什么。去「Claude 联动」里装上就好。</p>
         <div class="card recap-stats" id="recap-stats"></div>
 
-        <h3 id="recap-when-title">什么时候在忙</h3>
-        <div class="card recap-when">
-          <div id="recap-heat"></div>
-          <div class="recap-legend">
-            <span><i class="cell none"></i>没开着</span>
-            <span><i class="cell l0"></i>没在忙</span>
-            <span>少<i class="cell l1"></i><i class="cell l2"></i><i class="cell l3"></i><i class="cell l4"></i>多</span>
-          </div>
+        <div class="recap-title">
+          <h3 id="recap-when-title">什么时候在忙</h3>
+          <span class="segmented" id="recap-by">
+            <label><input type="radio" name="recap-by" value="busy" checked /><span>忙碌</span></label>
+            <label><input type="radio" name="recap-by" value="tokens" /><span>Token</span></label>
+          </span>
         </div>
+        <div class="card recap-when">
+          <p class="recap-sum" id="recap-sum" hidden></p>
+          <div id="recap-heat"></div>
+          <div class="recap-legend" id="recap-legend"></div>
+        </div>
+        <p class="hint" id="recap-tokens-note" hidden>从 Claude Code 的对话记录里数的，分支会话里重复的只算一次。「读缓存」是每一轮都要带上的旧内容，数目大，但比新内容便宜得多。Claude Code 默认只留 30 天的记录；在这里看过一次之后，桌宠每天接着数，数过的留半年。</p>
 
         <h3>忙的项目</h3>
         <div class="card" id="recap-projects"></div>
@@ -212,7 +216,7 @@
             <input type="checkbox" class="switch" data-key="weeklyCard" />
           </label>
         </div>
-        <p class="hint">只记次数、时长和项目文件夹名，不记会话标题、你说的话和文件内容，只存在本机。</p>
+        <p class="hint">只记次数、时长、token 数和项目文件夹名，不记会话标题、你说的话和文件内容，只存在本机。</p>
       </section>
 
       <!-- ------------------------------------------------ AI 聊天 -->
