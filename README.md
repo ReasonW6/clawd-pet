@@ -109,7 +109,7 @@ Claude Code ──HTTP hook──▶ 127.0.0.1:23490（Rust）──事件──
 
 ## 回顾
 
-设置里的「回顾」按天、周、月看你和 Claude 一起忙了些什么：搞定几个任务、一起忙了多久、最晚几点收工、哪个钟点最忙，一张按钟点排开的热力图，还有最常忙的几个项目。热力图可以换成看 token：每个钟点 Claude Code 用了多少，输出、新输入、写缓存、读缓存分开算，从它留在本机的对话记录里数。
+设置里的「回顾」按天、周、月看你和 Claude 一起忙了些什么：搞定几个任务、一起忙了多久、最晚几点收工、哪个钟点最忙，还有最常忙的几个项目。最上面是半年的热力图，一格一天，点一天就看那天。它可以换成看 token：每天 Claude Code 用了多少，输出、新输入、写缓存、读缓存分开算，从它留在本机的对话记录里数。
 
 - 桌宠没开着的时间画成斜纹，和「开着但没在忙」区分开。
 - 周日晚上，它会举起一张小卡片，告诉你这周一起搞定了多少事。
@@ -256,7 +256,7 @@ Claude 没活给它的时候，它一段一段地演小场景（戴厨师帽 →
 | `%USERPROFILE%\.clawd-pet\memory\` | 记得的事和关系 |
 | `%USERPROFILE%\.clawd-pet\usage.json` | AI 聊天这个月用了多少 token |
 | `%USERPROFILE%\.clawd-pet\recap.json` | 回顾的统计，保留约半年 |
-| `%USERPROFILE%\.clawd-pet\tokens.json` | 每个钟点用了多少 token，在回顾里看过才有，保留约半年；还有每个对话记录读到了哪、最近两天的消息（只有 id 的哈希和数字），重启后接着读 |
+| `%USERPROFILE%\.clawd-pet\tokens.json` | 每 15 分钟用了多少 token，在回顾里看过才有，保留约半年；还有每个对话记录读到了哪、最近两天的消息（只有 id 的哈希和数字），重启后接着读 |
 | `%USERPROFILE%\.clawd-pet\collection.json` | 动画图鉴 |
 | `%USERPROFILE%\.clawd-pet\hook-token` | 本地服务的口令，hook 和状态栏中继带着它 |
 | `%USERPROFILE%\.clawd-pet\key-urls.json` | 每个密钥只发往的地址（不含密钥） |
@@ -320,7 +320,7 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 | [`ui/sessions.js`](ui/sessions.js) | Claude Code 的会话，和每个 hook 事件让桌宠做什么 |
 | [`ui/chat.js`](ui/chat.js) · [`thread.js`](ui/thread.js) · [`files.js`](ui/files.js) · [`quote.js`](ui/quote.js) · [`steps.js`](ui/steps.js) · [`cites.js`](ui/cites.js) · [`trouble.js`](ui/trouble.js) · [`peek.js`](ui/peek.js) · [`icons.js`](ui/icons.js) · [`boxes.js`](ui/boxes.js) · [`markdown.js`](ui/markdown.js) | AI 聊天的气泡、往回翻和编辑，给它的文件，引用选中的话，回复路上每一步的文字和小图标，引用来源的标签，出错的说明，悬停时的小卡片，回复框的三档大小，把回复的 Markdown 和公式画成 HTML |
 | [`ui/settings.html`](ui/settings.html) | 设置窗口 |
-| [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) · [`tokens.js`](ui/tokens.js) | 时间等小工具、挑动画、额度计算、token 热力图的计算 |
+| [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) · [`tokens.js`](ui/tokens.js) · [`heat.js`](ui/heat.js) | 时间等小工具、挑动画、额度计算、每天的 token、回顾的热力图怎么排 |
 | [`src-tauri/src/main.rs`](src-tauri/src/main.rs) | 窗口、托盘、鼠标穿透、配置 |
 | [`src-tauri/src/server.rs`](src-tauri/src/server.rs) | 接收 hook 的本地 HTTP 服务，挂起权限请求 |
 | [`src-tauri/src/hooks.rs`](src-tauri/src/hooks.rs) · [`transcript.rs`](src-tauri/src/transcript.rs) · [`hotkeys.rs`](src-tauri/src/hotkeys.rs) | 安装 hook、读会话记录、审批快捷键 |

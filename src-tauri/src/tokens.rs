@@ -5,7 +5,7 @@
 //!
 //! Nothing but numbers is kept, in `~/.clawd-pet/tokens.json`: Claude Code deletes old
 //! transcripts (after 30 days unless told otherwise), and what was counted of them stays. By
-//! quarters of an hour since 1970, which the page puts into the user's own hours (ui/tokens.js):
+//! quarters of an hour since 1970, which the page puts into the user's own days (ui/tokens.js):
 //! every time zone is whole quarters off. With them, how far each transcript was read, by the
 //! hash of its path, and the messages of the last days, by the hashes of their ids.
 
