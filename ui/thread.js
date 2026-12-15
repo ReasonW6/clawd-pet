@@ -87,10 +87,10 @@ export function trimCount(items, asks, max) {
   return n;
 }
 
-/** Whether a reply that has ended goes on as said: not one that went wrong, said
- *  nothing, was declined, or was stopped (cut off, it may be the model still thinking,
- *  unmarked, rather than its answer). */
-export const replyKept = (r) => !r.error && Boolean(r.full?.trim()) && !r.refused && !r.stopped;
+/** Whether a reply that has ended goes on as said: not one that went wrong, said nothing or
+ *  was declined, nor one stopped halfway of a model that thinks aloud (`aloud`): it may be the
+ *  model still thinking, unmarked until that ends, rather than its answer. */
+export const replyKept = (r) => !r.error && Boolean(r.full?.trim()) && !r.refused && !(r.stopped && r.aloud);
 
 /** Whether an open box keeps the chat from closing itself: something typed in it (for a
  *  message being edited, something other than what it said), files in the one for the next

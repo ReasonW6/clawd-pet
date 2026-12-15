@@ -1554,7 +1554,7 @@ body.tight #quota-card {
 .msg.ai .body {
   /* Room left within the column for the card's border, a scrollbar, and the buttons beside
      it (chat.js `ACTS_ROOM`), which may go a little past it. */
-  max-width: min(var(--box, var(--box-0, 240px)), calc(var(--chat-w, 300px) - 60px));
+  max-width: min(var(--box, var(--box-0, 240px)), calc(var(--chat-w, 300px) - 79px));
   min-width: 46px;
   padding: 8px 14px 9px;
   user-select: text;
@@ -2332,8 +2332,8 @@ body.tight #quota-card {
   transform: scale(0.9) rotate(90deg);
 }
 
-/* ---- copy, edit, again: a little pill beside the bubble, on the side there is room on (right of
-   a reply, left of a message), level with its last line, with the cursor on the bubble */
+/* ---- copy, edit, stop, again: a little pill beside the bubble, on the side there is room on
+   (right of a reply, left of a message), level with its last line, with the cursor on the bubble */
 
 .msg.hover {
   z-index: 1;
@@ -2344,7 +2344,7 @@ body.tight #quota-card {
 .msg .aim {
   display: none;
   position: absolute;
-  right: -60px;
+  right: -79px;
   left: 50%;
   z-index: -1;
 }
@@ -2412,9 +2412,11 @@ body.tight #quota-card {
   transition-delay: 0.2s;
 }
 
-/* Edit is on the user's own messages only, again on the latest reply, and a box has none. */
+/* Edit is on the user's own messages only, again on the latest reply, stop on one under way, and
+   a box has none. */
 .msg:not(.me) .acts .edit,
 .msg.noredo .acts .redo,
+.msg.nostop .acts .stop,
 .msg.compose .acts {
   display: none;
 }
@@ -2445,7 +2447,7 @@ body.tight #quota-card {
   transform: scale(0.85);
 }
 
-/* Nothing to copy yet. */
+/* Nothing to copy yet, or to stop any more. */
 .msg .acts button:disabled {
   opacity: 0.35;
   cursor: default;
@@ -2467,6 +2469,11 @@ body.tight #quota-card {
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.msg .acts .stop svg {
+  fill: currentColor;
+  stroke: none;
 }
 
 /* Copied: a tick for a moment. */
@@ -3255,7 +3262,7 @@ body.tight #quota-card {
   outline: none;
 }
 
-/* Stopped for an edit before it said anything. */
+/* Stopped before it said anything. */
 .msg .err.stopped {
   color: var(--muted);
 }

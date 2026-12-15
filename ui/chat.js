@@ -60,14 +60,17 @@ const VIEW_FADE_SHARE = 0.14;
 /** What of a bubble is drawn over and under it (its shadow, its tail: style.css) goes no
  *  further than this, and what is beside it (its buttons) no further than SIDE_ROOM. */
 const CUT_ROOM = 24;
-const SIDE_ROOM = 60;
-/** What the buttons beside a bubble take: again and copy on the right of a reply, edit and
- *  copy on the left of a message (style.css `.acts`, and the bubbles' max-width). */
-const ACTS_ROOM = { ai: 52, me: 52 };
+const SIDE_ROOM = 79;
+/** What the buttons beside a bubble take: stop (while it is under way), again and copy on the
+ *  right of a reply, edit and copy on the left of a message (style.css `.acts`, and the
+ *  bubbles' max-width). */
+const ACTS_ROOM = { ai: 71, me: 52 };
 /** On its way from a bubble to its buttons (aimAt), the cursor may stray this far, and stop
  *  getting nearer for this long. */
 const AIM_SLACK = 14;
 const AIM_MS = 450;
+/** A reply just over, its buttons may have moved: a click this soon after was meant for stop. */
+const LATE_MS = 500;
 /** The scrollbar in the card of a long reply (style.css). */
 const SCROLLBAR = 8;
 /** The part of the column the small bubbles are in, the pet in the middle of it. */
@@ -178,6 +181,7 @@ const TAIL_RIGHT = tailSvg("right", -2);
 const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14.5 2v7.25H1.25M5.75 5.25l-4.5 4 4.5 4"/></svg>';
 const COPY_ICON =
   '<svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.2A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7"/></svg><svg class="i-ok" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>';
+const STOP_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2.5"/></svg>';
 const FOLD_ICON = '<svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>';
 const REDO_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7"/><path d="M13.4 1.8v3h-3"/></svg>';
 const EDIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.2 2.8a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L6 13H3v-3z"/><path d="M9 4l3 3"/></svg>';
@@ -374,6 +378,7 @@ function hover(m, on) {
   else if (m.stay) staySome(m);
   if (m.el.classList.contains("hover") === on) return;
   m.el.classList.toggle("hover", on);
+  if (on && m.stop.disabled) m.el.classList.add("nostop");
   pet.queueHitRects();
 }
 
@@ -389,8 +394,9 @@ export function cursorOut() {
   pet.queueHitRects();
 }
 
-/** The buttons beside a bubble: copy, with edit before it on the user's own, and again on the
- *  latest reply. What is around them takes the cursor across from the bubble. */
+/** The buttons beside a bubble: copy, with edit before it on the user's own, again on the latest
+ *  reply, and stop first of all while that is under way. What is around them takes the cursor
+ *  across from the bubble. */
 function actions(m) {
   const box = el("div", "acts");
   const pill = el("div", "pill");
@@ -409,9 +415,16 @@ function actions(m) {
   redo.innerHTML = REDO_ICON;
   redo.onclick = (e) => {
     e.stopPropagation();
-    askAgain(m);
+    if (!m.finished || now() - m.overAt > LATE_MS) askAgain(m);
   };
-  m.copy = copy;
+  const stop = el("button", "stop");
+  stop.title = "停止";
+  stop.innerHTML = STOP_ICON;
+  stop.onclick = (e) => {
+    e.stopPropagation();
+    if (canStop(m)) stopReply();
+  };
+  Object.assign(m, { copy, stop });
   const edit = el("button", "edit");
   edit.title = "编辑后重新发送";
   edit.innerHTML = EDIT_ICON;
@@ -419,7 +432,7 @@ function actions(m) {
     e.stopPropagation();
     editMsg(m);
   };
-  pill.append(edit, redo, copy);
+  pill.append(edit, stop, redo, copy);
   box.append(pill);
   return box;
 }
@@ -436,6 +449,9 @@ function copyText(m) {
 /** Whether `m` is the reply that can be asked for again: the latest, under way or done. One
  *  that came to nothing has "重试" for that. */
 const canRedo = (m) => m === chat.reply && (!m.failed || m.broke) && chat.items.at(-2)?.kind === "me";
+
+/** Whether `m` is the reply under way, which can be stopped. */
+const canStop = (m) => m === chat?.reply && !m.finished;
 
 async function copyMsg(m, button) {
   await copyWith(withLinks(copyText(m), (n) => chat?.sources.get(n)), button, "复制");
@@ -1191,6 +1207,8 @@ export function onAi({ id, kind, text }) {
     chat.folded = Math.max(-1, chat.items.findIndex((m) => own.includes(m.said)) - 1);
     const short = shortening(r);
     if (short) short.kept = true;
+  } else if (kind === "halfway") {
+    [r.aloud, r.searches] = [text.aloud, text.search];
   } else if (kind === "done" || kind === "error") {
     r.tried = triedLast(r.steps.slice(r.stepsFrom ?? 0)); // and it still went wrong, if it did
     endReply(r);
@@ -1697,37 +1715,44 @@ function asDrawn(n) {
 function finishReply(r) {
   if (!r.ended || r.buffer || r.finished || chat?.reply !== r) return;
   r.finished = true;
+  r.overAt = now();
   clearTimeout(r.headTimer);
   // Gone wrong with something to show for it, it stays as it is, to go on from there.
   const did = r.steps.some((s) => s.state === "done" && !["round", "retry", "shorten"].includes(s.how));
   r.broke = Boolean(r.error) && (Boolean(r.full.trim()) || did);
   if (r.broke) {
     breakOff(r);
-  } else if (r.error || !r.full.trim()) {
-    chat.history.pop(); // the question goes unanswered
-    chat.log.pop(); // nor is it gone over for memory
-    chat.saidAt = 0; // and the time may have gone with it
-    // Not answered: the question stays up, to be asked again as it was.
+  } else if (replyKept(r)) {
+    keepSaid(r);
+    // Stopped, what there is may be from a search its provider has yet to tell of.
+    if (r.stopped && r.searches) chat.searched = true;
+  } else if (r.stopped) {
+    // Before it answered, or where that may have been the model still thinking: the question
+    // stays in the chat, for the next message to go by, with nothing for an answer (ai.rs
+    // `Turn::words`). Memory doesn't go over it.
+    r.said = { role: "assistant", text: "" };
+    chat.history.push(r.said);
+    chat.log.pop();
+  } else {
+    // Gone wrong, or declined: neither the question nor what it said goes on as context, nor
+    // to memory, and the time may have gone with them.
+    chat.history.pop();
+    chat.log.pop();
+    chat.saidAt = 0;
+  }
+  if (!r.broke && (r.error || !r.full.trim())) {
+    // Nothing to show for it. Not answered, the question stays up, to be asked again as it was.
     r.failed = !r.stopped;
     unstay(r);
     r.body.replaceChildren(r.stopped ? el("div", "err stopped", "停下了") : sayTrouble(r, "重试", askAgain));
     r.work = null;
-  } else if (!replyKept(r)) {
-    // Declined, or stopped halfway (cut off, it may have been the model still thinking):
-    // neither the question nor what it said goes on as context, nor to memory.
-    chat.history.pop();
-    chat.log.pop();
-    chat.saidAt = 0;
-  } else {
-    keepSaid(r);
   }
   if (r.error) pet.playOnce(pick(ANIMS.toolError), { force: true, minMs: 1500 });
   if (r.work && !r.broke) {
     // Typed out before it ended, its last line was drawn settled: now it is drawn whole,
     // with the answer told from how it got there.
     showReply(r);
-    // Stopped halfway, it isn't kept as said: the model won't know of it.
-    if (r.stopped) setHead(r, "stopped", "停下了，这轮没记下");
+    if (r.stopped) setHead(r, "stopped", replyKept(r) ? "停下了" : "停下了，这段没记下");
     else setHead(r, "done", "已完成", `用时 ${took(now() - r.since)}`);
     r.head.classList.remove("live");
     r.head.disabled = !r.work.childNodes.length;
@@ -1772,7 +1797,6 @@ function keepSaid(r) {
  *  well, so that the next message has it to go by; under it, a way to have it go on. */
 function breakOff(r) {
   r.failed = true; // the question stays up
-  r.brokeAt = now();
   if (r.full.trim()) {
     keepSaid(r);
   } else {
@@ -1857,7 +1881,7 @@ function carryOn(r) {
   unstay(r);
   Object.assign(r, { trouble: null, again: null, ended: false, finished: false, broke: false, toEnd: false, failed: false, error: null, tried: undefined });
   r.stepsFrom = r.steps.length; // what goes wrong from here on is told of afresh
-  r.since += now() - r.brokeAt;
+  r.since += now() - r.overAt;
   r.head.classList.add("live");
   sayHead(r, { how: "think" });
   chat.phase = "waiting";
@@ -1902,7 +1926,8 @@ function showMore() {
   }
 }
 
-/** The reply under way stops where it is, keeping what has come of it. */
+/** The reply under way stops where it is, and the chat goes on with what has come of it: by its
+ *  button, or for an edit of its message. */
 function stopReply() {
   const r = chat.reply;
   if (!r || r.finished) return;
@@ -2245,9 +2270,13 @@ export function layoutChat() {
   for (const m of list) {
     m.el.classList.toggle("nox", m !== closer);
     m.el.classList.toggle("tailless", m !== last);
-    const [copies, redoes] = [Boolean(copyText(m)), canRedo(m)];
-    m.el.classList.toggle("noacts", !copies && !redoes);
+    const [copies, redoes, stops] = [Boolean(copyText(m)), canRedo(m), canStop(m)];
+    m.el.classList.toggle("noacts", !copies && !redoes && !stops);
     m.el.classList.toggle("noredo", !redoes);
+    // Over, stop goes, but not while the cursor is there (hover): "重新生成" would come in its
+    // place just as it is clicked.
+    if (stops || !m.el.classList.contains("hover")) m.el.classList.toggle("nostop", !stops);
+    m.stop.disabled = !stops;
     m.copy.disabled = !copies;
   }
   if (back && closer) {

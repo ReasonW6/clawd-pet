@@ -169,7 +169,7 @@ fn said(h: &Turn) -> String {
     let files: String = files::paths(&h.files).iter().map(|path| format!("\n（附了文件 {path}）")).collect();
     let quoted = h.quoted();
     let quoted = if quoted.is_empty() { quoted } else { format!("\n{quoted}") };
-    format!("{}：{quoted}{}{files}", if h.role == "user" { "用户" } else { "你" }, h.text)
+    format!("{}：{quoted}{}{files}", if h.role == "user" { "用户" } else { "你" }, h.words())
 }
 
 /// The start and the end of `text`, which stay as they are, with what is in between.

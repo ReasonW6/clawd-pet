@@ -22,6 +22,8 @@
 //! the line about links out; `Turn::tail`), "shorten" (the chat is too long for the model;
 //! shorten.rs) then, once that got an answer, "short" (the chat to go on with, and how many of
 //! its messages, the latest, are the chat's own: `shorten::Short`),
+//! "halfway" (at the start, for a reply the user stops: what there is of it may be the model
+//! thinking (`aloud`), or from a search that its provider has yet to tell of (`search`)),
 //! "done" (text "refused" when the model declined) or "error".
 //!
 //! Two wire formats cover the providers: OpenAI's chat completions, which most of them
@@ -116,6 +118,16 @@ pub struct Turn {
 }
 
 impl Turn {
+    /// What it says. A reply with nothing in it is one the user stopped before it answered: that
+    /// is said in its place, for the question not to be left without one.
+    fn words(&self) -> &str {
+        if self.role != "user" && self.text.trim().is_empty() {
+            inner("stopped")
+        } else {
+            &self.text
+        }
+    }
+
     /// What it quotes, as Markdown has it, with a blank line after; empty with nothing quoted.
     fn quoted(&self) -> String {
         let quote = |q: &String| q.lines().map(|l| format!("> {l}").trim_end().to_owned() + "\n").collect::<String>() + "\n";
@@ -781,10 +793,10 @@ fn chat_messages(t: &Target, chat: u64, history: &[Turn], sees: bool) -> Vec<Val
     let mut message = |h: &Turn| {
         let role = if h.role == "user" { "user" } else { "assistant" };
         let (files, jpegs) = files::beside(&h.files, sees, &mut room);
-        if h.text.trim().is_empty() && files.is_empty() {
+        if h.words().trim().is_empty() && files.is_empty() {
             return None;
         }
-        let parts: Vec<&str> = [h.text.as_str(), &files, &h.tail].into_iter().filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = [h.words(), &files, &h.tail].into_iter().filter(|s| !s.is_empty()).collect();
         let text = h.quoted() + &parts.join("\n");
         if jpegs.is_empty() {
             let mut msg = json!({ "role": role, "content": text });
@@ -893,6 +905,10 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                         .map(|g| (carry.len() - g.half.len(), false));
                     // Tools ran since it last said anything: what it says from here on is about those.
                     out.newline = out.wrote && going.as_ref().is_some_and(|g| g.half.trim().is_empty());
+                    let aloud = knows(&THINKS_ALOUD, &model);
+                    if aloud || search {
+                        emit(&app, id, "halfway", json!({ "aloud": aloud, "search": search }));
+                    }
                     let retries = ai.retries;
                     let job =
                         Job { app: &app, id, chat, t: &t, system: &system, history: &history, eye: tool_eye, looked, exa, kit, retries };
@@ -1428,6 +1444,17 @@ data: [DONE]
         assert!(serde_json::to_value(&turns(&["嗯"])[0]).unwrap().get("quotes").is_none());
     }
 
+    #[test]
+    fn a_reply_stopped_before_it_answered_is_said_to_be() {
+        let t = target(&at(1, ""), "test-local", true).unwrap();
+        let msgs = chat_messages(&t, 0, &turns(&["在吗", "", "换一个问题"]), true);
+        let said: Vec<_> = msgs.iter().map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap())).collect();
+        assert_eq!(said, [("user", "在吗"), ("assistant", inner("stopped")), ("user", "换一个问题")]);
+        assert!(!inner("stopped").is_empty());
+        // Nothing from the user is nothing.
+        assert!(chat_messages(&t, 0, &turns(&[" "]), true).is_empty());
+    }
+
     #[cfg(windows)]
     #[test]
     fn going_over_a_chat_starts_as_its_last_turn_did() {
@@ -1613,6 +1640,19 @@ data: [DONE]
         // Found to think aloud only after it broke off: what was kept of that goes too.
         let told = ["text 我觉", "retry 1/3", "unsay ", "text 在呢", "done"];
         assert_eq!(chat(19, 3, |n| if n < 1 { breaks() } else { says("得是这样</think>在呢") }), of(&told, 2));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_model_known_to_think_aloud_is_told_of_at_the_start() {
+        let app = windowless();
+        let (port, _) = answer(|_| says("得是这样</think>在呢"));
+        let told = |id| {
+            let events = turn(app.handle(), at(port, ""), id, &["在吗"]);
+            events.into_iter().find(|e| e["kind"] == "halfway").map(|e| e["text"].clone())
+        };
+        assert_eq!(told(21), None);
+        assert_eq!(told(22), Some(json!({ "aloud": true, "search": false })));
     }
 
     #[cfg(windows)]

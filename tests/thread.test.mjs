@@ -143,13 +143,16 @@ test("a long chat lets go of its oldest turns whole", () => {
   assert.equal(trimCount([], asks, 0), 0);
 });
 
-test("only a reply that answered goes on as said: not one stopped halfway", () => {
+test("only a reply that answered goes on as said, as far as it got when stopped", () => {
   assert.equal(replyKept({ full: "好的" }), true);
   assert.equal(replyKept({ full: "  " }), false);
   assert.equal(replyKept({ full: "x", error: "没有密钥" }), false);
   assert.equal(replyKept({ full: "x", refused: true }), false);
-  // Stopped for an edit, what came may be the model thinking, unmarked till it ends.
-  assert.equal(replyKept({ full: "用户想问…", stopped: true }), false);
+  assert.equal(replyKept({ full: "好的，先", stopped: true }), true);
+  assert.equal(replyKept({ full: "", stopped: true }), false);
+  // Of a model that thinks aloud, that may be it thinking, unmarked till it ends.
+  assert.equal(replyKept({ full: "用户想问…", stopped: true, aloud: true }), false);
+  assert.equal(replyKept({ full: "好的", aloud: true }), true);
 });
 
 test("a message being edited holds the chat open only once changed, or with the pet focused", () => {
