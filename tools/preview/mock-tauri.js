@@ -86,12 +86,16 @@
         wire: "openai",
         baseUrl: "https://example.invalid/v1",
         model: "preview-chat",
-        models: ["preview-chat", "preview-reasoner"],
+        models: ["preview-chat", "preview-reasoner", "preview-max", "preview-budget", "preview-plain"],
         keyUrl: "",
         needsKey: true,
         search: true,
         reasoning: [
-          { prefix: "preview-reasoner", levels: ["off", "low", "high"], guess: false },
+          // As many levels as DeepSeek has, all there are, a thinking budget's, and none.
+          { prefix: "preview-reasoner", levels: ["off", "low", "high", "max"], guess: false },
+          { prefix: "preview-max", levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], guess: false },
+          { prefix: "preview-budget", levels: ["off", "1k", "4k", "16k"], guess: false },
+          { prefix: "preview-plain", levels: [], guess: false },
           { prefix: "", levels: ["low", "medium", "high"], guess: true },
         ],
         reasoningNote: "",

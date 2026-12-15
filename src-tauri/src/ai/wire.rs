@@ -106,13 +106,21 @@ fn reasoning(t: &Target, body: &mut Value) {
         Thinking if off => body["thinking"] = json!({ "type": "disabled" }),
         Thinking => body["reasoning_effort"] = level.into(),
         Budget if off => body["enable_thinking"] = false.into(),
-        Budget => match level.strip_suffix('k').and_then(|n| n.parse::<u32>().ok()) {
-            Some(k) => {
+        Budget => match tokens(level) {
+            Some(n) => {
                 body["enable_thinking"] = true.into();
-                body["thinking_budget"] = (k * 1000).into();
+                body["thinking_budget"] = n.into();
             }
             None => body["reasoning_effort"] = level.into(),
         },
+    }
+}
+
+/// A level that is a number of tokens, "4k" or "4000"; None for one that is a word.
+fn tokens(level: &str) -> Option<u32> {
+    match level.strip_suffix('k') {
+        Some(k) => k.parse::<u32>().ok()?.checked_mul(1000),
+        None => level.parse().ok(),
     }
 }
 
@@ -604,6 +612,11 @@ mod tests {
                 json!({ "type": "reasoning.summary", "summary": "各是各的" }),
             ]
         );
+    }
+
+    #[test]
+    fn a_budget_is_a_number_of_tokens() {
+        assert_eq!(["4k", "4000", "8192", "low", "k", "9999999k"].map(tokens), [Some(4000), Some(4000), Some(8192), None, None, None]);
     }
 
     #[test]

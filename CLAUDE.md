@@ -47,7 +47,7 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 | 改什么 | 看 |
 |---|---|
 | hook、权限请求和问题卡、口令、会话状态、快捷键审批、桌面版的分支会话、把活交给 Claude、Claude 额度：`server.rs` `hooks.rs` `token.rs` `transcript.rs` `hotkeys.rs` `desktop_sessions.rs` `claude_app.rs` `handoff.rs` `quota.rs`，`ui/sessions.js` `ui/quota.js` | [claude-code.md](docs/dev/claude-code.md) |
-| AI 聊天、提示词、读用户给的文件、看屏幕、推理档位、记忆、API 密钥：`ai.rs` `ai/` `screen.rs` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/files.js` `ui/quote.js` `ui/thread.js` `ui/steps.js` `ui/cites.js` `ui/trouble.js` `ui/peek.js` `ui/icons.js` `ui/boxes.js` `ui/markdown.js` | [ai.md](docs/dev/ai.md) |
+| AI 聊天、提示词、读用户给的文件、看屏幕、推理档位、记忆、API 密钥：`ai.rs` `ai/` `screen.rs` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/files.js` `ui/quote.js` `ui/thread.js` `ui/steps.js` `ui/cites.js` `ui/trouble.js` `ui/peek.js` `ui/icons.js` `ui/boxes.js` `ui/markdown.js` `ui/levels.js` `ui/blaze.js` | [ai.md](docs/dev/ai.md) |
 | 动画和状态机、前后端的事件、回顾、图鉴：`ui/pet.js` `ui/anims.js` `ui/slug.js` `ui/util.js` `ui/tokens.js` `ui/heat.js`，`recap.rs` `tokens.rs` `collection.rs` | [pet.md](docs/dev/pet.md) |
 | 窗口、鼠标穿透、靠边和躲边、全屏让开、接住拖来的文件：`main.rs` `edges.rs` `gaze.rs` `drops.rs` | [window.md](docs/dev/window.md) |
 | 系统联动、日志和锁、文件读写、卸载、更新、配置：`sysmon.rs` `git.rs` `log.rs` `lock.rs` `store.rs` `update.rs` `config.rs` | [system.md](docs/dev/system.md) |

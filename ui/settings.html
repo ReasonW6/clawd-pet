@@ -385,8 +385,40 @@
             </span>
           </div>
           <div class="row stack" id="ai-reasoning-row">
-            <span class="text"><b>推理</b><small id="ai-reasoning-note"></small></span>
-            <span class="segmented" id="ai-reasoning"></span>
+            <div class="effort-line">
+              <span class="text">
+                <span class="effort-title"><b>推理</b><span id="ai-effort-word" aria-hidden="true"></span></span>
+                <small><button id="ai-levels-open" class="link" aria-expanded="false" aria-controls="ai-levels">调整档位</button></small>
+              </span>
+              <!-- The model's own default is apart from the slider, which is for the levels alone; the
+                   dots, or the one level there is as a chip, are put in by settings.js (showEffort). -->
+              <div class="effort-side" id="ai-effort">
+                <span class="chips"></span>
+                <div class="effort">
+                  <div class="effort-rail">
+                    <input type="range" min="0" step="1" aria-label="推理档位" />
+                    <i class="effort-track"><canvas></canvas></i>
+                    <canvas class="effort-air"></canvas>
+                    <span class="effort-dots"></span>
+                    <i class="effort-knob"></i>
+                    <span class="effort-tip" aria-hidden="true"></span>
+                  </div>
+                  <div class="effort-ends"><small>更快</small><small>更聪明</small></div>
+                </div>
+              </div>
+            </div>
+            <small id="ai-reasoning-note"></small>
+            <div class="drawer" id="ai-levels" inert>
+              <div>
+                <div class="level-row level-head"><small>档位</small><small id="ai-levels-head"></small></div>
+                <div id="ai-levels-list"></div>
+                <div class="persona-foot">
+                  <button id="ai-level-add" class="new">＋ 添加档位</button>
+                  <small id="ai-levels-note"></small>
+                  <button id="ai-levels-reset" class="ghost">恢复默认</button>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="error clash-warn" hidden></div>
         </div>

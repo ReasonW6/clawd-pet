@@ -2,7 +2,7 @@
 //! HTTP client.
 
 use super::providers::Reasoning::Effort;
-use super::providers::{offered, rule_for, Provider, Reasoning, Search, Wire, PROVIDERS};
+use super::providers::{name_of, rule_for, Provider, Reasoning, Search, Wire, PROVIDERS};
 use crate::config::{AiConfig, AiProfile};
 use crate::lock::Locked;
 use std::collections::BTreeMap;
@@ -101,8 +101,8 @@ pub struct Target {
     pub search: Search,
     /// How the reasoning level goes in.
     pub reasoning: Reasoning,
-    /// The user's reasoning level for this provider, if the model takes it; empty for
-    /// the model's own default.
+    /// The user's reasoning level for this provider as the model is sent it (`level_for`);
+    /// empty for the model's own default.
     pub level: String,
     /// The prompt as the user rewrote it, for the tools' descriptions (prompts.md).
     pub edits: BTreeMap<String, String>,
@@ -135,6 +135,20 @@ fn base_for(ai: &AiConfig, provider: &str) -> Option<String> {
     let p = provider_of(ai, provider)?;
     let own = ai.profiles.get(provider).map_or("", |pr| pr.base_url.trim().trim_end_matches('/'));
     Some(if own.is_empty() { p.base_url } else { own }.to_string())
+}
+
+/// What to send for the level the user picked: "off", or its value. None leaves it to the
+/// model: nothing picked, or a level the model doesn't take (picked for another one), or one
+/// for a model whose levels are a guess that was picked for another. The user's own levels
+/// for the model go before the provider's.
+fn level_for(p: &Provider, profile: &AiProfile, model: &str) -> Option<String> {
+    let picked = name_of(profile.reasoning.trim());
+    if let Some(own) = profile.levels.get(&model.to_lowercase()) {
+        return own.iter().find(|l| l.name == picked).map(|l| l.sent().to_owned());
+    }
+    let rule = rule_for(p, model)?;
+    let mine = !rule.guess || profile.reasoning_model.trim().eq_ignore_ascii_case(model);
+    rule.levels.iter().find(|l| mine && name_of(l) == picked).map(|l| l.to_string())
 }
 
 pub fn target(ai: &AiConfig, provider: &str, need_model: bool) -> Result<Target, String> {
@@ -179,11 +193,6 @@ fn target_with(ai: &AiConfig, provider: &str, need_model: bool, key: String) -> 
         Wire::OpenAi => base.trim_end_matches("/chat/completions").trim_end_matches("/models"),
         Wire::Anthropic => base.trim_end_matches("/messages").trim_end_matches("/models").trim_end_matches("/v1"),
     };
-    // A level the model doesn't take (picked for another model) is left out, and so is
-    // one for a model whose levels are a guess unless it was picked for this one.
-    let mine = profile.reasoning_model.trim().eq_ignore_ascii_case(model) || !rule_for(p, model).is_some_and(|l| l.guess);
-    let levels = offered(p, model);
-    let level = profile.reasoning.trim();
     Ok(Target {
         wire: p.wire,
         base: base.to_string(),
@@ -191,8 +200,8 @@ fn target_with(ai: &AiConfig, provider: &str, need_model: bool, key: String) -> 
         model: model.to_string(),
         official: p.id == "anthropic" && base == p.base_url,
         search: p.search,
-        reasoning: levels.map_or(Effort, |l| l.0),
-        level: levels.filter(|l| mine && l.1.contains(&level)).map_or(String::new(), |_| level.to_owned()),
+        reasoning: rule_for(p, model).map_or(Effort, |l| l.how),
+        level: level_for(p, profile, model).unwrap_or_default(),
         edits: ai.prompts.clone(),
     })
 }
@@ -238,6 +247,7 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Level;
 
     /// Bindings in a folder of the test run's own, so that keys can be tied. They are
     /// kept in memory too, so the folder can go as each test ends (`drop_bindings`).
@@ -295,5 +305,33 @@ mod tests {
         ai.profiles.get_mut("mistral").unwrap().model = "mistral-small-2".into();
         assert_eq!(level(&ai), "high");
         drop_bindings();
+    }
+
+    #[test]
+    fn levels_go_by_name_and_the_users_own_come_first() {
+        let p = |id: &str| PROVIDERS.iter().find(|p| p.id == id).unwrap();
+        let mut mine = AiProfile { reasoning: "medium".into(), ..Default::default() };
+        let level = |id: &str, mine: &AiProfile, model: &str| level_for(p(id), mine, model).unwrap_or_default();
+        // A thinking budget goes by the name of a level, and was kept as itself before.
+        assert_eq!(level("qwen", &mine, "qwen3.7-plus"), "4k");
+        mine.reasoning = "4k".into();
+        assert_eq!(level("qwen", &mine, "qwen3.7-plus"), "4k");
+        assert_eq!(level("qwen", &mine, "qwen3.8-flash"), "medium");
+        // Not one DeepSeek takes, until the user says so.
+        mine.reasoning = "medium".into();
+        assert_eq!(level("deepseek", &mine, "DeepSeek-Flash"), "");
+        let own = |name: &str, value: &str| Level { name: name.into(), value: value.into() };
+        mine.levels.insert("deepseek-flash".into(), vec![own("off", ""), own("medium", " 8k "), own("high", "")]);
+        assert_eq!(level("deepseek", &mine, "DeepSeek-Flash"), "8k");
+        mine.reasoning = "high".into();
+        assert_eq!(level("deepseek", &mine, "deepseek-flash"), "high");
+        mine.reasoning = "off".into();
+        assert_eq!(level("deepseek", &mine, "deepseek-flash"), "off");
+        // Gone from the user's list, though the provider has it; another model has its own.
+        mine.reasoning = "max".into();
+        assert_eq!(level("deepseek", &mine, "deepseek-flash"), "");
+        assert_eq!(level("deepseek", &mine, "deepseek-v4-pro"), "max");
+        mine.reasoning.clear();
+        assert_eq!(level("deepseek", &mine, "deepseek-flash"), "");
     }
 }

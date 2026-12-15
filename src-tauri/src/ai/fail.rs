@@ -113,7 +113,7 @@ pub fn explain(f: Fail, t: &Target) -> String {
     } else if pair {
         "。DeepSeek 关掉思考时不让看屏幕和它自带的搜索同时用：在设置的「AI 聊天 › 服务商与模型」里给推理换一档，或者在「AI 聊天」里改用 Exa 搜索"
     } else if reasoning {
-        "。可能是这个模型不支持这档推理：在设置的「AI 聊天 › 服务商与模型」里换一档，或者选「默认」"
+        "。可能是这个模型不支持这档推理：在设置的「AI 聊天 › 服务商与模型」里换一档，或者选 default"
     } else {
         ""
     };

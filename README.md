@@ -168,7 +168,7 @@ Claude 没活给它的时候，它一段一段地演小场景（戴厨师帽 →
 - **往回翻、复制、改问题**：在气泡上滚动鼠标滚轮，能往回翻整段聊天（前面的收着时，多滚两下才拉出来），右边的小条标着翻到了哪里；长回复先滚它自己，滚到头再接着滚才翻到前面的话。滚回来或者点一下小螃蟹，就回到最新的地方。鼠标放到气泡上，旁边有复制按钮，最新的回复还有重新生成（写到一半也能点），自己发的话还有编辑：点了它马上停下正在写的回复，改完重新发送，后面的对话换成新的。
 - **引用、右键复制**：用鼠标选中气泡里的字，旁边会出「引用」，点了就带进下一条消息，接着问「这句什么意思」。在气泡上点右键，可以复制整条消息（纯文字或者 Markdown），也能复制、引用选中的那一段。
 - **回复排版**：Markdown、代码块、表格、链接、[KaTeX](https://katex.org) 公式都能显示。代码块写着语言，能一键复制，长的行自动折行，也可以换成横向滚动。
-- **服务商**：Anthropic、OpenAI、Gemini、xAI、Mistral、Groq、OpenRouter、DeepSeek、Kimi、智谱、通义千问、豆包、硅基流动、MiniMax、腾讯混元、百度千帆、阶跃星辰、Ollama、LM Studio，以及任意 OpenAI / Anthropic 兼容接口。推理档位按各家文档、按模型列出，文档没写的模型给低、中、高三档。「试一下」能直接测密钥和模型通不通。
+- **服务商**：Anthropic、OpenAI、Gemini、xAI、Mistral、Groq、OpenRouter、DeepSeek、Kimi、智谱、通义千问、豆包、硅基流动、MiniMax、腾讯混元、百度千帆、阶跃星辰、Ollama、LM Studio，以及任意 OpenAI / Anthropic 兼容接口。推理档位用滑块选，按各家文档、按模型列出（比如 DeepSeek 是 off、low、high、max，GPT-6 还有 medium、xhigh），文档没写的模型给 low、medium、high；点「调整档位」能自己加、删、改名，填上服务商认的值。「试一下」能直接测密钥和模型通不通。
 - **思维链**：有的模型把思考过程写在回复正文里（`<think>…</think>` 这类），会被去掉，只显示回答。
 - **密钥**存在 Windows 凭据管理器里（`clawd-pet/<服务商>`），不写进配置文件；设置页只显示最后 4 位。密钥只发往填它时的 API 地址，改了地址要重新填一次。
 
@@ -320,7 +320,7 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 | [`ui/sessions.js`](ui/sessions.js) | Claude Code 的会话，和每个 hook 事件让桌宠做什么 |
 | [`ui/chat.js`](ui/chat.js) · [`thread.js`](ui/thread.js) · [`files.js`](ui/files.js) · [`quote.js`](ui/quote.js) · [`steps.js`](ui/steps.js) · [`cites.js`](ui/cites.js) · [`trouble.js`](ui/trouble.js) · [`peek.js`](ui/peek.js) · [`icons.js`](ui/icons.js) · [`boxes.js`](ui/boxes.js) · [`markdown.js`](ui/markdown.js) | AI 聊天的气泡、往回翻和编辑，给它的文件，引用选中的话，回复路上每一步的文字和小图标，引用来源的标签，出错的说明，悬停时的小卡片，回复框的三档大小，把回复的 Markdown 和公式画成 HTML |
 | [`ui/settings.html`](ui/settings.html) | 设置窗口 |
-| [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) · [`tokens.js`](ui/tokens.js) · [`heat.js`](ui/heat.js) | 时间等小工具、挑动画、额度计算、每天的 token、回顾的热力图怎么排 |
+| [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) · [`tokens.js`](ui/tokens.js) · [`heat.js`](ui/heat.js) · [`levels.js`](ui/levels.js) · [`blaze.js`](ui/blaze.js) | 时间等小工具、挑动画、额度计算、每天的 token、回顾的热力图怎么排、模型有哪几档推理、推理滑块上的火 |
 | [`src-tauri/src/main.rs`](src-tauri/src/main.rs) | 窗口、托盘、鼠标穿透、配置 |
 | [`src-tauri/src/server.rs`](src-tauri/src/server.rs) | 接收 hook 的本地 HTTP 服务，挂起权限请求 |
 | [`src-tauri/src/hooks.rs`](src-tauri/src/hooks.rs) · [`transcript.rs`](src-tauri/src/transcript.rs) · [`hotkeys.rs`](src-tauri/src/hotkeys.rs) | 安装 hook、读会话记录、审批快捷键 |

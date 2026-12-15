@@ -218,7 +218,7 @@ test("only the errors the settings can fix send the user there", () => {
   // What the provider said counts for nothing, only the pet's own words before it.
   assert.ok(!fixInSettings("服务商那边出错了（500）。服务商说：请检查设置和密钥"));
   assert.ok(fixInSettings("找不到这个模型（400）。服务商说：The model `x` does not exist"));
-  assert.ok(fixInSettings("请求被拒绝了（400）。可能是这个模型不支持这档推理：在设置的「AI 聊天 › 服务商与模型」里换一档，或者选「默认」。服务商说：bad"));
+  assert.ok(fixInSettings("请求被拒绝了（400）。可能是这个模型不支持这档推理：在设置的「AI 聊天 › 服务商与模型」里换一档，或者选 default。服务商说：bad"));
   assert.ok(!fixInSettings("出错了。服务商说：invalid api key in settings"));
 });
 
