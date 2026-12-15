@@ -1,6 +1,6 @@
 import { MIN, now, pick, parseHM, minutesOf, inRange, clamp, el, pix } from "./util.js";
 import { pickSlug } from "./slug.js";
-import { SHOW_MS } from "./peek.js";
+import { SHOW_MS, cardSpot, putCard } from "./peek.js";
 import {
   AWAKE_AFTER_WORK_MS,
   DONE_SHOW_MS,
@@ -1144,21 +1144,23 @@ function renderQuota() {
   queueHitRects();
 }
 
+/** The details, over the bars while they are hovered: a card like the chat's (peek.js). */
 function renderQuotaCard(wins) {
-  const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls, textContent: text ?? "" });
-  const card = el("div", "qcard");
+  const card = el("div", "paper");
   // Where the numbers on show came from: a window known to have started over shows none.
   const latest = Object.values(wins).filter((w) => w && !w.reset).sort((a, b) => b.at - a.at)[0];
   for (const [key, w] of Object.entries(wins)) {
     const row = el("div", "qrow");
-    const bar = el("span", `qbar ${quotaLook(w, now())}`);
-    const fill = el("b");
-    // Twenty pixels of 4 px with 1 px between.
-    fill.style.width = `${w ? Math.ceil(w.pct / 5) * 5 : 0}px`;
+    row.append(el("b", "", QUOTA_NAMES[key]), el("b", "qpct", w ? `${Math.round(w.pct)}%` : "–"));
+    const bar = el("div", `qbar ${quotaLook(w, now())}`);
+    const fill = el("i");
+    // Twenty pixels of 8 px with 1 px between.
+    fill.style.width = `${w ? Math.ceil(w.pct / 5) * 9 : 0}px`;
     bar.append(fill);
-    row.append(el("span", "qname", QUOTA_NAMES[key]), bar, el("span", "qpct", w ? `${Math.round(w.pct)}%` : "–"));
-    card.append(row);
-    card.append(el("div", "qsub", resetText(w, now())));
+    // How long until it starts over, and at the other end the time it does.
+    const when = el("div", "qsub");
+    when.append(...resetText(w, now()).split(" · ").map((text) => el("span", "", text)));
+    card.append(row, bar, when);
   }
   if (latest) {
     const from = latest.src === "cli" ? "终端" : "桌面版";
@@ -1166,6 +1168,23 @@ function renderQuotaCard(wins) {
     card.append(el("div", `qfoot${stale ? " stale" : ""}`, `${from} · ${agoText(latest.at, now())}${stale ? " · 可能不准了" : ""}`));
   }
   quotaCard.replaceChildren(card);
+  placeQuotaCard();
+}
+
+/** Puts the card by the bars, which go along with the pet and the status label, and not in the
+ *  middle of what shows of the window: near a side of the screen that is well off the pet. */
+function placeQuotaCard() {
+  if (quotaCard.hidden) return;
+  const spot = cardSpot({
+    at: quotaEl.getBoundingClientRect(),
+    seen: { top: -Infinity, bottom: Infinity },
+    off: edges,
+    w: quotaCard.offsetWidth,
+    h: quotaCard.offsetHeight,
+    width: innerWidth,
+    height: innerHeight,
+  });
+  if (spot) putCard(quotaCard, spot);
 }
 
 /** A gentle word when a window gets close to its limit (quota.js says when). */
@@ -1418,26 +1437,27 @@ function drawBubble() {
     const args = summarize(p.tool_input);
     if (args) card.append(el("pre", "", args));
     // Handing it back to Claude on the left, as on a question card; above the buttons
-    // when they have key caps, which take the width.
+    // when they have key caps and there is no room for it beside them.
     const actions = el("div", req.caps ? "actions caps" : "actions");
+    const answers = el("span", "answers");
     const side = el("span", "side");
     const pass = button("回 Claude 里处理", "link", () => decide(req, "pass"));
     pass.title = "气泡收起，在 Claude Code 里照常作答";
     side.append(pass);
     if (perms.length > 1) side.append(el("span", "", `还有 ${perms.length - 1} 个在排队`));
-    actions.append(side);
     const deny = button("拒绝", "deny", () => decide(req, "deny"));
     keyCap(deny, "deny", req.caps);
-    actions.append(deny);
+    answers.append(deny);
     if (sug) {
       const b = button("总是允许", "", () => decide(req, "always", sug));
       b.title = suggestionText(sug);
       keyCap(b, "always", req.caps);
-      actions.append(b);
+      answers.append(b);
     }
     const allow = button("允许", "allow", () => decide(req, "allow"));
     keyCap(allow, "allow", req.caps);
-    actions.append(allow);
+    answers.append(allow);
+    actions.append(side, answers);
     card.append(actions);
     bubble.append(card);
     bubble.hidden = false;
@@ -1911,6 +1931,7 @@ function onEdges(e) {
 function placeStatus() {
   const w = statusEl.offsetWidth;
   statusEl.style.left = `${clamp(innerWidth / 2 - w / 2, 8 + edges.left, innerWidth - 8 - edges.right - w)}px`;
+  placeQuotaCard();
 }
 new ResizeObserver(placeStatus).observe(statusEl);
 // A new size changes the window's width (main.rs) but not the label's, and in the

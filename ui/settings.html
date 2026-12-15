@@ -178,6 +178,20 @@
       <!-- ------------------------------------------------ 回顾 -->
       <section id="tab-recap">
         <h2>回顾 <small>你和 Claude 一起忙了些什么</small></h2>
+        <p class="hint" id="recap-nohooks" hidden>还没装 Claude Code 联动，它看不到 Claude 在忙什么。去「Claude 联动」里装上就好。</p>
+
+        <div class="card heat-card">
+          <div class="heat-head">
+            <span class="text"><b id="heat-total"></b><small id="heat-since"></small></span>
+            <span class="segmented" id="recap-by">
+              <label><input type="radio" name="recap-by" value="busy" checked /><span>忙碌</span></label>
+              <label><input type="radio" name="recap-by" value="tokens" /><span>Token</span></label>
+            </span>
+          </div>
+          <div class="heat"><div class="heat-map" id="heat-map"></div></div>
+          <div class="heat-legend" id="heat-legend"></div>
+        </div>
+
         <div class="recap-bar">
           <span class="segmented" id="recap-view">
             <label><input type="radio" name="recap-view" value="day" /><span>按天</span></label>
@@ -190,21 +204,7 @@
             <button id="recap-next" title="往后"><i class="chevron right"></i></button>
           </span>
         </div>
-        <p class="hint" id="recap-nohooks" hidden>还没装 Claude Code 联动，它看不到 Claude 在忙什么。去「Claude 联动」里装上就好。</p>
         <div class="card recap-stats" id="recap-stats"></div>
-
-        <div class="recap-title">
-          <h3 id="recap-when-title">什么时候在忙</h3>
-          <span class="segmented" id="recap-by">
-            <label><input type="radio" name="recap-by" value="busy" checked /><span>忙碌</span></label>
-            <label><input type="radio" name="recap-by" value="tokens" /><span>Token</span></label>
-          </span>
-        </div>
-        <div class="card recap-when">
-          <p class="recap-sum" id="recap-sum" hidden></p>
-          <div id="recap-heat"></div>
-          <div class="recap-legend" id="recap-legend"></div>
-        </div>
         <p class="hint" id="recap-tokens-note" hidden>「读缓存」是每一轮都要重新带上的旧内容，数目大，但便宜得多。</p>
 
         <h3>忙的项目</h3>
@@ -325,7 +325,11 @@
 
       <!-- ------------------------------------------------ 服务商与模型（AI 聊天的子页面） -->
       <section id="tab-provider">
-        <h2><a class="back" data-back="ai">‹ AI 聊天</a> 服务商与模型</h2>
+        <header class="page-head">
+          <button class="back" data-back="ai"></button>
+          <span class="from">AI 聊天</span>
+          <h2>服务商与模型</h2>
+        </header>
         <div class="card">
           <div class="row">
             <span class="text"><b>服务商</b><small><button id="ai-base-show" class="link">改 API 地址</button></small></span>
@@ -398,7 +402,11 @@
 
       <!-- ------------------------------------------------ 自定义指令与提示词（AI 聊天的子页面） -->
       <section id="tab-persona">
-        <h2><a class="back" data-back="ai">‹ AI 聊天</a> 人设与指令</h2>
+        <header class="page-head">
+          <button class="back" data-back="ai"></button>
+          <span class="from">AI 聊天</span>
+          <h2>人设与指令</h2>
+        </header>
         <div class="card">
           <div class="row stack">
             <span class="text"><b>人设</b><small>它是谁、怎么说话，都写在这里</small></span>
@@ -439,7 +447,11 @@
 
       <!-- ------------------------------------------------ 它的记忆（AI 聊天的子页面） -->
       <section id="tab-memory-list">
-        <h2><a class="back" data-back="ai">‹ AI 聊天</a> 它的记忆</h2>
+        <header class="page-head">
+          <button class="back" data-back="ai"></button>
+          <span class="from">AI 聊天</span>
+          <h2>它的记忆</h2>
+        </header>
         <p class="hint">它按主题记着你说起的事，聊天时会带着。点开一条能看能改，也可以在最下面直接告诉它；想让它一直照做的，写进「自定义指令」更合适。改动从下次聊天起生效。</p>
         <p class="hint memory-off" hidden>记忆还没打开，现在只能看。要改的话，先在「AI 聊天」里打开「和它聊天」和「记住我们的事」。</p>
         <!-- 你 / 主题 / 在忙的事, a heading and a card each (showNotes). -->
@@ -457,13 +469,15 @@
 
       <!-- ------------------------------------------------ 一条笔记（它的记忆的子页面） -->
       <section id="tab-memory-note">
-        <div class="memory-head">
-          <h2><a class="back" data-back="memory-list" data-under="ai">‹ 它的记忆</a> <span id="memory-note-name"></span></h2>
-          <span>
+        <header class="page-head">
+          <button class="back" data-back="memory-list" data-under="ai"></button>
+          <span class="from">它的记忆</span>
+          <h2><span id="memory-note-name"></span></h2>
+          <span class="buttons">
             <button id="memory-edit">编辑</button>
             <button id="memory-drop" class="danger">删除</button>
           </span>
-        </div>
+        </header>
         <p class="hint memory-off" hidden>记忆还没打开，现在只能看。</p>
         <div class="card memory-detail">
           <div class="row stack" id="memory-updated-row">
@@ -507,7 +521,11 @@
 
       <!-- ------------------------------------------------ 新建笔记（它的记忆的子页面） -->
       <section id="tab-memory-new">
-        <h2><a class="back" data-back="memory-list" data-under="ai">‹ 它的记忆</a> 新建笔记</h2>
+        <header class="page-head">
+          <button class="back" data-back="memory-list" data-under="ai"></button>
+          <span class="from">它的记忆</span>
+          <h2>新建笔记</h2>
+        </header>
         <div class="card">
           <div class="row">
             <span class="text"><b>放在</b></span>
@@ -647,6 +665,9 @@
       </section>
     </main>
     </div>
+
+    <!-- What a day on the recap's heat map was, over it (showDayTip). -->
+    <div id="heat-tip" hidden></div>
 
     <div id="saved" role="status"><span></span><button id="saved-retry" hidden>重试</button></div>
 

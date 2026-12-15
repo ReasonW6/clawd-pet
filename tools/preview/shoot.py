@@ -205,6 +205,27 @@ def tab(name):
     return play
 
 
+def scene_recap(d):
+    """Some days with Claude, made up: more at work in some weeks than in others, none on Sundays."""
+    d.js(
+        """
+        const days = {};
+        for (let i = 0; i < 150; i++) {
+          const t = new Date();
+          t.setDate(t.getDate() - i);
+          const day = [t.getFullYear(), t.getMonth() + 1, t.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+          const at = (h) => (t.getDay() && h > 8 && h < 20 ? (i * 7 + h * 5) % 11 : 0);
+          const hours = [...Array(24).keys()].map(at);
+          const busy = hours.map((n) => n * 60 * (i % 9));
+          const done = hours.map((n) => (n > 8 ? 1 : 0));
+          days[day] = { busy, done, seen: 2 ** 24 - 1, last: t.getDay() ? "19:42" : "", sessions: 4, approvals: 9, errors: 1, projects: { "clawd-pet": [5, 190], "side-tool": [2, 45] } };
+        }
+        __preview.respond("recap_get", () => ({ days, cardWeek: "", open: null }));
+        """
+    )
+    tab("recap")(d)
+
+
 SCENES = {
     "idle": ("/", MAIN, scene_idle),
     "working": ("/", MAIN, scene_working),
@@ -214,6 +235,7 @@ SCENES = {
     "chat-reply": ("/", MAIN, scene_chat_reply),
     "quiet": ("/", MAIN, scene_quiet),
     "settings": ("/settings.html", SETTINGS, scene_settings),
+    "settings-recap": ("/settings.html", SETTINGS, scene_recap),
     "settings-ai": ("/settings.html", SETTINGS, tab("ai")),
     "settings-gallery": ("/settings.html", SETTINGS, tab("gallery")),
 }
