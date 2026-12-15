@@ -1989,6 +1989,7 @@ function renderLevels(fresh) {
       if (!value.value.trim()) {
         write(levelKit.valueOf(level.name, budget));
         value.value = level.value || level.name;
+        markBudget(value, level, budget);
       }
       showReasoning(false);
     };

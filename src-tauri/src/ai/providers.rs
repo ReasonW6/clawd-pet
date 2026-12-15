@@ -269,6 +269,8 @@ macro_rules! families {
             lv("glm-flash-latest", $how, THREE),
             lv("glm-5.2", $how, &["off", "high", "max"]),
             lv("glm-5", $how, OFF),
+            // Before "glm-4", which "glm-4v" doesn't come under (`under`).
+            lv("glm-4v", $how, OFF),
             lv("glm-4", $how, OFF),
             // Qwen
             lv("qwen4", $how, &["off", "low", "high", "xhigh"]),
@@ -744,6 +746,7 @@ mod tests {
         assert_eq!(levels("openai", "gpt-5.2-2026-01-15"), OFF_TO_XHIGH);
         assert_eq!(levels("openai", "gpt-4o-mini"), NONE);
         assert_eq!(levels("openai", "gpt-4.1"), NONE);
+        assert_eq!(levels("custom", "glm-4v-plus"), OFF);
     }
 
     /// A rule after one that takes everything it would is never reached: one with a vendor
