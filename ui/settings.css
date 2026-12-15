@@ -7,6 +7,7 @@
   --clawd-deep: #b05025;
   --clawd-soft: #fbe6da;
   --bad: #c0392b;
+  --bad-soft: #fdeeec;
   --paper: #fbf6ee;
   --card: #ffffff;
   --line: #ebe3d7;
@@ -1038,12 +1039,59 @@ select.native {
   color: #1e7b3a;
 }
 
+/* What went wrong: red, behind a red pixel mark, so that it isn't taken for a note. `.error` is a
+   strip of its own in a card, under the row it is about; `small.bad` a line among a row's notes. */
 .error {
-  padding: 8px 14px;
+  display: flex;
+  gap: 8px;
+  padding: 9px 14px;
+  background: var(--bad-soft);
   color: var(--bad);
-  border-top: 1px solid var(--line);
+  border-top: 1px solid #f0cdc8;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
+}
+
+.error[hidden] {
+  display: none;
+}
+
+.error + .row {
+  border-top: 1px solid #f0cdc8;
+}
+
+small.bad:not(:empty) {
+  color: var(--bad);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.error::before,
+small.bad:not(:empty)::before {
+  content: "!";
+  flex: none;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  background: var(--bad);
+  color: #fff;
+  font-size: 11px;
+  font-weight: bold;
+  line-height: 15px;
+  text-align: center;
+}
+
+.error::before {
+  margin-top: 2px;
+}
+
+small.bad:not(:empty)::before {
+  margin-right: 6px;
 }
 
 /* Asks before something that can't be brought back (askFirst in settings.js). */
@@ -1163,12 +1211,16 @@ select.native {
 
 /* Right under its combo, as part of the row. */
 #hotkey-list .error {
+  justify-content: flex-end;
   margin-top: -4px;
   padding-top: 0;
   border-top: none;
   background: var(--paper);
   font-size: 12px;
-  text-align: right;
+}
+
+#hotkey-list .error::before {
+  margin-top: 1px;
 }
 
 .keys {

@@ -2736,6 +2736,7 @@ async function countTokens() {
     if (!tokens && recapBy === "tokens") {
       $("heat-map").classList.remove("counting");
       [$("heat-total").textContent, $("heat-since").textContent] = ["没能数出来", String(e)];
+      $("heat-since").classList.add("bad");
     }
     return;
   }
@@ -2918,6 +2919,7 @@ function drawHeat(days, today) {
   const counting = recapBy === "tokens" && !tokens;
   $("heat-map").classList.toggle("counting", counting);
   $("heat-total").textContent = of.total;
+  $("heat-since").classList.remove("bad");
   $("heat-since").textContent = known || counting ? of.since(known && shortDay(known), amounts.filter(Boolean).length) : "还没有记录";
   drawLegend(of, amounts);
   if (heatDay) showDayTip();
@@ -3165,8 +3167,10 @@ async function initAbout() {
   $("about-log").onclick = async () => {
     try {
       note.textContent = (await invoke("open_log")) ? said : "还没有日志，到现在没出过错";
+      note.classList.remove("bad");
     } catch (e) {
       note.textContent = `没能打开日志：${e}`;
+      note.classList.add("bad");
     }
   };
   $("about-logs").onclick = () => invoke("open_data_folder");
@@ -3186,6 +3190,7 @@ async function initAbout() {
       await invoke("update_install", { auto: false });
     } catch (e) {
       $("update-note").textContent = `没能启动安装程序：${e}`;
+      $("update-note").classList.add("bad");
     }
   };
   listen("update", (e) => showUpdate(e.payload));
@@ -3216,6 +3221,7 @@ function showUpdate(s) {
       }[s.phase];
   $("update-state").textContent = state;
   $("update-note").textContent = note;
+  $("update-note").classList.toggle("bad", s.phase === "failed");
   button.textContent = label;
   button.className = s.phase === "ready" ? "primary" : "";
   button.disabled = !s.available || s.phase === "checking" || s.phase === "downloading";
