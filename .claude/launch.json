@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "settings-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["tools/preview/serve.py", "8765"],
+      "port": 8765
+    }
+  ]
+}
