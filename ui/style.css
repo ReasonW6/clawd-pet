@@ -208,7 +208,8 @@ body {
 }
 
 /* Something went wrong: a red pixel mark before the words, as on the settings page. */
-.toast.error::before {
+.toast.error::before,
+.msg .err .why::before {
   content: "!";
   display: inline-block;
   width: 16px;

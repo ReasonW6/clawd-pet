@@ -7,6 +7,7 @@
   --clawd-deep: #b05025;
   --clawd-soft: #fbe6da;
   --bad: #c0392b;
+  --bad-soft: #fdeeec;
   --paper: #fbf6ee;
   --card: #ffffff;
   --line: #ebe3d7;
@@ -978,6 +979,13 @@ select.native {
   }
 }
 
+/* What a right click brings up (openMenu in settings.js), over an open list too. */
+.dropdown-pop.menu {
+  z-index: 110;
+  gap: 0;
+  min-width: 88px;
+}
+
 .dropdown-pop input[type="search"] {
   width: 100%;
   padding: 4px 8px;
@@ -1038,12 +1046,59 @@ select.native {
   color: #1e7b3a;
 }
 
+/* What went wrong: red, behind a red pixel mark, so that it isn't taken for a note. `.error` is a
+   strip of its own in a card, under the row it is about; `small.bad` a line among a row's notes. */
 .error {
-  padding: 8px 14px;
+  display: flex;
+  gap: 8px;
+  padding: 9px 14px;
+  background: var(--bad-soft);
   color: var(--bad);
-  border-top: 1px solid var(--line);
+  border-top: 1px solid #f0cdc8;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
+}
+
+.error[hidden] {
+  display: none;
+}
+
+.error + .row {
+  border-top: 1px solid #f0cdc8;
+}
+
+small.bad:not(:empty) {
+  color: var(--bad);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.error::before,
+small.bad:not(:empty)::before {
+  content: "!";
+  flex: none;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  background: var(--bad);
+  color: #fff;
+  font-size: 11px;
+  font-weight: bold;
+  line-height: 15px;
+  text-align: center;
+}
+
+.error::before {
+  margin-top: 2px;
+}
+
+small.bad:not(:empty)::before {
+  margin-right: 6px;
 }
 
 /* Asks before something that can't be brought back (askFirst in settings.js). */
@@ -1163,12 +1218,16 @@ select.native {
 
 /* Right under its combo, as part of the row. */
 #hotkey-list .error {
+  justify-content: flex-end;
   margin-top: -4px;
   padding-top: 0;
   border-top: none;
   background: var(--paper);
   font-size: 12px;
-  text-align: right;
+}
+
+#hotkey-list .error::before {
+  margin-top: 1px;
 }
 
 .keys {
@@ -1850,7 +1909,6 @@ input.wide,
 #ai-exa-key-row[hidden],
 #ai-name-row[hidden],
 #ai-kind-row[hidden],
-#ai-reasoning-row[hidden],
 #ai-model-input[hidden] {
   display: none;
 }
@@ -1895,31 +1953,314 @@ input.wide,
   cursor: not-allowed;
 }
 
-/* Up to 8 levels: they wrap rather than run out of the card, with the gaps drawn as
-   the lines between them. */
-#ai-reasoning {
-  align-self: flex-start;
-  max-width: 100%;
-  flex-wrap: wrap;
-  gap: 1px;
-  background: var(--line);
+/* ---- how hard the model thinks: a slider that burns (settings.js, blaze.js) */
+
+.effort-line {
+  display: flex;
+  align-items: center;
+  gap: 14px;
 }
 
-#ai-reasoning label {
-  flex: 1 0 auto;
-  text-align: center;
+/* Room for the longest level beside the title: in a narrow window the slider gives way. */
+.effort-line > .text {
+  flex: 0 0 92px;
 }
 
-#ai-reasoning span {
-  background: var(--card);
+.effort-title {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
 }
 
-#ai-reasoning input:checked + span {
-  background: var(--clawd-deep);
+/* The level that is on, hotter the higher it is. */
+#ai-effort-word {
+  display: inline-block;
+  transform-origin: 0 70%;
+  color: var(--clawd-deep);
+  font-weight: bold;
 }
 
-#ai-reasoning label + label span {
-  border-left: none;
+#ai-effort-word i {
+  display: inline-block;
+  font-style: normal;
+}
+
+#ai-effort-word:is([data-level="off"], [data-level="minimal"]) {
+  color: var(--muted);
+}
+
+#ai-effort-word[data-level="xhigh"] {
+  color: #c0262f;
+}
+
+#ai-effort-word[data-level="max"] {
+  color: #8f2be0;
+}
+
+.effort-side {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 14px;
+}
+
+.effort-side[hidden],
+.effort[hidden] {
+  display: none;
+}
+
+.effort-side .chips {
+  flex: none;
+  align-items: center;
+  height: 28px;
+}
+
+.effort {
+  flex: 1;
+  min-width: 0;
+  max-width: 380px;
+}
+
+/* --x: the middle of the knob, from the left; the other values are set as it moves too (drawKnob).
+   Taller than what it shows, to be easy to take. */
+.effort-rail {
+  --x: 0px;
+  --main: transparent;
+  --deep: transparent;
+  position: relative;
+  height: 28px;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+.effort-rail:not(.held) {
+  transition: scale 0.32s var(--spring);
+}
+
+.effort-rail.held {
+  cursor: grabbing;
+}
+
+/* Out of sight, not out of reach: it has the focus and the keys. */
+.effort-rail input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.effort-track {
+  position: absolute;
+  top: 6px;
+  left: 0;
+  right: 0;
+  height: 16px;
+  border-radius: 6px;
+  background: #e9e0d2;
+  box-shadow:
+    inset 0 2px 0 rgba(43, 43, 43, 0.1),
+    0 0 calc(var(--glow, 0) * 15px) var(--main);
+  overflow: hidden;
+}
+
+.effort-track canvas,
+.effort-air {
+  position: absolute;
+  top: 0;
+  left: 0;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+/* Set off from the track by ROOM in blaze.js. */
+.effort-air {
+  top: -50px;
+  left: -28px;
+}
+
+.effort-dots i {
+  position: absolute;
+  top: 12px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 1px;
+  background: #b3a591;
+  transition: background 0.15s;
+}
+
+.effort-dots i.past {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.effort-knob {
+  position: absolute;
+  top: 1px;
+  left: -10px;
+  width: 20px;
+  height: 26px;
+  border: 2px solid var(--ink);
+  border-radius: 7px;
+  background: #fff;
+  box-shadow:
+    1px 2px 0 var(--drop),
+    0 0 calc(var(--glow, 0) * 12px) var(--main);
+  translate: calc(var(--x) + var(--shiver, 0px)) 0;
+  scale: var(--wide, 0) var(--tall, 0);
+}
+
+/* Its heart, as hot as the track. */
+.effort-knob::after {
+  content: "";
+  position: absolute;
+  inset: 6px 5px;
+  border-radius: 2px;
+  background: linear-gradient(var(--main) 50%, var(--deep) 50%);
+}
+
+.effort-rail.set .effort-knob {
+  cursor: grab;
+}
+
+.effort-rail.held .effort-knob {
+  cursor: grabbing;
+}
+
+.effort-rail:not(.by-mouse) input:focus-visible ~ .effort-knob {
+  outline: 2px solid var(--clawd);
+  outline-offset: 2px;
+}
+
+/* On the default there is no knob to put it round. */
+.effort-rail:not(.set, .by-mouse) input:focus-visible ~ .effort-track {
+  outline: 2px solid var(--clawd);
+  outline-offset: 3px;
+}
+
+/* What the stop under the mouse is called. */
+.effort-tip {
+  position: absolute;
+  bottom: 100%;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 11.5px;
+  line-height: 17px;
+  white-space: nowrap;
+  transform: translate(-50%, 2px);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.12s,
+    transform 0.12s var(--soft);
+}
+
+.effort-tip.on {
+  transform: translate(-50%, 0);
+  opacity: 1;
+}
+
+.effort-ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 14px;
+}
+
+#ai-reasoning-note {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+#ai-reasoning-note:empty {
+  display: none;
+}
+
+/* Unfolds to the height of what is in it. */
+.drawer {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin: -8px -4px 0;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.28s var(--soft),
+    margin 0.28s var(--soft),
+    opacity 0.2s;
+}
+
+.drawer.open {
+  grid-template-rows: 1fr;
+  margin-top: 0;
+  opacity: 1;
+}
+
+/* Room for the light round a box being written in, which would be cut off. */
+.drawer > div {
+  min-height: 0;
+  overflow: hidden;
+  padding: 0 4px;
+}
+
+.level-row {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr) 26px;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+}
+
+.level-row.level-head {
+  height: 24px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* No list, no headings over it. */
+.level-head:has(+ :empty) {
+  display: none;
+}
+
+.level-row input[type="text"] {
+  width: 100%;
+}
+
+/* Not a number of tokens where one is wanted (markBudget in settings.js). */
+.level-row input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+#ai-levels-bad:not(:empty) {
+  display: block;
+  margin: 4px 0 2px;
+}
+
+.level-row input:disabled {
+  border-color: #d5cabb;
+  background: var(--sunk);
+}
+
+.level-row.fresh {
+  animation: level-in 0.3s var(--soft);
+}
+
+@keyframes level-in {
+  from {
+    height: 0;
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+}
+
+#ai-levels .persona-foot {
+  padding: 6px 0 4px;
 }
 
 #ai-exa-link {
@@ -2558,7 +2899,14 @@ input.wide,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .drawer,
+  .effort-rail:not(.held),
+  .effort-tip {
+    transition: none;
+  }
+
   section.active,
+  .level-row.fresh,
   .heat-map.counting .cell::before,
   .flash,
   .memory-notice,

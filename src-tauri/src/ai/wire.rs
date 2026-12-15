@@ -3,7 +3,7 @@
 use super::fail::{in_stream, net, status, Fail};
 use super::prompts::System;
 use super::providers::Reasoning::{Anthropic as Claude, Budget, Effort, OpenRouter as Router, Thinking};
-use super::providers::{Search, Wire};
+use super::providers::{plain, Search, Wire};
 use super::speaker::Speaker;
 use super::target::{client, Target};
 use super::tools::{own_tools, reads_links, Kit};
@@ -106,14 +106,30 @@ fn reasoning(t: &Target, body: &mut Value) {
         Thinking if off => body["thinking"] = json!({ "type": "disabled" }),
         Thinking => body["reasoning_effort"] = level.into(),
         Budget if off => body["enable_thinking"] = false.into(),
-        Budget => match level.strip_suffix('k').and_then(|n| n.parse::<u32>().ok()) {
-            Some(k) => {
+        Budget => match tokens(level) {
+            // No budget at all is no thinking.
+            Some(0) => body["enable_thinking"] = false.into(),
+            Some(n) => {
                 body["enable_thinking"] = true.into();
-                body["thinking_budget"] = (k * 1000).into();
+                body["thinking_budget"] = n.into();
             }
             None => body["reasoning_effort"] = level.into(),
         },
     }
+}
+
+/// A level that is a number of tokens, "4k", "4.5K", "8 000" or "8,000"; None for one
+/// that is a word. ui/levels.js reads them the same (`tokensOf`).
+fn tokens(level: &str) -> Option<u32> {
+    let n: String = level.chars().filter(|c| !c.is_whitespace() && *c != ',').collect::<String>().to_ascii_lowercase();
+    let (n, k) = n.strip_suffix('k').map_or((n.as_str(), false), |n| (n, true));
+    // Digits, and for thousands a point among them: not "1e3", "inf" or "-1".
+    if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit() || (k && c == '.')) || n.matches('.').count() > 1 {
+        return None;
+    }
+    let n: f64 = n.parse().ok()?;
+    let n = if k { (n * 1000.0).round() } else { n };
+    (n <= f64::from(u32::MAX)).then_some(n as u32)
 }
 
 /// Sends a chat completion asking for its usage. Most providers know how to; one that turns
@@ -438,18 +454,18 @@ async fn anthropic_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, 
             body["tool_choice"] = json!({ "type": "none" });
         }
     }
-    // The user's reasoning level, where the model takes it (`offered`); left to the
-    // model, nothing goes in.
+    // The user's reasoning level, where the model takes it (`level_for` in target.rs);
+    // left to the model, nothing goes in. The model by its name wherever it's served
+    // (proxies may put a vendor prefix or a date on it, or write "4.6" for "4-6").
+    let model = plain(&t.model);
     match t.level.as_str() {
         "" => {}
-        // Its way of turning thinking off: "disabled" is turned down. By the model's name
-        // wherever it's served (proxies may put a vendor prefix or a date on it).
-        "off" if t.model.to_ascii_lowercase().contains("claude-sonnet-5-5") => body["thinking"] = json!({ "type": "between_tools" }),
+        // Its way of turning thinking off: "disabled" is turned down.
+        "off" if model.contains("claude-sonnet-5-5") => body["thinking"] = json!({ "type": "between_tools" }),
         "off" => body["thinking"] = json!({ "type": "disabled" }),
         level => {
             body["output_config"] = json!({ "effort": level });
             // These think only when asked to: effort alone leaves thinking off.
-            let model = t.model.to_ascii_lowercase();
             if ["claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6"].iter().any(|m| model.contains(m)) {
                 body["thinking"] = json!({ "type": "adaptive" });
             }
@@ -604,6 +620,16 @@ mod tests {
                 json!({ "type": "reasoning.summary", "summary": "各是各的" }),
             ]
         );
+    }
+
+    #[test]
+    fn a_budget_is_a_number_of_tokens() {
+        assert_eq!(["4k", "4000", "8192", "low", "k", "9999999k"].map(tokens), [Some(4000), Some(4000), Some(8192), None, None, None]);
+        assert_eq!(
+            ["8K", "8 k", "8,000", "4.5k", "0", " 16k "].map(tokens),
+            [Some(8000), Some(8000), Some(8000), Some(4500), Some(0), Some(16000)]
+        );
+        assert_eq!(["1e3", "-1", "4.5", "1.2.3k", ".k", "inf"].map(tokens), [None, None, None, None, None, None]);
     }
 
     #[test]

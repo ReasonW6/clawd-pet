@@ -138,7 +138,17 @@ function askFirst({ title, text, ok }) {
   // Esc leaves it as it was.
   dialog.returnValue = "";
   dialog.showModal();
-  return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true }));
+  return new Promise((resolve) =>
+    dialog.addEventListener(
+      "close",
+      () => {
+        // A right-click menu in it goes with it.
+        if (menu && dialog.contains(menu.pop)) closeMenu();
+        resolve(dialog.returnValue === "ok");
+      },
+      { once: true },
+    ),
+  );
 }
 
 function removeButton(onClick) {
@@ -319,6 +329,120 @@ document.addEventListener("mousedown", (e) => {
 document.querySelector("main").addEventListener("scroll", () => closeDropdown());
 addEventListener("resize", () => closeDropdown());
 addEventListener("blur", () => closeDropdown());
+
+// ---------------------------------------------------------------- right click
+
+// The browser's own menu never comes up: what is written in has one of the page's, looking like
+// its lists, and so do words that can be copied. Anywhere else there is nothing to bring up.
+
+/** The menu on show: `{ pop, items, mark, at, focus }`, `at` being the one marked and `focus` where
+ *  the focus stayed. */
+let menu = null;
+
+function closeMenu() {
+  menu?.pop.remove();
+  menu?.focus?.removeAttribute("aria-activedescendant");
+  menu?.focus?.removeAttribute("aria-controls");
+  menu = null;
+}
+
+/** What can be done with what was clicked on, `{ text, act }` each. */
+function menuItems(target) {
+  const box = target.closest('textarea, input:is([type="text"], [type="password"], [type="number"], [type="search"])');
+  if (!box) {
+    // What went wrong can be copied whole, to look it up or pass it on.
+    const words = getSelection().toString() || target.closest(".error, small.bad")?.innerText;
+    // Not written, nothing is lost: there is nothing to say.
+    return words ? [{ text: "复制", act: () => navigator.clipboard.writeText(words).catch(() => {}) }] : [];
+  }
+  if (box.disabled) return [];
+  const picked = box.type !== "password" && getSelection().toString();
+  return [
+    picked && !box.readOnly && { text: "剪切", act: () => document.execCommand("cut") },
+    picked && { text: "复制", act: () => document.execCommand("copy") },
+    !box.readOnly && { text: "粘贴", act: () => pasteInto(box) },
+    box.value && { text: "全选", act: () => box.select() },
+  ].filter(Boolean);
+}
+
+async function pasteInto(box) {
+  // The window lets the page read it without asking (main.rs, show_settings).
+  const text = await navigator.clipboard.readText().catch(() => "");
+  if (!text) return;
+  box.focus();
+  // As if typed: it can be undone, and the page hears of it.
+  document.execCommand("insertText", false, box.tagName === "INPUT" ? text.trim().replace(/\s*[\r\n]+\s*/g, " ") : text);
+}
+
+function openMenu(x, y, choices) {
+  const pop = el("div", "dropdown-pop menu");
+  pop.role = "menu";
+  pop.id = "context-menu";
+  const items = choices.map(({ text, act }, i) => {
+    const item = el("div", "dropdown-item", text);
+    item.role = "menuitem";
+    item.id = `context-menu-${i}`;
+    item.onmousemove = () => mark(i);
+    item.onclick = () => {
+      closeMenu();
+      act();
+    };
+    return item;
+  });
+  // The focus stays in the box, so that is what tells a screen reader which one is marked. Only a box:
+  // other things, like the tabs, have an aria-controls of their own.
+  const focus = document.activeElement?.matches("textarea, input") ? document.activeElement : null;
+  focus?.setAttribute("aria-controls", pop.id);
+  const mark = (at) => {
+    menu.at = at;
+    items.forEach((item, i) => item.classList.toggle("marked", i === at));
+    focus?.setAttribute("aria-activedescendant", items[at].id);
+  };
+  menu = { pop, items, mark, at: -1, focus };
+  pop.append(...items);
+  // The focus, and what is picked, stay where they are; nor does a list under it close.
+  pop.onmousedown = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  // Over a confirmation, in it: with it open, nothing outside it is seen (askFirst).
+  (document.querySelector("dialog[open]") ?? document.body).append(pop);
+  // By the mouse, opening away from the sides it would run into.
+  const at = (from, size, room) => Math.max(8, from + size > room - 8 ? from - size : from);
+  pop.style.left = `${at(x, pop.offsetWidth, innerWidth)}px`;
+  pop.style.top = `${at(y, pop.offsetHeight, innerHeight)}px`;
+}
+
+document.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  if (menu?.pop.contains(e.target)) return;
+  closeMenu();
+  const items = menuItems(e.target);
+  if (items.length) openMenu(e.clientX, e.clientY, items);
+});
+// A press elsewhere, scrolling or leaving the window closes it.
+document.addEventListener("pointerdown", (e) => menu && !menu.pop.contains(e.target) && closeMenu(), true);
+document.addEventListener("scroll", closeMenu, true);
+addEventListener("resize", closeMenu);
+addEventListener("blur", closeMenu);
+// The keys are the menu's while it is open: the focus is still in the box.
+document.addEventListener(
+  "keydown",
+  (e) => {
+    // Gone with the confirmation it was in, the keys are the page's again.
+    if (menu && !menu.pop.checkVisibility()) closeMenu();
+    if (!menu) return;
+    const { items, at, mark } = menu;
+    if (e.key === "ArrowDown") mark((at + 1) % items.length);
+    else if (e.key === "ArrowUp") mark((Math.max(at, 0) + items.length - 1) % items.length);
+    else if (e.key === "Enter" && items[at]) items[at].click();
+    else if (e.key === "Escape") closeMenu();
+    else return closeMenu();
+    e.preventDefault();
+    e.stopPropagation();
+  },
+  true,
+);
 
 // ---------------------------------------------------------------- window
 
@@ -987,9 +1111,10 @@ function provider() {
   return providers.find((p) => p.id === config.ai.provider && !TEMPLATES.includes(p.id)) || providers[0];
 }
 
-const profile = () => (config.ai.profiles[provider().id] ??= { baseUrl: "", model: "", reasoning: "", reasoningModel: "" });
+const profile = () => (config.ai.profiles[provider().id] ??= { baseUrl: "", model: "", reasoning: "", reasoningModel: "", levels: {} });
 
 async function initAi() {
+  [levelKit, blazeKit] = await Promise.all([import("./levels.js"), import("./blaze.js")]);
   providers = await invoke("ai_providers");
   showKeys(await invoke("ai_keys"));
   $("ai-provider").onchange = () => {
@@ -1099,8 +1224,10 @@ async function initAi() {
     };
   }
   $("ai-test").onclick = testModel;
+  initEffort();
+  initLevels();
   // The DeepSeek warning depends on the screen too.
-  document.querySelector('[data-key="ai.screen"]').addEventListener("input", showReasoning);
+  document.querySelector('[data-key="ai.screen"]').addEventListener("input", () => showReasoning());
   showAi();
   showWeb();
   initInstructions();
@@ -1339,25 +1466,22 @@ function showWeb() {
   $("ai-exa-key-row").hidden = mode !== "exa";
 }
 
-/** The reasoning levels the model takes: those of the first rule its name starts with.
- *  `generic`: the provider says nothing about this model, so these are a guess
- *  (`GENERIC` in ai/providers.rs). */
-const modelInUse = () => (profile().model || provider().model).toLowerCase();
+const modelInUse = () => profile().model || provider().model;
 
-function levels() {
-  const model = modelInUse();
-  const rule = provider().reasoning.find((r) => model.startsWith(r.prefix.toLowerCase()));
-  return { list: rule ? rule.levels : [], generic: !!rule?.guess };
-}
+/** levels.js and blaze.js, once they are in. */
+let levelKit;
+let blazeKit;
 
-/** Levels in words, whatever the provider calls them; thinking budgets ("4k") as low,
- *  medium and high, with the number in the tooltip. */
-const LEVEL_NAMES = { "": "默认", off: "关", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", "1k": "低", "4k": "中", "16k": "高" };
-const LEVEL_TIPS = { "": "不指定，按模型自己的默认", off: "不思考，回得最快" };
+/** The reasoning levels the model in use may be set to (`levelsOf` in levels.js). */
+const levels = () => levelKit.levelsOf(provider().reasoning, profile(), modelInUse());
 
-function levelTip(value) {
-  const budget = /^(\d+)k$/.exec(value);
-  return budget ? `最多想约 ${budget[1]}k token` : LEVEL_TIPS[value] || "";
+/** A level by its name, with what goes out for it where that says more. */
+function levelTip({ name, value }) {
+  const sent = value.trim();
+  const tokens = name === "off" ? null : levelKit.tokensOf(sent);
+  if (tokens === 0) return `${name} · 不思考`;
+  if (tokens) return `${name} · 最多约 ${tokens >= 1000 ? `${+(tokens / 1000).toFixed(1)}k` : tokens} token`;
+  return sent && sent !== name ? `${name} · ${sent}` : name;
 }
 
 /** What each kind of request is called (`usage::Kind` in ai/usage.rs). */
@@ -1380,32 +1504,30 @@ async function showUsage() {
     : "";
 }
 
-function showReasoning() {
-  const [p, mine, { list, generic }] = [provider(), profile(), levels()];
-  // A level the model doesn't take is never sent, so it shows as the default; so does
-  // one picked for another model when this one's levels are a guess (`target` in ai/target.rs).
-  const mineHere = !generic || (mine.reasoningModel || "").trim().toLowerCase() === modelInUse();
-  const level = list.includes(mine.reasoning) && mineHere ? mine.reasoning : "";
-  const box = $("ai-reasoning");
-  box.innerHTML = "";
-  $("ai-reasoning-row").hidden = !list.length;
-  $("ai-reasoning-note").textContent = generic ? "这个模型没写能调哪几档，先给常见的低、中、高；它不认会报错，选回「默认」就好。闲聊选低一些的档就够。" : `闲聊选低一些的档就够。${p.reasoningNote}`;
-  for (const value of ["", ...list]) {
-    const label = el("label");
-    const radio = el("input");
-    radio.type = "radio";
-    radio.name = "ai-reasoning";
-    radio.checked = value === level;
-    radio.onchange = () => {
-      mine.reasoning = value;
-      mine.reasoningModel = profile().model || provider().model;
-      showReasoning();
-      save();
-    };
-    label.append(radio, el("span", "", LEVEL_NAMES[value] ?? value));
-    label.title = levelTip(value);
-    box.append(label);
-  }
+/** The slider, what is said beside it, and the rows of the levels if they are unfolded (not
+ *  while one of them is being written in: `rows`). */
+function showReasoning(rows = true) {
+  const p = provider();
+  const mine = profile();
+  const model = modelInUse();
+  const took = levels();
+  // A level the model doesn't take is never sent, so it shows as the default; so does one
+  // picked for another model when this one's levels are a guess (`level_for` in ai/target.rs).
+  const level = levelKit.pickedOf(took, mine, model);
+  // A provider without the setting has nothing to set up, either: nothing would be sent.
+  $("ai-reasoning-row").hidden = !p.reasoning.length;
+  if (!p.reasoning.length) foldLevels(false);
+  $("ai-reasoning-note").textContent = !took.list.length
+    ? "这个模型没有能调的档位"
+    : took.mine
+      ? ""
+      : took.guess
+        ? "服务商没写它认哪几档，不认的会报错"
+        : p.reasoningNote;
+  showEffort(took.list, level);
+  $("ai-levels-open").hidden = !model;
+  if (!model) foldLevels(false);
+  else if (levelsOpen && rows) renderLevels();
   // DeepSeek turns down its screenshot tool beside its own search unless it thinks.
   const clash = p.id === "deepseek" && level === "off" && config.ai.screen && config.ai.search && !config.ai.exa && p.search;
   // Shown both beside the levels and beside the switches, whichever page is open.
@@ -1413,6 +1535,492 @@ function showReasoning() {
     warn.hidden = !clash;
     warn.textContent = clash ? "推理关着时，DeepSeek 不让看屏幕和它自带的搜索一起用，聊天会报错。换一档推理，或者改用 Exa 搜索。" : "";
   }
+}
+
+// ---- the slider the level is picked on. It goes in notches: held back in each, the knob strains
+// and then snaps over into the next (`notch` in levels.js), and max takes the most. The track burns
+// the hotter the higher it is (blaze.js). The model's own default is no place on it: a chip of its
+// own, and no knob while it is on. A range input under it takes the keyboard, and is what a screen
+// reader reads.
+
+/** As wide as settings.css draws the knob, and as high as the track, in px. */
+const KNOB = 20;
+const TRACK = 16;
+/** `list`: the levels; `stops`: where they are; `at`: the one picked, -1 for the default;
+ *  `shown`: the one the knob is at, another than that only while it is held. The knob belongs at
+ *  `to`, and is off from there by what is left of a spring (`off`); `x`: where it was drawn last.
+ *  `aim`: the level it is on its way to and hasn't hit yet. `grip`: where on it the mouse has it,
+ *  null while it isn't held; `strain`, `end`: as `notch` tells. `grown`: its size, 0 for none;
+ *  `kick`: what is left of the last jolt. `frame`: the frame asked for, or with nothing but the fire to
+ *  draw the wait before it (`wait`); `seen`: whether the slider is in view, drawn only then. */
+const effort = { list: [], stops: [], width: 0, at: -1, shown: -1, to: 0, x: 0, off: { x: 0, v: 0 }, spring: null, aim: -1, grip: null, left: 0, strain: 0, end: false, grown: 0, kick: 0, frame: 0, wait: 0, time: 0, calm: true, seen: true };
+let blaze;
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+
+const rail = () => $("ai-effort").querySelector(".effort-rail");
+/** Nothing flies: not wanted, or there is no slider to be seen. */
+const unlit = () => still.matches || effort.list.length < 2;
+
+function initEffort() {
+  const box = rail();
+  const input = box.querySelector("input");
+  const tip = box.querySelector(".effort-tip");
+  blaze = new blazeKit.Blaze(...box.querySelectorAll("canvas"));
+  effort.spring = levelKit.LET_GO;
+  // Scrolled out of sight, or on another page, it isn't drawn; back, it goes on where it was.
+  new IntersectionObserver(([entry]) => {
+    effort.seen = entry.isIntersecting;
+    if (effort.seen) resume();
+  }).observe(box);
+  // Motion wanted again, or no longer: from where it is.
+  still.addEventListener("change", () => {
+    pause();
+    // The letters of max stay where they danced to otherwise.
+    for (const letter of $("ai-effort-word").children) [letter.style.color, letter.style.translate] = ["", ""];
+    putKnob();
+  });
+  // Also once the page is shown: there is no width to lay it out in before.
+  new ResizeObserver(() => {
+    if (box.clientWidth === effort.width) return;
+    effort.width = box.clientWidth;
+    blaze.size(effort.width, TRACK);
+    layStops();
+    putKnob();
+  }).observe(box);
+
+  box.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    // Not the selection or focus a press starts: the focus goes to the input. Given by the page,
+    // it would show as it does from the keyboard.
+    e.preventDefault();
+    box.classList.add("by-mouse");
+    input.focus();
+    box.setPointerCapture(e.pointerId);
+    effort.left = box.getBoundingClientRect().left;
+    const x = e.clientX - effort.left;
+    // Taken by the knob, or called to the stop closest to the mouse; from there on it is dragged.
+    const i = effort.shown >= 0 && Math.abs(x - effort.x) <= KNOB / 2 + 2 ? effort.shown : levelKit.nearest(effort.stops, x);
+    effort.grip = x - effort.stops[i];
+    box.classList.add("held");
+    tip.classList.remove("on");
+    goTo(i);
+  };
+  box.onpointermove = (e) => {
+    if (effort.grip !== null) return dragKnob(e.clientX - effort.left - effort.grip);
+    // Over the track, what the stop closest to the mouse is called.
+    const i = levelKit.nearest(effort.stops, e.clientX - box.getBoundingClientRect().left);
+    tip.textContent = levelTip(effort.list[i]);
+    // Over the stop, or as near it as keeps it within the card.
+    tip.style.left = `${Math.min(effort.stops[i], effort.width + 8 - tip.offsetWidth / 2)}px`;
+    tip.classList.add("on");
+  };
+  box.onpointerleave = () => tip.classList.remove("on");
+  box.onlostpointercapture = () => {
+    if (effort.grip === null) return;
+    [effort.grip, effort.strain, effort.end] = [null, 0, false];
+    box.classList.remove("held");
+    if (effort.aim < 0) sendKnob(effort.stops[effort.shown], levelKit.LET_GO);
+    pickLevel(effort.shown);
+  };
+  input.onblur = () => box.classList.remove("by-mouse");
+  input.oninput = () => pickLevel(Number(input.value));
+  // The input has a value even on the default: from there the arrows go to the first level.
+  input.onkeydown = (e) => {
+    box.classList.remove("by-mouse");
+    if (effort.at >= 0 || !["ArrowRight", "ArrowUp", "ArrowLeft", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault();
+    pickLevel(0);
+  };
+}
+
+/** Picks level `i` of those on show, -1 for the model's own default. */
+function pickLevel(i) {
+  goTo(i);
+  if (i === effort.at) return;
+  effort.at = i;
+  profile().reasoning = effort.list[i]?.name ?? "";
+  profile().reasoningModel = modelInUse();
+  showReasoning();
+  save();
+}
+
+/** Puts the levels on the slider, with the knob at `picked`; a single one is a chip beside the
+ *  default's, there being nothing to slide between. */
+function showEffort(list, picked) {
+  const side = $("ai-effort");
+  const box = rail();
+  const input = box.querySelector("input");
+  const names = (l) => l.map(({ name }) => name).join();
+  const anew = names(list) !== names(effort.list);
+  effort.list = list;
+  effort.at = list.findIndex((l) => l.name === picked);
+  side.hidden = !list.length;
+  side.querySelector(".effort").hidden = list.length < 2;
+  if (anew) {
+    const chips = ["default", ...(list.length === 1 ? [list[0].name] : [])].map((name, i) => {
+      const chip = el("button", "", name);
+      chip.onclick = () => pickLevel(i - 1);
+      return chip;
+    });
+    side.querySelector(".chips").replaceChildren(...chips);
+    box.querySelector(".effort-dots").replaceChildren(...list.map(() => el("i")));
+    input.max = Math.max(0, list.length - 1);
+    layStops();
+  }
+  input.value = Math.max(0, effort.at);
+  input.setAttribute("aria-valuetext", effort.at < 0 ? "default，按模型自己的默认" : levelTip(list[effort.at]));
+  // Other levels are another slider: the knob is simply there.
+  if (anew) putKnob();
+  else if (effort.grip === null) goTo(effort.at);
+}
+
+/** Puts the stops in the width there is. */
+function layStops() {
+  effort.stops = levelKit.stopsOf(effort.width, effort.list.length, KNOB);
+  [...rail().querySelector(".effort-dots").children].forEach((dot, i) => (dot.style.left = `${effort.stops[i]}px`));
+}
+
+const levelHeat = (i) => blazeKit.HEAT[effort.list[i]?.name] ?? 0;
+
+/** Has the knob at the level picked, at once and without a spark. */
+function putKnob() {
+  [effort.shown, effort.aim, effort.kick] = [effort.at, -1, 0];
+  [effort.off.x, effort.off.v] = [0, 0];
+  if (effort.shown >= 0) effort.x = effort.to = effort.stops[effort.shown];
+  effort.grown = effort.shown < 0 ? 0 : 1;
+  nameLevel(false);
+  run();
+}
+
+/** Has the knob go to level `i`; to -1, the default, there is none. */
+function goTo(i) {
+  if (i === effort.shown) return;
+  const was = effort.shown;
+  effort.shown = i;
+  nameLevel();
+  if (i < 0) {
+    effort.aim = -1;
+    if (!unlit()) blaze.scatter(effort.x);
+  } else if (was < 0) {
+    // Off the default it shows up in place, without coming from where it was last.
+    [effort.off.x, effort.off.v] = [0, 0];
+    effort.x = effort.to = effort.stops[i];
+    strike(i);
+  } else {
+    effort.aim = i;
+    return sendKnob(effort.stops[i], Math.abs(i - was) === 1 ? levelKit.SNAP : levelKit.SENT);
+  }
+  run();
+}
+
+/** Has the knob follow the mouse, at `x` on the track, from notch to notch. */
+function dragKnob(x) {
+  const was = effort.shown;
+  const heavy = effort.list.findIndex(({ name }) => name === "max");
+  const held = levelKit.notch(effort.stops, was, x, heavy);
+  [effort.strain, effort.end, effort.shown] = [held.strain, held.end, held.at];
+  if (held.at !== was) {
+    effort.aim = -1;
+    nameLevel();
+    // Through several at once, the ones in between only flash by.
+    for (let i = was; i !== held.at; i += Math.sign(held.at - was)) if (i !== was) blaze.ring(effort.stops[i], 0.6);
+    strike(held.at);
+  }
+  // Still on its way to where it was called, it stays at that.
+  sendKnob(held.to, effort.aim < 0 ? levelKit.SNAP : levelKit.SENT);
+}
+
+/** Has the knob go to `to` by `spring`, from wherever it is. */
+function sendKnob(to, spring) {
+  effort.off.x += effort.to - to;
+  effort.to = to;
+  effort.spring = spring;
+  run();
+}
+
+/** The knob hits level `i`: the higher, the harder. */
+function strike(i) {
+  if (unlit()) return;
+  const heat = levelHeat(i);
+  const x = effort.stops[i];
+  effort.kick = 0.55 + 0.75 * heat;
+  blaze.ring(x, 0.5 + heat);
+  blaze.burst(x, Math.round(7 + 34 * heat), 0.55 + 0.6 * heat);
+  if (!heat) blaze.smoke(x);
+  const jolt = (px, ms) => {
+    const shakes = Array.from({ length: 9 }, (_, n) => ({ translate: `${(n % 2 ? -1 : 1) * px * (1 - n / 8)}px ${((n * 5) % 3) * px * 0.3 * (1 - n / 8)}px` }));
+    rail().animate(shakes, { duration: ms });
+  };
+  if (effort.list[i].name !== "max") return heat > 0.5 && jolt(2 * heat, 160);
+  // All the way up: it blows.
+  blaze.burst(x, 90, 1.7);
+  blaze.ring(x, 2.2);
+  setTimeout(() => blaze.ring(x, 1.4), 110);
+  jolt(5, 420);
+}
+
+/** Draws from now on, for as long as anything moves. */
+function run() {
+  if (effort.list.length < 2) return;
+  if (effort.frame || effort.wait) {
+    effort.calm = false;
+    // Waiting with only the fire to draw: something moves now, so at the next frame.
+    if (effort.wait) {
+      pause();
+      resume();
+    }
+    return;
+  }
+  if (still.matches) {
+    [effort.off.x, effort.off.v, effort.aim] = [0, 0, -1];
+    effort.x = effort.to;
+    effort.grown = effort.shown < 0 ? 0 : 1;
+    heatUp();
+    blaze.still(effort.x);
+    return drawKnob(0);
+  }
+  effort.calm = false;
+  resume();
+}
+
+/** Goes on drawing, if it isn't already: once in view again, it is just where it left off. */
+function resume() {
+  if (effort.frame || effort.wait || still.matches || !effort.seen || effort.list.length < 2) return;
+  effort.time = performance.now();
+  effort.frame = requestAnimationFrame(burn);
+}
+
+/** Stops drawing, for now. */
+function pause() {
+  cancelAnimationFrame(effort.frame);
+  clearTimeout(effort.wait);
+  [effort.frame, effort.wait] = [0, 0];
+}
+
+/** How hot the track is to be: as the level shown, and on the way to the next one hotter. */
+function heatUp() {
+  const { shown, strain, end } = effort;
+  blaze.litTo = shown < 0 ? 0 : 1;
+  // Going out, it keeps its color.
+  if (shown < 0) return;
+  const next = end ? levelHeat(shown) : levelHeat(shown + Math.sign(strain));
+  blaze.heatTo = levelHeat(shown) + (next - levelHeat(shown)) * 0.55 * strain * strain;
+}
+
+function burn(t) {
+  effort.frame = 0;
+  if (still.matches) return run();
+  // The first frame may be stamped from before it was asked for.
+  const ms = Math.max(0, t - effort.time);
+  effort.time = t;
+  const was = effort.x;
+  const rested = levelKit.springStep(effort.off, ms, effort.spring);
+  effort.x = Math.max(effort.stops[0], Math.min(effort.stops.at(-1), effort.to + effort.off.x));
+  const speed = ms > 0 ? ((effort.x - was) / Math.min(ms, 64)) * 1000 : 0;
+  // Past other levels on its way, until it hits the one it is for.
+  effort.stops.forEach((stop, i) => {
+    if (effort.aim >= 0 && i !== effort.aim && (stop - was) * (stop - effort.x) < 0) blaze.ring(stop, 0.5);
+  });
+  if (effort.aim >= 0 && Math.abs(effort.x - effort.stops[effort.aim]) < 2) {
+    strike(effort.aim);
+    effort.aim = -1;
+  }
+  const size = effort.shown < 0 ? 0 : effort.grip === null ? 1 : 1.1;
+  effort.grown += (size - effort.grown) * (1 - Math.exp(-ms / 40));
+  effort.kick *= Math.exp(-ms / 75);
+  heatUp();
+  const burning = blaze.step(ms, effort.x, speed);
+  drawKnob(speed);
+  // With the fire rather than by CSS, which would draw it anew at every refresh of the screen.
+  if (effort.list[effort.shown]?.name === "max") {
+    [...$("ai-effort-word").children].forEach((letter, i) => {
+      const { color, up } = blazeKit.dance(blaze.phase, i);
+      letter.style.color = color;
+      letter.style.translate = `0 ${-up}px`;
+    });
+  }
+  effort.calm = rested && effort.grip === null && effort.kick < 0.02 && Math.abs(size - effort.grown) < 0.01;
+  if (!effort.width || effort.list.length < 2 || !effort.seen || !(burning || !effort.calm)) return;
+  // On the move, every frame. With only the fire left to draw, some thirty times a second will do,
+  // behind another window ten: waited for apart, so as not to wake at every refresh of the screen.
+  if (!effort.calm) effort.frame = requestAnimationFrame(burn);
+  else
+    effort.wait = setTimeout(
+      () => {
+        effort.wait = 0;
+        effort.frame = requestAnimationFrame(burn);
+      },
+      document.hasFocus() ? 33 : 100,
+    );
+}
+
+/** Draws the knob where it is: drawn out by how fast it goes or how hard it is pulled, flat where
+ *  it has hit, trembling before it gives way. */
+function drawKnob(speed) {
+  const box = rail();
+  const { x, grown, kick, strain, grip } = effort;
+  const pulled = grip === null ? 0 : Math.abs(strain);
+  const long = Math.min(0.55, Math.abs(speed) / 2600) + 0.2 * pulled;
+  // Not where nothing is to move: there it is simply drawn where it is.
+  const shiver = pulled > 0.55 && !still.matches ? (Math.random() - 0.5) * 3.2 * (pulled - 0.55) * (1 + blaze.heat) : 0;
+  const set = (name, value) => box.style.setProperty(name, value);
+  set("--x", `${x}px`);
+  set("--shiver", `${shiver}px`);
+  set("--wide", grown * (1 + long - 0.2 * kick));
+  set("--tall", grown * (1 - 0.4 * long + 0.3 * kick));
+  const [deep, main] = blazeKit.colorsAt(blaze.heat);
+  set("--deep", blazeKit.css(deep));
+  set("--main", blazeKit.css(main));
+  set("--glow", blaze.lit * blaze.heat * (1 + kick));
+  // Pulled against the end, the whole track gives a little.
+  const past = effort.end ? Math.sign(strain) * (1 - (1 - Math.abs(strain)) ** 2) : 0;
+  box.style.transformOrigin = past < 0 ? "right" : "left";
+  box.style.scale = past ? `${1 + (9 * Math.abs(past)) / effort.width} ${1 - 0.1 * Math.abs(past)}` : "";
+  [...box.querySelector(".effort-dots").children].forEach((dot, i) => dot.classList.toggle("past", effort.shown >= 0 && effort.stops[i] <= x));
+}
+
+/** Says which level is shown: the word beside the title, slammed in the harder the higher it is
+ *  (unless not `loud`), and the chips. */
+function nameLevel(loud = true) {
+  const name = effort.list[effort.shown]?.name ?? "";
+  const word = $("ai-effort-word");
+  rail().classList.toggle("set", effort.shown >= 0);
+  rail().classList.toggle("max", name === "max");
+  [...$("ai-effort").querySelector(".chips").children].forEach((chip, i) => {
+    chip.ariaPressed = String(effort.shown === i - 1);
+    chip.classList.toggle("active", effort.shown === i - 1);
+  });
+  if (word.dataset.level === name) return;
+  word.dataset.level = name;
+  // Letter by letter: at max they dance (burn).
+  word.replaceChildren(...[...name].map((letter) => el("i", "", letter)));
+  if (!loud || !name || still.matches) return;
+  const heat = levelHeat(effort.shown);
+  word.animate([{ scale: 1.35 + 1.1 * heat, opacity: 0 }, { scale: 0.9, opacity: 1, offset: 0.55 }, { scale: 1 }], { duration: 200 + 120 * heat, easing: "cubic-bezier(0.22, 0.8, 0.36, 1)" });
+}
+
+// ---- the levels themselves, for the user to set up for the model in use: new models and the
+// many hosts take others than the provider's documentation says.
+
+/** Whether they are unfolded. */
+let levelsOpen = false;
+
+function initLevels() {
+  $("ai-levels-open").onclick = () => foldLevels(!levelsOpen);
+  $("ai-level-add").onclick = () => {
+    const { list, budget } = levels();
+    const name = levelKit.nextLevel(list);
+    setLevels([...list, { name, value: levelKit.valueOf(name, budget) }]);
+    showReasoning();
+    renderLevels(name);
+  };
+  $("ai-levels-reset").onclick = () => {
+    delete profile().levels[levelKit.keyOf(modelInUse())];
+    showReasoning();
+    save();
+  };
+}
+
+function foldLevels(open) {
+  levelsOpen = open;
+  $("ai-levels").classList.toggle("open", open);
+  $("ai-levels").inert = !open;
+  $("ai-levels-open").ariaExpanded = String(open);
+  $("ai-levels-open").textContent = open ? "收起档位" : "调整档位";
+  if (open) renderLevels();
+}
+
+/** Keeps `list` as the levels of the model in use; the same as the provider's are none of the
+ *  user's own. */
+function setLevels(list) {
+  const mine = profile();
+  const key = levelKit.keyOf(modelInUse());
+  mine.levels ??= {};
+  list = levelKit.inOrder(list);
+  if (levelKit.sameLevels(list, levels().given)) delete mine.levels[key];
+  else mine.levels[key] = list;
+  save();
+}
+
+/** A row for each level: its name, what the provider calls it, and a way to take it out.
+ *  `fresh`: the one just added, which comes in. */
+function renderLevels(fresh) {
+  const { list, budget } = levels();
+  const what = budget ? "最多想多少 token" : "发给接口的值";
+  $("ai-levels-head").textContent = what;
+  const rows = list.map((level, i) => {
+    const row = el("div", "level-row");
+    row.dataset.level = level.name;
+    row.classList.toggle("fresh", level.name === fresh);
+    const name = el("select");
+    for (const other of levelKit.ORDER) {
+      if (other === level.name || !list.some((l) => l.name === other)) name.append(new Option(other, other));
+    }
+    name.value = level.name;
+    name.onchange = () => {
+      const to = name.value;
+      // What was picked stays picked under its new name.
+      if (levelKit.nameOf(profile().reasoning) === level.name) profile().reasoning = to;
+      setLevels(levelKit.renamed(list, i, to, budget));
+      showReasoning();
+      // The row is a new one, and may be elsewhere.
+      $("ai-levels-list").querySelector(`[data-level="${to}"] button`).focus();
+    };
+    const value = el("input");
+    value.type = "text";
+    value.spellcheck = false;
+    value.ariaLabel = `${level.name} ${what}`;
+    value.disabled = level.name === "off";
+    if (value.disabled) value.placeholder = "关闭思考";
+    else value.value = level.value || level.name;
+    const write = (text) => {
+      // Its own name is no value of its own: it goes along when the level is renamed.
+      level.value = text === level.name ? "" : text;
+      setLevels(list);
+      showLevelsFoot();
+    };
+    value.oninput = () => {
+      write(value.value.trim());
+      markBudget(value, level, budget);
+    };
+    markBudget(value, level, budget);
+    value.onchange = () => {
+      // Left empty, it is back to what it is without one.
+      if (!value.value.trim()) {
+        write(levelKit.valueOf(level.name, budget));
+        value.value = level.value || level.name;
+        markBudget(value, level, budget);
+      }
+      showReasoning(false);
+    };
+    const remove = removeButton(() => {
+      setLevels(list.filter((_, j) => j !== i));
+      showReasoning();
+      const left = $("ai-levels-list").querySelectorAll("button.icon");
+      (left[Math.min(i, left.length - 1)] ?? $("ai-level-add")).focus();
+    });
+    remove.title = `去掉 ${level.name}`;
+    row.append(name, value, remove);
+    dropdown(name);
+    return row;
+  });
+  $("ai-levels-list").replaceChildren(...rows);
+  showLevelsFoot();
+}
+
+/** Marks the value of `level` where it should be a thinking budget and isn't one: it would be sent
+ *  as a word, which such a model doesn't take. Said under the list (`showLevelsFoot`). */
+function markBudget(input, level, budget) {
+  input.ariaInvalid = String(budget && level.name !== "off" && levelKit.tokensOf(input.value) === null);
+}
+
+function showLevelsFoot() {
+  const { list, mine, budget } = levels();
+  const bad = budget ? list.filter((l) => l.name !== "off" && levelKit.tokensOf(l.value || l.name) === null) : [];
+  $("ai-levels-bad").textContent = bad.length ? `${bad.map((l) => l.name).join("、")} 写的不是 token 数，会原样当档位名发出去：写成 8k 或 8000 这样` : "";
+  $("ai-level-add").disabled = !levelKit.nextLevel(list);
+  $("ai-levels-reset").hidden = !mine;
+  $("ai-levels-note").textContent = `只对 ${modelInUse()} 生效`;
 }
 
 function modelChanged() {
@@ -2736,6 +3344,7 @@ async function countTokens() {
     if (!tokens && recapBy === "tokens") {
       $("heat-map").classList.remove("counting");
       [$("heat-total").textContent, $("heat-since").textContent] = ["没能数出来", String(e)];
+      $("heat-since").classList.add("bad");
     }
     return;
   }
@@ -2918,6 +3527,7 @@ function drawHeat(days, today) {
   const counting = recapBy === "tokens" && !tokens;
   $("heat-map").classList.toggle("counting", counting);
   $("heat-total").textContent = of.total;
+  $("heat-since").classList.remove("bad");
   $("heat-since").textContent = known || counting ? of.since(known && shortDay(known), amounts.filter(Boolean).length) : "还没有记录";
   drawLegend(of, amounts);
   if (heatDay) showDayTip();
@@ -3165,8 +3775,10 @@ async function initAbout() {
   $("about-log").onclick = async () => {
     try {
       note.textContent = (await invoke("open_log")) ? said : "还没有日志，到现在没出过错";
+      note.classList.remove("bad");
     } catch (e) {
       note.textContent = `没能打开日志：${e}`;
+      note.classList.add("bad");
     }
   };
   $("about-logs").onclick = () => invoke("open_data_folder");
@@ -3186,6 +3798,7 @@ async function initAbout() {
       await invoke("update_install", { auto: false });
     } catch (e) {
       $("update-note").textContent = `没能启动安装程序：${e}`;
+      $("update-note").classList.add("bad");
     }
   };
   listen("update", (e) => showUpdate(e.payload));
@@ -3216,6 +3829,7 @@ function showUpdate(s) {
       }[s.phase];
   $("update-state").textContent = state;
   $("update-note").textContent = note;
+  $("update-note").classList.toggle("bad", s.phase === "failed");
   button.textContent = label;
   button.className = s.phase === "ready" ? "primary" : "";
   button.disabled = !s.available || s.phase === "checking" || s.phase === "downloading";

@@ -1105,6 +1105,11 @@ fn show_settings(app: &AppHandle) {
             .decorations(false)
             .inner_size(680.0, 760.0)
             .min_inner_size(560.0, 480.0)
+            // For "paste" in the page's own right-click menu; otherwise WebView2 asks first.
+            .enable_clipboard_access()
+            // So only its own pages: no link followed by mistake may take it elsewhere, where
+            // another site could read the clipboard too.
+            .on_navigation(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"))
             .center()
             .build();
     });

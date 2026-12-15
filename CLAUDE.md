@@ -47,7 +47,7 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 | 改什么 | 看 |
 |---|---|
 | hook、权限请求和问题卡、口令、会话状态、快捷键审批、桌面版的分支会话、把活交给 Claude、Claude 额度：`server.rs` `hooks.rs` `token.rs` `transcript.rs` `hotkeys.rs` `desktop_sessions.rs` `claude_app.rs` `handoff.rs` `quota.rs`，`ui/sessions.js` `ui/quota.js` | [claude-code.md](docs/dev/claude-code.md) |
-| AI 聊天、提示词、读用户给的文件、看屏幕、推理档位、记忆、API 密钥：`ai.rs` `ai/` `screen.rs` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/files.js` `ui/quote.js` `ui/thread.js` `ui/steps.js` `ui/cites.js` `ui/trouble.js` `ui/peek.js` `ui/icons.js` `ui/boxes.js` `ui/markdown.js` | [ai.md](docs/dev/ai.md) |
+| AI 聊天、提示词、读用户给的文件、看屏幕、推理档位、记忆、API 密钥：`ai.rs` `ai/` `screen.rs` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/files.js` `ui/quote.js` `ui/thread.js` `ui/steps.js` `ui/cites.js` `ui/trouble.js` `ui/peek.js` `ui/icons.js` `ui/boxes.js` `ui/markdown.js` `ui/levels.js` `ui/blaze.js` | [ai.md](docs/dev/ai.md) |
 | 动画和状态机、前后端的事件、回顾、图鉴：`ui/pet.js` `ui/anims.js` `ui/slug.js` `ui/util.js` `ui/tokens.js` `ui/heat.js`，`recap.rs` `tokens.rs` `collection.rs` | [pet.md](docs/dev/pet.md) |
 | 窗口、鼠标穿透、靠边和躲边、全屏让开、接住拖来的文件：`main.rs` `edges.rs` `gaze.rs` `drops.rs` | [window.md](docs/dev/window.md) |
 | 系统联动、日志和锁、文件读写、卸载、更新、配置：`sysmon.rs` `git.rs` `log.rs` `lock.rs` `store.rs` `update.rs` `config.rs` | [system.md](docs/dev/system.md) |
@@ -79,6 +79,7 @@ Rust：
 - CSP 只许 `ui/` 里的脚本：不写内联 `<script>`、`onclick=` 这类属性；加外部资源先改 `tauri.conf.json` 的 CSP。模型写的东西不能当 HTML 放进页面，页面能调后端命令。
 - 显示素材的 `<img>` 写固定宽高和 `image-rendering: pixelated`（40×40 的像素画）。
 - 设置页的按钮只用 `settings.css` 里 `button {}` 上面那段注释写的几种：普通、`.primary`（这一处主要做的事）、`.danger`（删除）、`.ghost`（取消、撤销这类轻的）、`.new`（新建、添加，唯一用虚线的）、`.link`（去别处的，「去申请 ↗」这类，看着是链接）、`.back`（子页面左上角的返回，放在 `.page-head` 里），另有排版用的 `.wide`（和卡片一样宽，放在卡片下面）和 `.icon`（只有图标的小按钮）。
+- 设置页说出错了只用两种样子，都是红字前面带红色的「!」：`.error`（卡片里单独一条，放在说的那一行下面）和 `small.bad`（那一行说明里的一句）。别拿普通的灰色说明写错误。
 - 改了时长、触发条件或 `anims.js`，要更新 `scripts/gen-triggers.mjs` 里手写的文案，再跑 `npm run triggers`（`docs/triggers.html` 提交在仓库里）。
 
 要一起改的：

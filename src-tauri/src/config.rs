@@ -100,13 +100,40 @@ pub struct AiProfile {
     pub base_url: String,
     /// Empty = the provider's default model.
     pub model: String,
-    /// How hard the model thinks: "off" or one of the levels `ai::PROVIDERS` lists for
-    /// the model; empty leaves it to the model, and nothing about it is sent.
+    /// How hard the model thinks: "off" or the name of one of the levels `ai::PROVIDERS`
+    /// lists for the model, or of the user's own (`levels`); empty leaves it to the model,
+    /// and nothing about it is sent.
     pub reasoning: String,
     /// The model `reasoning` was picked for, as it was named then. A model the provider
     /// says nothing about (`ai::any`) gets the level only when it is that one: picked for
     /// another model, or kept from before this was written, it may not take it.
     pub reasoning_model: String,
+    /// The levels the user set up for a model, by its name in lowercase, in place of the
+    /// ones `ai::PROVIDERS` lists for it.
+    pub levels: BTreeMap<String, Vec<Level>>,
+}
+
+/// A reasoning level of the user's own.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Level {
+    /// "off", "minimal", "low", "medium", "high", "xhigh" or "max": where it goes on the
+    /// settings page's slider.
+    pub name: String,
+    /// What the provider calls it; empty for the same as its name.
+    pub value: String,
+}
+
+impl Level {
+    /// What goes into the request. "off" has no value: each provider turns thinking off in
+    /// a way of its own.
+    pub fn sent(&self) -> &str {
+        match self.value.trim() {
+            "" => &self.name,
+            _ if self.name == "off" => &self.name,
+            value => value,
+        }
+    }
 }
 
 /// A provider the user added: a name over an address and key of their own (kept in
