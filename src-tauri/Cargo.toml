@@ -23,6 +23,8 @@ base64 = "0.23"
 getrandom = "0.4"
 # The version already in the tree; unpacks the Word, Excel and PowerPoint files the chat reads.
 miniz_oxide = "0.9"
+# The version already in the tree; runs the searches of one round of a chat at the same time.
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # Updates from GitHub Releases (update.rs). The same TLS and proxy as reqwest above; no
 # zip: the NSIS installer is signed and downloaded as it is.
 tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls", "system-proxy"] }

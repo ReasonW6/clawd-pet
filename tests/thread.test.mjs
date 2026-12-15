@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { turnsOf, cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, grouped, partsOf, answerIn, quotesOf, tidy } = await import("../ui/thread.js");
+const { turnsOf, cutAt, putShorter, trimCount, replyKept, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, grouped, partsOf, answerIn, quotesOf, tidy } = await import("../ui/thread.js");
 
 const asks = (m) => m.kind === "me";
 const me = (n) => ({ kind: "me", n });
@@ -115,6 +115,22 @@ test("entries cut off the front, or folded into a summary, leave nothing before 
   items[5].said = undefined;
   assert.deepEqual(cutAt(short, items, 4, "said", 3), short.slice(0, 2));
   assert.deepEqual(cutAt(short, items, 2, "said", 3), []);
+});
+
+test("a chat put shorter keeps its latest messages as the bubbles know them", () => {
+  const list = ["一", "二", "三", "四", "五"].map((text) => ({ text, tail: "" }));
+  const items = list.map((said) => ({ said }));
+  const summary = [{ text: "太长了", short: true }, { text: "要点", short: true }];
+  const now = putShorter(list, [...summary, { text: "四", tail: "" }, { text: "五", tail: "（9:00）" }], 2);
+  assert.deepEqual(now.map((h) => h.text), ["太长了", "要点", "四", "五"]);
+  assert.ok(now[2] === items[3].said && now[3] === items[4].said);
+  assert.equal(items[4].said.tail, "（9:00）");
+  // An edit of one of those goes back to just before it, and of one before them, to the start.
+  assert.deepEqual(cutAt(now, items, 4, "said", 2), now.slice(0, 3));
+  assert.deepEqual(cutAt(now, items, 1, "said", 2), []);
+  // One of them put shorter where it is: all of them stay.
+  const same = putShorter(list, list.map((h, i) => (i ? { ...h } : { text: "短的", short: true })), 5);
+  assert.ok(same.every((h, i) => h === list[i]) && list[0].text === "短的");
 });
 
 test("a long chat lets go of its oldest turns whole", () => {

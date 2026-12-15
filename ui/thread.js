@@ -53,6 +53,17 @@ export function cutAt(list, items, i, key, folded = -1) {
 }
 
 /**
+ * The chat put shorter (`fresh`, of which the latest `kept` are messages it had) in the place
+ * of `list`. Those stay the entries they were, which is what the bubbles know them by, saying
+ * what they say now: one that was most of the chat is put shorter where it is.
+ */
+export function putShorter(list, fresh, kept) {
+  const own = list.slice(-kept);
+  fresh.slice(-kept).forEach((h, i) => Object.assign(own[i], h));
+  return [...fresh.slice(0, -kept), ...own];
+}
+
+/**
  * Where along the chat a turn of the wheel by `dist` from `from` comes to the end of a long
  * reply's own words, which is as far as it goes; null when there is none on the way. `spans`
  * as keepPlace has them, newest first, with how much of each doesn't fit into its card

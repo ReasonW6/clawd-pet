@@ -113,15 +113,17 @@ const ICONS = {
   errors: ["....XX.", "...XXXX", "..XX.XX", ".XX.XX.", "XX.XX..", "XXXX...", ".XX...."],
   peak: ["...XXX.", "..XXX..", ".XXX...", "XXXXXX.", "...XXX.", "..XX...", ".XX...."],
   tokens: ["..XXX..", ".X...X.", "X.XXX.X", "X..X..X", "X..X..X", ".X...X.", "..XXX.."],
-  // The memory pages': to edit a note, to delete it, to write in an empty one, to send what
-  // to change; and in the bar over that box, done (above), not done, undone.
+  // The memory pages': to edit a note, to delete it, to write in an empty one; and in the bar
+  // over the box for what to change, done (above), not done, undone.
   pencil: ["....XX.", "...X..X", "..X..X.", ".X..X..", "X..X...", "X.X....", "XX....."],
   trash: ["..XXX..", "XXXXXXX", ".......", ".XXXXX.", ".X.X.X.", ".X.X.X.", ".XXXXX."],
   plus: ["...X...", "...X...", "...X...", "XXXXXXX", "...X...", "...X...", "...X..."],
-  send: ["...X...", "..XXX..", ".X.X.X.", "X..X..X", "...X...", "...X...", "...X..."],
   info: ["..XXX..", ".X...X.", "X..X..X", "X.....X", "X..X..X", ".X.X.X.", "..XXX.."],
   undo: ["..X....", ".XX....", "XXXXXX.", ".XX...X", "..X...X", "......X", "..XXXX."],
 };
+
+/** On the button that sends: the chat's (`SEND_ICON` in chat.js), the one drawn in lines. */
+const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14.5 2v7.25H1.25M5.75 5.25l-4.5 4 4.5 4"/></svg>';
 
 function icon(name) {
   const rows = ICONS[name];
@@ -2534,7 +2536,8 @@ function memDay() {
 let memory = null;
 /** The button's dream is under way (its call comes back when it is over). */
 let dreaming = false;
-/** The note (its path) the note page shows; `PORTRAIT` for what the pet makes of the user. */
+/** The note (its path) the note page shows; `PORTRAIT` for what the pet makes of the user,
+ *  which these pages treat as a note (memory.rs calls it the same). */
 let notePath = null;
 const PORTRAIT = "#portrait";
 /** The note page was opened on one of a kind with nothing in it yet, to write it: shown
@@ -2555,10 +2558,12 @@ let writingFrom = [];
 /** The kinds of note, as memory.rs keeps them: one note each, or many under a name
  *  ("习惯/作息"); the group the list puts them in, as Claude's memory has You, Topics and
  *  Areas; and what one might write in it. Those that are one note each: what they are about,
- *  said to the user, for the model's words they start with (`default_about` in memory.rs). */
+ *  said to the user, for the model's words they start with (`default_about` in memory.rs).
+ *  And what the pet makes of the user, a paragraph rather than lines. */
 const NOTE_KINDS = [
   { path: "关于用户", name: "关于你", about: "你是谁、做什么", model: "用户是谁、做什么", group: "you", example: "在杭州做前端开发\n养了一只猫，叫豆豆" },
   { path: "偏好", name: "偏好", about: "你希望它怎么说话、怎么做事", model: "用户希望你怎么说话、怎么做事", group: "you", example: "回答短一点，先说结论\n别用太多感叹号" },
+  { path: PORTRAIT, name: "它眼里的你", about: "下次整理笔记时它会写，也可以自己写", group: "you" },
   { path: "习惯", name: "习惯和喜好", many: true, group: "topics", example: "常熬夜，一点后才睡\n爱喝无糖冰美式", sample: "作息" },
   { path: "人", name: "身边的人", many: true, group: "topics", example: "大学室友，在上海工作\n下个月结婚", sample: "小林" },
   { path: "我们", name: "我们之间", about: "你和它之间的事、共同的梗", model: "你们之间的事、共同的梗", group: "topics", example: "约好每天一起散步\n“摸鱼”是我们的暗号" },
@@ -2588,7 +2593,13 @@ function whereName(path) {
   return group ? `${group.name} › ${noteName(path)}` : noteName(path);
 }
 const memoryOn = () => config.ai.enabled && config.memory.enabled;
-const findNote = (path) => memory?.notes.find((n) => n.path === path);
+const findNote = (path) => (path === PORTRAIT ? portraitNote() : memory?.notes.find((n) => n.path === path));
+/** What the pet makes of the user, as a note. */
+function portraitNote() {
+  if (!memory?.portrait) return undefined;
+  const lines = memory.portrait.split("\n").map((text) => ({ text }));
+  return { path: PORTRAIT, about: memory.portrait, lines, before: [], updated: memory.portraitDay };
+}
 /** What a note is about, as the user is told it. */
 function aboutOf(note) {
   const kind = kindOf(note.path);
@@ -2674,8 +2685,6 @@ function showNotes(on) {
       const note = findNote(kind.path);
       card.append(note ? noteRow(note, on) : emptyRow(kind, on));
     }
-    // Written when the notes are put in order; read only.
-    if (group.id === "you" && memory.portrait) card.append(listRow("它眼里的你", memory.portrait, updatedAgo(memory.portraitDay), () => openNote(PORTRAIT)));
     const many = memory.notes.filter((n) => kindOf(n.path)?.many && kindOf(n.path).group === group.id).sort(byName);
     card.append(...many.map((n) => noteRow(n, on)));
     if (card.childElementCount) box.append(el("h3", "", group.name), card);
@@ -2758,7 +2767,7 @@ function openNote(path, write = false) {
     if (["none", "failed"].includes(notice?.kind)) notice = null;
   }
   notePath = path;
-  noteBlank = path !== PORTRAIT && !findNote(path);
+  noteBlank = !findNote(path);
   closeWrite();
   showNote(memoryOn());
   showTab("memory-note", "ai");
@@ -2766,26 +2775,22 @@ function openNote(path, write = false) {
   showDock();
 }
 
+/** What the page says of what the pet makes of the user: whose words they are, and what
+ *  becomes of them. */
+const portraitAbout = () =>
+  memory.portraitMine ? "你写的，聊天时会带着，它不会再改写；删掉就还由它来写" : "整理笔记时它写下的你，聊天时会带着；你改过以后，它就不再改写";
+
 /** The note `notePath` names, shown as Claude's memory shows one: when it last changed,
  *  what it is about, a line a thing; what it said before folded under. What the pet makes
- *  of the user the same way, read only. One of a kind with nothing in it yet, empty, to be
- *  written in. */
+ *  of the user the same way, as a paragraph. One of a kind with nothing in it yet, empty, to
+ *  be written in. */
 function showNote(on) {
-  const ask = $("tab-memory-note").querySelector(".memory-ask");
-  if (notePath === PORTRAIT) {
-    if (!memory.portrait) return leaveNote();
-    $("memory-note-name").textContent = "它眼里的你";
-    $("memory-updated-row").hidden = !memory.portraitDay;
-    $("memory-note-updated").textContent = memory.portraitDay ? longDay(memory.portraitDay) : "";
-    $("memory-note-about").textContent = "整理笔记时它写下的你，聊天时会带着；笔记改了，下次整理时重写";
-    $("memory-lines").replaceChildren();
-    $("memory-portrait").textContent = memory.portrait;
-    for (const id of ["memory-edit", "memory-drop", "memory-before"]) $(id).hidden = true;
-    return;
-  }
   const note = findNote(notePath);
   const kind = kindOf(notePath);
   if (note) noteBlank = false;
+  // What the pet made of the user goes with any line forgotten: not from under the user
+  // writing it.
+  else if (notePath === PORTRAIT && !$("memory-write").hidden) noteBlank = true;
   else if (!noteBlank || !kind || kind.many) return leaveNote();
   // Not while the user is writing in it.
   if (!$("memory-write").hidden) return;
@@ -2794,10 +2799,12 @@ function showNote(on) {
   if (note && touched.notes.includes(note.path)) name.append(" ", updatedTag());
   $("memory-updated-row").hidden = !note?.updated;
   $("memory-note-updated").textContent = note?.updated ? longDay(note.updated) : "";
-  $("memory-note-about").textContent = note ? aboutOf(note) || "还没有摘要，下次整理时会写" : kind.about;
-  $("memory-lines").replaceChildren(...(note?.lines ?? []).map((l) => lineItem(l, touched.notes.includes(notePath) && touched.lines.includes(l.text))));
+  const portrait = note && notePath === PORTRAIT;
+  $("memory-note-about").textContent = portrait ? portraitAbout() : note ? aboutOf(note) || "还没有摘要，下次整理时会写" : kind.about;
+  const lines = portrait ? [] : (note?.lines ?? []);
+  $("memory-lines").replaceChildren(...lines.map((l) => lineItem(l, touched.notes.includes(notePath) && touched.lines.includes(l.text))));
   for (const line of $("memory-lines").querySelectorAll("li.updated")) lightUp(line, lit.paths.includes(notePath));
-  $("memory-portrait").textContent = note ? "" : "还什么都没写。";
+  $("memory-portrait").textContent = portrait ? memory.portrait : note ? "" : "还什么都没写。";
   $("memory-edit").hidden = !on;
   $("memory-edit").textContent = note ? "编辑" : "写下来";
   $("memory-drop").hidden = !on || !note;
@@ -2806,7 +2813,7 @@ function showNote(on) {
   $("memory-before-count").textContent = note?.before.length ? `${note.before.length} 条` : "";
   // The latest first.
   $("memory-before-lines").replaceChildren(...[...(note?.before ?? [])].reverse().map((l) => lineItem(l)));
-  ask.dataset.open = notePath;
+  $("tab-memory-note").querySelector(".memory-ask").dataset.open = notePath;
 }
 
 /** Gone meanwhile (deleted, or all forgotten): back to the list, where it can be undone. */
@@ -2825,13 +2832,13 @@ function lineItem(line, updated = false) {
 }
 
 function startWrite() {
-  if (notePath === PORTRAIT || !memoryOn()) return;
+  if (!memoryOn()) return;
   const note = findNote(notePath);
   // As the user saw it: what is noted while they write isn't lost when they save.
   writingFrom = note ? note.lines.map((l) => l.text) : [];
   const text = $("memory-text");
   text.value = writingFrom.join("\n");
-  text.placeholder = `一行一件事，比如：\n${kindOf(notePath)?.example ?? ""}`;
+  text.placeholder = notePath === PORTRAIT ? "你是个什么样的人，最近怎样，你们怎么相处" : `一行一件事，比如：\n${kindOf(notePath)?.example ?? ""}`;
   text.dispatchEvent(new Event("input"));
   $("memory-write").hidden = false;
   $("memory-lines").hidden = true;
@@ -2920,7 +2927,7 @@ async function mayDrop(path) {
  *  be (memory.rs keeps one): with another still waiting to be, asked first. */
 async function dropNote(path) {
   if (!(await mayDrop(path))) return;
-  await editMemory({ op: "drop", path });
+  await editMemory(path === PORTRAIT ? { op: "portrait", text: "", day: memDay() } : { op: "drop", path });
   sayDone({ kind: "dropped", path });
   await showMemory();
 }
@@ -3049,7 +3056,8 @@ function showDock() {
   for (const dock of document.querySelectorAll(".memory-dock")) {
     const form = dock.querySelector(".memory-ask");
     const input = form.querySelector("input");
-    // Not on the note's page while it is written in by hand: one change at a time.
+    // Not on the note's page while it is written in by hand: one change at a time. Nor for
+    // what the pet makes of the user, which isn't lines to change.
     const notePage = !!dock.closest("#tab-memory-note");
     form.hidden = !on || (notePage && (notePath === PORTRAIT || !$("memory-write").hidden));
     input.disabled = form.querySelector("button[type=submit]").disabled = asking.busy;
@@ -3075,7 +3083,7 @@ function showDock() {
  *  marked, and it can be undone while nothing else has changed the notes since. */
 function initAsk(form) {
   const input = form.querySelector("input");
-  form.querySelector("button[type=submit]").innerHTML = icon("send");
+  form.querySelector("button[type=submit]").innerHTML = SEND_ICON;
   input.oninput = () => form.classList.toggle("ready", !asking.busy && !!input.value.trim());
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -3188,7 +3196,13 @@ function initMemory() {
     sayDone({ kind: "saved", path });
   };
   $("memory-edit").onclick = startWrite;
-  $("memory-text").oninput = () => sayLines($("memory-text"), $("memory-text-note"));
+  $("memory-text").oninput = () => {
+    const note = $("memory-text-note");
+    if (notePath !== PORTRAIT) return sayLines($("memory-text"), note);
+    // Not lines, and as long as the user likes.
+    note.textContent = "";
+    note.classList.remove("over");
+  };
   $("memory-cancel").onclick = () => {
     closeWrite();
     // Opened to write one with nothing in it: nothing to show.
@@ -3205,7 +3219,8 @@ function initMemory() {
     if (notePath !== path) return;
     closeWrite();
     if (!there && !lines.length) return leaveNote();
-    await editMemory({ op: "write", path, lines, was: writingFrom, day: memDay() });
+    const day = memDay();
+    await editMemory(path === PORTRAIT ? { op: "portrait", text: $("memory-text").value, day } : { op: "write", path, lines, was: writingFrom, day });
     sayDone(lines.length ? { kind: "saved", path } : { kind: "dropped", path });
     await showMemory();
   };

@@ -21,10 +21,10 @@
 // again mid-flight carries on smoothly from wherever it is.
 
 import { MIN, now, pick, el, clamp } from "./util.js";
-import { cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn, quotesOf } from "./thread.js";
+import { cutAt, putShorter, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn, quotesOf } from "./thread.js";
 import { art, headWords, rowWords, detailOf, aboutAll, foundOf, stateOf, countOf, took, triedLast, online } from "./steps.js";
 import { chips, mayNameFile, nameOf } from "./files.js";
-import { labels, withLinks, spotIn, atSpot } from "./cites.js";
+import { labels, withLinks, pagesUsed, spotIn, atSpot } from "./cites.js";
 import { tell, report } from "./trouble.js";
 import { SMALL_ROOM, sizesOn, columnOf, fitting, growsIn } from "./boxes.js";
 import { startIcons } from "./icons.js";
@@ -41,10 +41,6 @@ const CHAT_GAP = 10;
 const CARD_BORDER = 2;
 /** Room past the bubble furthest from the pet for its close button. */
 const CHAT_TOP_ROOM = 12;
-/** Messages sent along as context, counting both sides. They are cut back to this many only
- *  once there are half as many again: each cut changes how the chat starts, and what the
- *  provider had cached of it is of no more use. */
-const CHAT_HISTORY = 24;
 /** How long what time it is, said with a message, is good for. */
 const CLOCK_MS = 10 * MIN;
 /** How soon after a box pops up from blind typing an Enter is ignored rather than sending. */
@@ -126,7 +122,7 @@ let pet = null;
 // top to bottom; browse: where looking back through it is (lookBack), null while following;
 // editing: a message being edited; folded: the last of the items that went into a summary.
 // held: files given while there was no box for them, which go into the next one.
-export let chat = null; // { seq, req, history: [{ role, text, tail, files }], items, stack, browse, editing, folded, phase, reply, quietSince, ... }
+export let chat = null; // { seq, req, history: [{ role, text, tail, files, pages }], items, stack, browse, editing, folded, phase, reply, quietSince, ... }
 let chatReq = 0;
 /** Numbers the chats, for the pages the backend lets each one open. From the time, so
  * that a reloaded page doesn't count from 1 again into a chat the backend still keeps. */
@@ -178,7 +174,8 @@ const tailSvg = (side, shadowX) =>
   `<svg class="tail ${side}" viewBox="0 0 20 18" aria-hidden="true"><path class="sh" transform="translate(${shadowX} 3)" d="M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2Z"/><path class="f" d="M5 0V2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2V0Z"/><path class="s" d="M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2"/></svg>`;
 const TAIL_LEFT = tailSvg("left", 2);
 const TAIL_RIGHT = tailSvg("right", -2);
-const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg>';
+/** As Claude Code's: the Enter that sends. The memory page's box has the same (settings.js). */
+const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14.5 2v7.25H1.25M5.75 5.25l-4.5 4 4.5 4"/></svg>';
 const COPY_ICON =
   '<svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.2A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7"/></svg><svg class="i-ok" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>';
 const FOLD_ICON = '<svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>';
@@ -194,9 +191,9 @@ export function openChat(opener = "") {
   pet.attend();
   // looked: it has looked at the screen or at files, so links aren't opened for the rest of
   // the chat. reading: the last message came with files.
-  // log: the whole chat, which history (sent as context) is only the end of, for memory
-  // to go over once it closes; searched: it went online at some point. today, day: the day
-  // it started, which stays what the model is told.
+  // history: the chat as it is sent along, all of it until the model has no room for it
+  // ("short"). log: as it was said, for memory to go over once it closes; searched: it went
+  // online at some point. today, day: the day it started, which stays what the model is told.
   const started = { today: pet.todayText(), day: pet.memDay(), saidAt: 0 };
   const thread = { items: [], stack: [], browse: null, editing: null, folded: -1, letGo: null, hadBox: false, held: [], reading: false };
   // sources: the pages its searches found, by the number replies point at them with.
@@ -913,8 +910,6 @@ function sendChat(m) {
   if (quotes.length) asked.quotes = quotes;
   m.said = asked;
   chat.history.push(asked);
-  if (chat.history.length > CHAT_HISTORY * 1.5) chat.history = chat.history.slice(-CHAT_HISTORY);
-  while (chat.history[0]?.role !== "user") chat.history.shift();
   chat.phase = "waiting";
   chat.req = ++chatReq;
   ask(m, asked);
@@ -944,8 +939,7 @@ async function lookNamed(m, text) {
 async function ask(m, asked, carry = null) {
   const id = chat.req;
   chat.reading = asked.files.length > 0;
-  // What is in them may be in any reply from here on, also once this message has gone from
-  // what is sent along.
+  // What is in them may be in any reply from here on.
   if (chat.reading) chat.looked = true;
   // What went to the model after the message stays with it, so that the chat sent along next
   // time starts the same; changed on the way ("asked-tail"), it is that instead.
@@ -1030,10 +1024,11 @@ function setHead(r, icon, words, more = "") {
   r.icon.innerHTML = art(icon);
 }
 
-/** A step of the reply: something it went and did, from here on in what it says. */
-function addStep(r, how, what = [], at = r.full.length) {
+/** A step of the reply: something it went and did, from here on in what it says. `trip`: for
+ *  one through Exa, which of those it is, as several may be out at once. */
+function addStep(r, how, what = [], at = r.full.length, trip = undefined) {
   if (how !== "round") passSteps(r);
-  r.steps.push({ how, what, at, state: how === "round" ? "done" : "busy" });
+  r.steps.push({ how, what, at, trip, state: how === "round" ? "done" : "busy" });
   showReply(r);
   updateHead(r);
   layoutChat();
@@ -1050,6 +1045,9 @@ function stepChanged(r) {
   updateHead(r);
   layoutChat();
 }
+
+/** The step under way that went online as `how`, on that `trip` if it has one. */
+const outOn = (r, how, trip) => r.steps.find((s) => s.how === how && s.trip === trip && s.state === "busy");
 
 /** The chat being put shorter for this reply, if it was. */
 const shortening = (r) => r.steps.find((s) => s.how === "shorten");
@@ -1115,22 +1113,22 @@ export function onAi({ id, kind, text }) {
     // meanwhile (chatSlug). One only told of once it was over goes before what the round
     // has said so far, which may be about it already.
     chat.searched = true;
-    addStep(r, text.how, text.what, text.late ? (r.steps.at(-1)?.at ?? 0) : undefined);
+    addStep(r, text.how, text.what, text.late ? (r.steps.at(-1)?.at ?? 0) : undefined, text.n);
     pet.render();
   } else if (kind === "web-what") {
     const s = r.steps.findLast((x) => x.how === text.how && x.state === "busy");
     if (s) s.what = text.what;
     stepChanged(r);
   } else if (kind === "web-done" || kind === "web-fail") {
-    const s = r.steps.find((x) => x.how === text && x.state === "busy");
+    const s = outOn(r, text.how, text.n);
     if (s) s.state = kind === "web-done" ? "done" : "fail";
     stepChanged(r);
     pet.render();
   } else if (kind === "sources") {
-    for (const s of text) keepSource(chat.sources, s);
+    for (const s of text.pages) keepSource(chat.sources, s);
     // They come just before the search, or the reading, they are from is done (ai.rs).
-    const from = r.steps.findLast((s) => (s.how === "search" || s.how === "read") && s.state === "busy");
-    if (from) from.found = text.map((s) => s.n);
+    const from = outOn(r, "search", text.n) ?? outOn(r, "read", text.n);
+    if (from) from.found = text.pages.map((s) => s.n);
     for (const row of r.els.values()) if (row.looked) relookSteps(row);
   } else if (kind === "asked-tail") {
     // The reminder sent with the question, changed on the way (its search turned down).
@@ -1185,13 +1183,12 @@ export function onAi({ id, kind, text }) {
     short.state = "busy";
     stepChanged(r);
   } else if (kind === "short") {
-    // What was said was too long for the model, so the chat goes on with this instead.
-    chat.history = text;
-    // What came before this question is a summary now: an edit further back starts the
-    // chat over (cutAt), one of this question goes back to just before its entry.
-    const asked = chat.items.indexOf(r) - 1;
-    chat.folded = asked - 1;
-    if (chat.items[asked]) chat.items[asked].said = text.findLast((h) => h.role === "user");
+    // What was said was too long for the model, so the chat goes on with this instead: all but
+    // the latest of it (`kept`) is a summary now. An edit of what went into that starts the
+    // chat over (cutAt); one after it goes back to just before its entry, as ever.
+    chat.history = putShorter(chat.history, text.history, text.kept);
+    const own = chat.history.slice(-text.kept);
+    chat.folded = Math.max(-1, chat.items.findIndex((m) => own.includes(m.said)) - 1);
     const short = shortening(r);
     if (short) short.kept = true;
   } else if (kind === "done" || kind === "error") {
@@ -1722,9 +1719,7 @@ function finishReply(r) {
     chat.log.pop();
     chat.saidAt = 0;
   } else {
-    r.said = { role: "assistant", text: r.full.trim() };
-    chat.history.push(r.said);
-    r.logged = logChat("assistant", r.full.trim());
+    keepSaid(r);
   }
   if (r.error) pet.playOnce(pick(ANIMS.toolError), { force: true, minMs: 1500 });
   if (r.work && !r.broke) {
@@ -1765,15 +1760,21 @@ function finishReply(r) {
   pet.render();
 }
 
+/** What reply `r` said goes on as part of the chat, with the pages it used. */
+function keepSaid(r) {
+  const text = r.full.trim();
+  r.said = { role: "assistant", text, pages: pagesUsed(text, r.steps, (n) => chat.sources.get(n)) };
+  chat.history.push(r.said);
+  r.logged = logChat("assistant", text);
+}
+
 /** A reply went wrong halfway: what there is of it stays, as far as it got, in the chat as
  *  well, so that the next message has it to go by; under it, a way to have it go on. */
 function breakOff(r) {
   r.failed = true; // the question stays up
   r.brokeAt = now();
   if (r.full.trim()) {
-    r.said = { role: "assistant", text: r.full.trim() };
-    chat.history.push(r.said);
-    r.logged = logChat("assistant", r.full.trim());
+    keepSaid(r);
   } else {
     // Nothing said to answer the question with.
     chat.history.pop();

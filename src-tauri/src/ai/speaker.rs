@@ -1,10 +1,11 @@
 //! Hands a reply on to the page as it streams in, without the thinking some models write
 //! into it.
 
+use super::exa::Source;
 use super::usage::Kind;
 use super::{emit, stopped};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use tauri::AppHandle;
 
 /// The tags some models put their thinking in, within the reply's text instead of
@@ -232,7 +233,7 @@ impl Speaker<'_> {
     /// it searched for came to nothing.
     pub fn over(&mut self) {
         for how in std::mem::take(&mut self.going) {
-            self.web("web-fail", how);
+            self.web("web-fail", json!({ "how": how }));
         }
         self.unsay();
     }
@@ -244,24 +245,36 @@ impl Speaker<'_> {
     }
 
     /// Going online, each time: a search ("search"), the reading of a link the user sent
-    /// ("link") or pages read through Exa ("read") starts with "web-start" (`going_online`),
-    /// then "web-done" or "web-fail" as it comes back, with which of the three it is.
-    pub fn web(&self, kind: &str, how: impl Serialize) {
+    /// ("link") or pages read through Exa ("read") starts with "web-start", `{ how, what }`
+    /// (what it searches for, or the pages it reads), then "web-done" or "web-fail", `{ how }`,
+    /// as it comes back. Those through Exa, of which several may be under way, have their
+    /// number in the turn with each, `n`.
+    fn web(&self, kind: &str, what: Value) {
         if let Some(app) = self.app {
-            emit(app, self.id, kind, how);
+            emit(app, self.id, kind, what);
         }
     }
 
-    /// "web-start", `{ how, what }`: what it searches for, or the pages it reads.
-    pub fn going_online(&self, how: &str, what: &[impl Serialize]) {
-        self.web("web-start", json!({ "how": how, "what": what }));
+    /// Errand number `n` through Exa sets out.
+    pub fn goes_online(&self, n: u32, how: &str, what: &[impl Serialize]) {
+        self.web("web-start", json!({ "n": n, "how": how, "what": what }));
+    }
+
+    /// It found (or read) `pages`: "sources", `{ n, pages }`, just before it is over.
+    pub fn found(&self, n: u32, pages: &[Source]) {
+        self.web("sources", json!({ "n": n, "pages": pages }));
+    }
+
+    /// It is back, with something or (`ok` false) nothing.
+    pub fn back_online(&self, n: u32, how: &str, ok: bool) {
+        self.web(if ok { "web-done" } else { "web-fail" }, json!({ "n": n, "how": how }));
     }
 
     /// The provider's own search starts. What for may come only after (`searches_for`).
     pub fn searching(&mut self, how: &'static str) {
         (self.online, self.marked) = (true, true);
         self.going.push(how);
-        self.going_online(how, &[""; 0]);
+        self.web("web-start", json!({ "how": how, "what": [] }));
     }
 
     /// What the provider's search that started last is for: "web-what", as "web-start".
@@ -275,7 +288,7 @@ impl Speaker<'_> {
     /// said before this may already be about it, then how it ended.
     fn searched_before(&self, how: &str, end: &str) {
         self.web("web-start", json!({ "how": how, "what": [], "late": true }));
-        self.web(end, how);
+        self.web(end, json!({ "how": how }));
     }
 
     /// A sign that the provider searched (its results, sources, citations): the search
@@ -296,7 +309,7 @@ impl Speaker<'_> {
         self.online = true;
         if !self.going.is_empty() {
             let how = self.going.remove(0);
-            self.web("web-fail", how);
+            self.web("web-fail", json!({ "how": how }));
         } else if !std::mem::replace(&mut self.marked, true) {
             self.searched_before(how, "web-fail");
         }
@@ -305,7 +318,7 @@ impl Speaker<'_> {
     /// The provider's searches under way came back.
     pub fn settle(&mut self) {
         for how in std::mem::take(&mut self.going) {
-            self.web("web-done", how);
+            self.web("web-done", json!({ "how": how }));
         }
     }
 }

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const { hostOf, siteOf, label, labels, withLinks, spotIn, atSpot } = await import("../ui/cites.js");
+const { hostOf, siteOf, label, labels, withLinks, pagesUsed, spotIn, atSpot } = await import("../ui/cites.js");
 
 const window = {};
 new Function("window", "document", readFileSync(new URL("../ui/markdown.js", import.meta.url), "utf8"))(window, {});
@@ -79,6 +79,18 @@ test("copied, the marks are links", () => {
   assert.equal(withLinks("早点去[1][2]。", find), "早点去（[zhihu](https://zhuanlan.zhihu.com/p/1)、[japan-guide](https://www.japan-guide.com/e.html)）。");
   assert.equal(withLinks("`a[1]` 和 a[7]", find), "`a[1]` 和 a[7]");
   assert.equal(withLinks("早点去[1](https://a.com)", find), "早点去[1](https://a.com)");
+});
+
+test("a reply used the pages it points at and those it read, or else the first it found", () => {
+  const search = { how: "search", found: [12, 2, 1, 4, 5, 6] };
+  const read = { how: "read", found: [2] };
+  // Each once, as they come; a number in code, or of no page, is none.
+  assert.deepEqual(pagesUsed("早点去[12]，人少[1][12]。`a[2]` 和 b[7]", [search], find), [12, 1]);
+  assert.deepEqual(pagesUsed("早点去[1]", [search, read], find), [1, 2]);
+  assert.deepEqual(pagesUsed("早点去", [search, read, { how: "look" }], find), [2]);
+  assert.deepEqual(pagesUsed("早点去", [search, { how: "search", found: [2, 3] }], find), [12, 2, 1, 4, 5]);
+  // The provider's own searches don't say what they found.
+  assert.deepEqual(pagesUsed("早点去", [{ how: "search" }], find), []);
 });
 
 test("a label drawn again is found again by which of those for the same pages it was", () => {

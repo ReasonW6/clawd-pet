@@ -183,7 +183,7 @@ mod tests {
         for site in ["github.com", "www.zhihu.com", "www.bilibili.com", "openai.com", "docs.rs", "stackoverflow.com", "www.nature.com"] {
             let url = format!("https://{site}/some/page");
             assert!(tauri::async_runtime::block_on(icon_of(chat, &url)).is_none(), "{site}: not a page there is");
-            super::super::exa::number_for_test(chat, &url);
+            super::super::exa::number_for_test(chat, &url, "");
             let icon = tauri::async_runtime::block_on(icon_of(chat, &url));
             println!("{site}: {}", icon.map_or("none".into(), |i| format!("{} ({} chars)", i.split(';').next().unwrap_or(""), i.len())));
         }

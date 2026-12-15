@@ -19,8 +19,8 @@ pub const FETCH_TOOL: &str = "web_fetch";
 /// (`crate::change_setting`), for any model that does tools.
 pub const SETTING_TOOL: &str = "change_setting";
 
-/// Reading whole notes of what the pet remembers, of which the chat is told only what each
-/// is about (memory.rs).
+/// Reading whole notes of what the pet remembers, where the chat isn't told all there is to
+/// them (memory.rs).
 pub const MEMORY_TOOL: &str = "memory_read";
 
 /// Reading the files the user gave the chat (files.rs). Offered from the start, as the page
@@ -95,7 +95,7 @@ pub fn search_input(deep: bool) -> Value {
         "properties": {
             "query": { "type": "string", "description": "要找的网页的描述，用户用什么语言就用什么语言。" },
             "mode": { "type": "string", "enum": modes, "description": how },
-            "fresh": { "type": "boolean", "description": "要不要现在的信息：天气、比分、价格、今天的新闻。不填就是 true。实时要把太旧的网页重新抓一遍，会多花几秒；查历史、概念、文档这类不会变的东西时写 false。" },
+            "fresh": { "type": "boolean", "description": "不填是 false，用 Exa 存着的网页，快。写 true 会把存了超过一小时的网页重新抓一遍，多花几秒，内容随时在变的（天气、比分、价格、今天的新闻）才用得着。" },
             "count": { "type": "integer", "minimum": 3, "maximum": 20, "description": "要几条结果，不填是 10。简单的问题 3～5 条，要对比、列清单时 15～20 条。" },
         },
         "required": ["query"],
@@ -158,8 +158,8 @@ fn claude_input() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "task": { "type": "string", "description": "要做什么，最多约 1500 个汉字。用户只说打开 Claude、没说要它做什么时不填，就只打开，输入框空着。" },
-            "folder": { "type": "string", "description": "在哪个文件夹里做，完整路径。和 task 一起填。" },
+            "task": { "type": "string", "description": "要做什么：做成什么样、涉及哪些文件（完整路径）都写清楚，最多约 1500 个汉字。只打开 Claude 时不填。" },
+            "folder": { "type": "string", "description": "在哪个文件夹里做，完整路径。用户说了才填，和 task 一起。" },
         },
     })
 }
@@ -169,7 +169,7 @@ fn memory_input() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "names": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_NOTES, "description": "笔记的名字，照目录里写的，比如「习惯/作息」。" },
+            "names": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_NOTES, "description": "笔记的名字，照系统提示里写的，比如「习惯/作息」。" },
         },
         "required": ["names"],
     })

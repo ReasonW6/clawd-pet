@@ -653,7 +653,7 @@ fn ai_chat(
     // Going on with an answer, the message stays as it went out.
     let tail = match history.last() {
         Some(last) if carry.is_some() => last.tail.clone(),
-        _ => ai::reminder(&cfg.ai, &history, &clock.unwrap_or_default(), looked),
+        _ => ai::reminder(&cfg.ai, chat, &history, &clock.unwrap_or_default(), looked),
     };
     if let Some(last) = history.last_mut() {
         last.tail = tail.clone();
@@ -666,6 +666,7 @@ fn ai_chat(
         opener: opener.unwrap_or_default(),
         memory: memory.notes,
         memory_whole: memory.whole,
+        memory_more: memory.more,
         known: memory.known,
         today: memory.today,
     };

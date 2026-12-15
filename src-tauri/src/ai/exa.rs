@@ -1,12 +1,14 @@
 //! Searching and reading pages through Exa.
 
 use super::fail::{clip, describe, error_message, net};
+use super::nap;
 use super::target::client;
 use crate::lock::Locked;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Exa's MCP server, which searches and reads pages without a key too: the free way, a
 /// few dozen a day for each IP address, and 429 after that. A list of tools replaces
@@ -27,10 +29,12 @@ pub const EXA_CALLS_KEY: u32 = 10;
 pub const MAX_DEEP: u32 = 2;
 pub const MAX_PAGES: u32 = 3;
 
-/// Characters that go to the model: of one search result, of a whole search, of a page
-/// read, and from the web tools all told in one turn (each round sends them all again).
+/// Characters that go to the model: of one search result (and over it, at most as a rule, its
+/// number, title, address and date), of a whole search, of a page read, and from the web tools
+/// all told in one turn (each round sends them all again).
 const RESULT_CHARS: usize = 1000;
-pub const SEARCH_CHARS: usize = 20000;
+const HEAD_CHARS: usize = 400;
+const SEARCH_CHARS: usize = 20000;
 pub const PAGE_CHARS: usize = 5000;
 pub const TURN_CHARS: usize = 60000;
 
@@ -92,42 +96,76 @@ fn net_kind(e: &reqwest::Error) -> &'static str {
     }
 }
 
-/// The pages with a number, with the chat's: a page keeps its own for the whole chat, so that
-/// what an earlier reply pointed at stays what it was.
-static NUMBERED: Mutex<(u64, Vec<String>)> = Mutex::new((0, Vec::new()));
-
-/// The number of page `url` in `chat`, a new one if it has none. None for a chat that is over.
-fn number(chat: u64, url: &str) -> Option<usize> {
-    numbered(chat, url, true)
+/// A page with a number: what it is compared by (`key_of`), its address as it came, and its
+/// title, empty for one only read.
+struct Numbered {
+    key: String,
+    url: String,
+    title: String,
 }
 
-/// The number page `url` has or would get in `chat`, giving it that number only if `give`.
-fn numbered(chat: u64, url: &str, give: bool) -> Option<usize> {
+/// The pages with a number, with the chat's: a page keeps its own for the whole chat, so that
+/// what an earlier reply pointed at stays what it was.
+static NUMBERED: Mutex<(u64, Vec<Numbered>)> = Mutex::new((0, Vec::new()));
+
+/// The number of page `url` in `chat`, a new one if it has none. None for a chat that is over.
+fn number(chat: u64, url: &str, title: &str) -> Option<usize> {
     let mut s = NUMBERED.locked();
     if s.0 != chat || url.is_empty() {
         return None;
     }
-    let url = norm(url).unwrap_or_else(|| url.to_owned());
-    let at = s.1.iter().position(|u| *u == url).unwrap_or_else(|| {
-        if give {
-            s.1.push(url);
-        }
-        s.1.len() - usize::from(give)
+    let key = key_of(url);
+    let i = s.1.iter().position(|p| p.key == key).unwrap_or_else(|| {
+        s.1.push(Numbered { key, url: url.to_owned(), title: String::new() });
+        s.1.len() - 1
     });
-    Some(at + 1)
+    let page = &mut s.1[i];
+    if page.title.is_empty() {
+        page.title = title.to_owned();
+    }
+    Some(i + 1)
+}
+
+/// The number page `url` has in `chat`, or would get.
+fn numbered(chat: u64, url: &str) -> Option<usize> {
+    let s = NUMBERED.locked();
+    let key = key_of(url);
+    (s.0 == chat && !url.is_empty()).then(|| s.1.iter().position(|p| p.key == key).unwrap_or(s.1.len()) + 1)
+}
+
+/// What page `url` is compared by.
+fn key_of(url: &str) -> String {
+    norm(url).unwrap_or_else(|| url.to_owned())
 }
 
 /// Whether page `url` has a number in `chat`: a search found it, or it was read. The model can't
 /// have made such an address up.
 pub fn has_number(chat: u64, url: &str) -> bool {
     let s = NUMBERED.locked();
-    s.0 == chat && norm(url).is_some_and(|url| s.1.contains(&url))
+    s.0 == chat && norm(url).is_some_and(|url| s.1.iter().any(|p| p.key == url))
+}
+
+/// Characters of a title in `told`.
+const TOLD_TITLE: usize = 60;
+
+/// Those of the pages `numbers` that `chat` has, each on a line as the model is told of it:
+/// its number, title and address. What the searches and the readings gave goes to the model
+/// only in the turn they were in; with this, a number in an earlier reply still says which page
+/// it is, and the page can be read again.
+pub fn told(chat: u64, numbers: &[usize]) -> String {
+    let s = NUMBERED.locked();
+    let pages = numbers.iter().filter(|_| s.0 == chat).filter_map(|n| Some((*n, s.1.get(n.checked_sub(1)?)?)));
+    let line = |(n, p): (usize, &Numbered)| {
+        let title = clip(&p.title.split_whitespace().collect::<Vec<_>>().join(" "), TOLD_TITLE);
+        format!("[{n}] {title}{}{}", if title.is_empty() { "" } else { " " }, p.url)
+    };
+    pages.map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// Page `url` gets a number in `chat`, as if a search had found it.
 #[cfg(test)]
-pub fn number_for_test(chat: u64, url: &str) {
-    number(chat, url);
+pub fn number_for_test(chat: u64, url: &str, title: &str) {
+    number(chat, url, title);
 }
 
 /// Starts keeping pages for `chat`, forgetting another chat's.
@@ -263,6 +301,20 @@ pub fn links_in(s: &str) -> Vec<String> {
     links
 }
 
+#[cfg(not(test))]
+fn exa_mcp() -> String {
+    EXA_MCP.to_owned()
+}
+
+/// The stand-in for Exa's MCP server that a test started, once it has.
+#[cfg(test)]
+pub static STAND_IN: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg(test)]
+fn exa_mcp() -> String {
+    STAND_IN.locked().clone().unwrap_or_else(|| EXA_MCP.to_owned())
+}
+
 /// The MCP session with Exa, kept between searches: (the key it was opened with, its id).
 static EXA_SESSION: Mutex<Option<(String, String)>> = Mutex::new(None);
 
@@ -285,8 +337,9 @@ fn rpc_reply(text: &str, id: u64) -> Option<Value> {
 /// and the reply to the message's id (None for a notification, or if no reply came);
 /// or the status (0 for the network, with what kind of trouble it was) and what went wrong.
 async fn exa_rpc(key: &str, session: Option<&str>, body: &Value) -> Result<(Option<String>, Option<Value>), RpcFail> {
-    let mut rb = client(EXA_MCP)
-        .post(EXA_MCP)
+    let at = exa_mcp();
+    let mut rb = client(&at)
+        .post(&at)
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")
         .header("user-agent", USER_AGENT);
@@ -298,27 +351,97 @@ async fn exa_rpc(key: &str, session: Option<&str>, body: &Value) -> Result<(Opti
     }
     let resp = rb.body(body.to_string()).send().await.map_err(RpcFail::net)?;
     let status = resp.status().as_u16();
-    let sid = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let (sid, again) = (header("mcp-session-id"), header("retry-after").and_then(|s| s.trim().parse().ok()));
     let text = resp.text().await.map_err(RpcFail::net)?;
     if !(200..300).contains(&status) {
-        return Err(RpcFail { status, said: error_message(&text), kind: "status" });
+        return Err(RpcFail { status, said: error_message(&text), kind: "status", again });
     }
     let msg = body["id"].as_u64().and_then(|id| rpc_reply(&text, id));
     Ok((sid, msg))
 }
 
 /// A JSON-RPC message to Exa that went wrong: the status (0 for the network), what went wrong,
-/// and what kind of thing that was (`WebFail::kind`).
+/// what kind of thing that was (`WebFail::kind`), and in how many seconds to come again, where
+/// it says.
 struct RpcFail {
     status: u16,
     said: String,
     kind: &'static str,
+    again: Option<u64>,
 }
 
 impl RpcFail {
     fn net(e: reqwest::Error) -> Self {
         let kind = net_kind(&e);
-        Self { status: 0, said: describe(net(e)), kind }
+        Self { status: 0, said: describe(net(e)), kind, again: None }
+    }
+}
+
+/// Without a key, Exa's MCP server takes two calls a second from one address and 50 a day (its
+/// api/mcp.ts; a window that slides, over seconds of its own clock). So two go at once, and
+/// those right after them this far apart.
+const FREE_GAP: Duration = Duration::from_millis(600);
+
+/// When the latest two calls without a key went, or are to go.
+static FREE: Mutex<[Option<Instant>; 2]> = Mutex::new([None; 2]);
+
+/// When a call without a key may go that is ready `now`, the latest two being at `last`.
+fn free_turn(last: [Option<Instant>; 2], now: Instant) -> Instant {
+    match last {
+        [Some(one), Some(other)] if now < one + FREE_GAP * 3 => now.max(one + FREE_GAP * 2).max(other + FREE_GAP),
+        _ => now,
+    }
+}
+
+/// Waits until one more call without a key may go.
+async fn wait_turn() {
+    let now = Instant::now();
+    let at = {
+        let mut last = FREE.locked();
+        let at = free_turn(*last, now);
+        *last = [last[1], Some(at)];
+        at
+    };
+    if at > now {
+        nap(at - now).await;
+    }
+}
+
+/// Told to come again within this many seconds, it was too many for a moment, not for the day.
+const SOON: u64 = 5;
+
+/// `call`s one of Exa's tools in the session `sid`: without a key when its turn comes, and once
+/// more when it was too many for a moment all the same (others may be at this address too).
+async fn exa_call(key: &str, sid: &str, call: &Value) -> Result<(Option<String>, Option<Value>), RpcFail> {
+    let go = async || {
+        if key.is_empty() {
+            wait_turn().await;
+        }
+        exa_rpc(key, Some(sid), call).await
+    };
+    match go().await {
+        Err(RpcFail { status: 429, again: Some(secs), .. }) if secs <= SOON => {
+            nap(Duration::from_secs(secs.max(1))).await;
+            go().await
+        }
+        result => result,
+    }
+}
+
+/// The session with Exa kept for `key`, if there is one.
+fn exa_session(key: &str) -> Option<String> {
+    EXA_SESSION.locked().clone().filter(|(k, _)| k == key).map(|(_, sid)| sid)
+}
+
+/// Opens an MCP session with Exa in place of `over`, the one that has run out (None: there was
+/// none): one for all the searches that find it so at the same time.
+async fn exa_reopen(key: &str, over: Option<&str>) -> Result<String, RpcFail> {
+    static OPENING: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+    let _one = OPENING.lock().await;
+    match exa_session(key).filter(|sid| Some(sid.as_str()) != over) {
+        Some(sid) => Ok(sid),
+        None => exa_open(key).await,
     }
 }
 
@@ -334,7 +457,7 @@ async fn exa_open(key: &str) -> Result<String, RpcFail> {
             "clientInfo": { "name": "clawd-pet", "version": env!("CARGO_PKG_VERSION") },
         },
     });
-    let none = || RpcFail { status: 0, said: "Exa 没有给出会话".into(), kind: "session" };
+    let none = || RpcFail { status: 0, said: "Exa 没有给出会话".into(), kind: "session", again: None };
     let sid = exa_rpc(key, None, &init).await?.0.ok_or_else(none)?;
     exa_rpc(key, Some(&sid), &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await?;
     if let Ok(mut s) = EXA_SESSION.lock() {
@@ -348,7 +471,8 @@ pub struct Ask {
     pub query: String,
     /// One of Exa's search types: "lite", "auto", "deep-lite" or "deep".
     pub mode: &'static str,
-    /// Pages fetched again when the copy Exa has is over an hour old.
+    /// Pages fetched again when the copy Exa has is over an hour old, which takes it some
+    /// seconds more. Otherwise as Exa has them, and only those it has none of fetched.
     pub fresh: bool,
     pub count: u32,
     /// A deep search asked for without a key, done as "auto".
@@ -356,9 +480,8 @@ pub struct Ask {
 }
 
 impl Ask {
-    /// Left out, the arguments are auto, fresh and 10 results. Only a fresh asked for in
-    /// so many words makes lite auto: lite is asked for to be quick, and only has what
-    /// Exa keeps.
+    /// Left out, the arguments are auto, not fresh, and 10 results. Fresh makes lite auto: lite
+    /// only has what Exa keeps.
     pub fn from(input: &Value, deep: bool) -> Ask {
         let query = input["query"].as_str().unwrap_or("").trim().to_owned();
         let asked = input["mode"].as_str().unwrap_or("");
@@ -371,14 +494,13 @@ impl Ask {
         };
         // Some models write booleans and numbers as strings.
         let fresh = match &input["fresh"] {
-            Value::Bool(b) => Some(*b),
-            Value::String(s) => s.parse().ok(),
-            _ => None,
+            Value::Bool(b) => *b,
+            Value::String(s) => s.parse().unwrap_or(false),
+            _ => false,
         };
-        if fresh == Some(true) && mode == "lite" {
+        if fresh && mode == "lite" {
             mode = "auto";
         }
-        let fresh = fresh.unwrap_or(mode != "lite");
         let count = match &input["count"] {
             Value::Number(n) => n.as_f64(),
             Value::String(s) => s.trim().parse().ok(),
@@ -390,6 +512,11 @@ impl Ask {
 
     pub fn deep(&self) -> bool {
         self.mode.starts_with("deep")
+    }
+
+    /// The most characters that what it finds may take.
+    pub fn most_chars(&self) -> usize {
+        (self.count as usize * (RESULT_CHARS + HEAD_CHARS)).min(SEARCH_CHARS)
     }
 }
 
@@ -467,7 +594,7 @@ fn fetched(text: &str, chat: u64, urls: &[String], each: usize) -> Result<(Strin
         if whole.contains(url.as_str()) && !text.contains(url.as_str()) {
             return None;
         }
-        let n = number(chat, url)?;
+        let n = number(chat, url, "")?;
         Some(Source { n, url: url.to_string(), title: String::new(), date: String::new(), about: String::new() })
     };
     let sources: Vec<Source> = read.iter().filter_map(source).collect();
@@ -534,11 +661,11 @@ fn lay_out_results(v: &Value, chat: u64, limit: usize) -> Found {
         };
         let shows = |block: &str| !url.is_empty() && block.contains(&format!("网址：{url}\n"));
         // The number it would get; it only gets it once its link goes in.
-        let mut n = numbered(chat, url, false);
+        let mut n = numbered(chat, url);
         let mut block = lay(n);
         let mut whole = shows(&block);
         if whole {
-            n = number(chat, url);
+            n = number(chat, url, title);
         } else if n.take().is_some() {
             // Without the number in front, the link may just fit: the page opens, unnumbered.
             block = lay(None);
@@ -604,30 +731,32 @@ async fn exa_tool(key: &str, name: &str, args: Value, what: &str) -> Result<Stri
         "method": "tools/call",
         "params": { "name": name, "arguments": args },
     });
-    let cached = EXA_SESSION.lock().ok().and_then(|s| s.clone()).filter(|(k, _)| k == key).map(|(_, sid)| sid);
+    let cached = exa_session(key);
     let mut result = match &cached {
-        Some(sid) => exa_rpc(key, Some(sid), &call).await,
-        None => Err(RpcFail { status: 404, said: String::new(), kind: "session" }),
+        Some(sid) => exa_call(key, sid, &call).await,
+        None => Err(RpcFail { status: 404, said: String::new(), kind: "session", again: None }),
     };
     // No session yet, or it has expired: open one.
     if matches!(result, Err(RpcFail { status: 400 | 404, .. })) {
-        result = match exa_open(key).await {
-            Ok(sid) => exa_rpc(key, Some(&sid), &call).await,
+        result = match exa_reopen(key, cached.as_deref()).await {
+            Ok(sid) => exa_call(key, &sid, &call).await,
             Err(e) => Err(e),
         };
     }
     let msg = match result {
         Ok((_, Some(msg))) => msg,
         Ok((_, None)) => return Err(WebFail::new(format!("{what}失败了：Exa 回的内容看不懂。照实告诉用户这次没查到。"), "unreadable")),
-        Err(RpcFail { status: 429, .. }) if key.is_empty() => {
-            return Err(WebFail::new(
-                "Exa 的免费额度今天用完了（每个 IP 每天几十次）。告诉用户可以在设置的「AI 聊天」里填一个 Exa API key，或者明天再查。",
-                "status 429",
-            ))
+        Err(RpcFail { status: 429, again, .. }) if key.is_empty() => {
+            let said = if again.is_some_and(|secs| secs <= SOON) {
+                "Exa 说查得太频繁了。告诉用户稍后再查，或者在设置的「AI 聊天」里填一个 Exa API key。"
+            } else {
+                "Exa 的免费额度今天用完了（每个 IP 每天几十次）。告诉用户可以在设置的「AI 聊天」里填一个 Exa API key，或者明天再查。"
+            };
+            return Err(WebFail::new(said, "status 429"));
         }
         Err(RpcFail { status: 429, .. }) => return Err(WebFail::new(TOO_OFTEN, "status 429")),
         Err(RpcFail { status: code @ (401 | 403), .. }) if !key.is_empty() => return Err(WebFail::new(NO_KEY, format!("status {code}"))),
-        Err(RpcFail { status: 0, said, kind }) => {
+        Err(RpcFail { status: 0, said, kind, .. }) => {
             return Err(WebFail::new(format!("{what}失败了：{said}。照实告诉用户这次没查到。"), kind))
         }
         Err(RpcFail { status, said, .. }) => {
@@ -649,7 +778,87 @@ async fn exa_tool(key: &str, name: &str, args: Value, what: &str) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::tests::{answer, http, ONE_AT_A_TIME};
     use crate::ai::tools::search_input;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// How many of the calls that come in at `times` (in milliseconds) Exa's MCP server turns
+    /// down without a key, as its limiter counts them.
+    fn too_many(times: &[u64]) -> usize {
+        let (mut taken, mut down) = (BTreeMap::<u64, u64>::new(), 0);
+        for at in times {
+            let (second, into) = (at / 1000, at % 1000);
+            let before = taken.get(&(second - 1)).map_or(0, |n| n * (1000 - into) / 1000);
+            let n = taken.entry(second).or_default();
+            if before + *n >= 2 {
+                down += 1;
+            } else {
+                *n += 1;
+            }
+        }
+        down
+    }
+
+    #[test]
+    fn calls_without_a_key_keep_to_exas_pace() {
+        let start = Instant::now();
+        // When each goes that is ready at `ready`.
+        let turns = |ready: &[u64]| {
+            let mut last = [None; 2];
+            let turn = |ms: &u64| {
+                let at = free_turn(last, start + Duration::from_millis(*ms));
+                last = [last[1], Some(at)];
+                (at - start).as_millis() as u64
+            };
+            ready.iter().map(turn).collect::<Vec<_>>()
+        };
+        // Two at once, the others one by one; and two at once again some time later.
+        assert_eq!(turns(&[0, 0, 0, 0, 5000, 5000]), [0, 0, 1200, 1800, 5000, 5000]);
+        // None is one too many, wherever in one of Exa's seconds they start, and though every
+        // other one is longer on its way.
+        let ready = [0, 0, 0, 0, 0, 0, 3300, 3300, 6000, 6000, 7900];
+        for (from, late) in (1000..2000).flat_map(|from| [(from, 0), (from, 200)]) {
+            let come = |(i, at): (usize, &u64)| from + at + late * (i as u64 % 2);
+            assert_eq!(too_many(&turns(&ready).iter().enumerate().map(come).collect::<Vec<_>>()), 0, "{from} {late}");
+        }
+        // All at once, they would be.
+        assert_eq!(too_many(&[1000; 6]), 4);
+    }
+
+    /// A search without a key at an Exa that turns the first `times` calls down as too many, to
+    /// come again in `secs`: what came of it, and how many calls it took.
+    fn turned_down(times: usize, secs: u64) -> (Result<String, WebFail>, usize) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let made = calls.clone();
+        let (port, _asked) = answer(move |got| {
+            if got.contains("notifications/initialized") {
+                return http("202 Accepted", "");
+            }
+            if !got.contains("tools/call") {
+                return http("200 OK\r\nMcp-Session-Id: s", r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+            }
+            if made.fetch_add(1, Ordering::SeqCst) < times {
+                let said = r#"{"jsonrpc":"2.0","error":{"code":-32000,"message":"rate limit"},"id":null}"#;
+                return http(&format!("429 Too Many Requests\r\nRetry-After: {secs}"), said);
+            }
+            http("200 OK", r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"found"}]}}"#)
+        });
+        *STAND_IN.locked() = Some(format!("http://127.0.0.1:{port}/mcp"));
+        let came = tauri::async_runtime::block_on(exa_tool("", "web_search_advanced_exa", json!({}), "搜索"));
+        (*STAND_IN.locked(), *EXA_SESSION.locked()) = (None, None);
+        (came, calls.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn too_many_for_a_moment_goes_again_and_too_many_for_the_day_does_not() {
+        let _alone = ONE_AT_A_TIME.locked();
+        assert_eq!(turned_down(1, 1), (Ok("found".into()), 2));
+        let (came, calls) = turned_down(usize::MAX, 1);
+        assert!(came.is_err_and(|e| e.said.contains("太频繁") && e.kind == "status 429") && calls == 2);
+        let (came, calls) = turned_down(usize::MAX, 40_000);
+        assert!(came.is_err_and(|e| e.said.contains("今天用完了")) && calls == 1);
+    }
 
     #[test]
     fn exa_reply_is_the_one_for_the_request() {
@@ -741,9 +950,10 @@ mod tests {
     #[test]
     fn search_arguments_left_out() {
         let a = Ask::from(&json!({ "query": " 天气 " }), false);
-        assert_eq!((a.query.as_str(), a.mode, a.fresh, a.count), ("天气", "auto", true, 10));
+        assert_eq!((a.query.as_str(), a.mode, a.fresh, a.count), ("天气", "auto", false, 10));
         let a = Ask::from(&json!({ "query": "q", "mode": "lite" }), false);
         assert_eq!((a.mode, a.fresh), ("lite", false));
+        assert!(Ask::from(&json!({ "query": "q", "fresh": "true" }), false).fresh);
         let a = Ask::from(&json!({ "query": "q", "mode": "lite", "fresh": true }), false);
         assert_eq!((a.mode, a.fresh), ("auto", true));
         let a = Ask::from(&json!({ "query": "q", "mode": "deep", "count": "50", "fresh": "false" }), false);
@@ -804,7 +1014,7 @@ mod tests {
         assert_eq!(later.sources.iter().map(|s| s.n).collect::<Vec<_>>(), [3, 2]);
         // Another chat starts over, and one that is over gives out none.
         seen_open(71);
-        assert_eq!(number(71, "https://c.com/3"), Some(1));
+        assert_eq!(number(71, "https://c.com/3", ""), Some(1));
         assert!(found(&["https://a.com/1"]).sources.is_empty());
     }
 

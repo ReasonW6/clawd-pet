@@ -2865,37 +2865,38 @@ input.wide,
   }
 }
 
+/* The chat's button that sends (style.css), as high as the box beside it. */
 .memory-ask button.icon {
   justify-self: end;
   width: 34px;
   height: 34px;
-  border: 2px solid var(--ink);
-  border-radius: 50%;
-  background: var(--card);
-  color: var(--ink);
-}
-
-/* Something to send: the button says it can. */
-.memory-ask.ready button.icon,
-.memory-ask button.icon:hover:not(:disabled) {
-  background: var(--clawd);
+  border-radius: 10px;
+  background: #e8c3b1;
   color: #fff;
+  transition: background 0.15s;
 }
 
-.memory-ask.busy button.icon {
+/* Something to send. */
+.memory-ask.ready button.icon {
+  background: #c6613f;
+}
+
+.memory-ask.ready button.icon:hover {
+  background: #b35435;
+}
+
+.memory-ask button.icon:disabled {
   opacity: 1;
-  border-color: var(--clawd);
-  color: var(--clawd);
 }
 
-.memory-ask.busy button.icon .pix {
-  animation: rise 0.8s ease-in-out infinite alternate;
-}
-
-@keyframes rise {
-  to {
-    transform: translateY(-2px);
-  }
+.memory-ask button.icon svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2911,8 +2912,7 @@ input.wide,
   .flash,
   .memory-notice,
   .memory-dots i,
-  .memory-ask.busy input,
-  .memory-ask.busy button.icon .pix {
+  .memory-ask.busy input {
     animation: none;
   }
 }

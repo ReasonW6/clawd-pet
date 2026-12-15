@@ -290,8 +290,8 @@ pub struct Facts<'a> {
     pub now: &'a str,
     /// What memory.rs gives it to remember, empty with memory off.
     pub memory: &'a str,
-    /// How long they have known each other: which day of it this is, and how many chats
-    /// there were; none with memory off.
+    /// How long they have known each other: which day of it this is, and which chat; none with
+    /// memory off.
     pub known: Option<(i64, u32)>,
     /// What happened today before the chat, in words; empty for nothing (or memory off).
     pub today: &'a str,
@@ -490,7 +490,7 @@ mod tests {
         // tells them apart.
         let (a, b) = (of("- 养猫", (3, 5), "", ""), of("- 养猫", (3, 6), "和你聊了 1 次天", "在忙啥？"));
         assert_eq!(a.lasting, b.lasting);
-        assert!(b.chat.contains("12 月 4 日") && b.chat.contains("聊过 6 次天") && b.chat.contains("在忙啥？"));
+        assert!(b.chat.contains("12 月 4 日") && b.chat.contains("这是第 6 次聊天") && b.chat.contains("在忙啥？"));
         assert!(!a.lasting.contains("12 月 4 日") && !a.lasting.contains("认识第"));
         // Something new remembered: everything before it is as it was.
         let c = of("- 养狗", (3, 5), "", "");
@@ -528,6 +528,7 @@ mod tests {
             "today",
             "opener",
             "links",
+            "pages",
             "toolLook",
             "toolSearch",
             "toolFetch",
@@ -540,14 +541,21 @@ mod tests {
             "reflectAlone",
             "change",
             "dream",
+            "dreamPortrait",
+            "portrait",
+            "portraitMine",
+            "notesListed",
+            "notesFresh",
             "shorten",
+            "shortened",
+            "filesGiven",
         ];
         let keys: Vec<&str> = parsed().iter().map(|p| p.key.as_str()).collect();
         assert_eq!(keys.iter().collect::<BTreeSet<_>>(), USED.iter().collect::<BTreeSet<_>>());
         assert_eq!(keys.len(), USED.len());
         assert!(parsed().iter().all(|p| !p.text.trim().is_empty() && !p.name.is_empty() && !p.when.is_empty()));
         // The pet's own aren't shown as the chat's.
-        assert!(prompts().iter().all(|p| p.group != INNER) && prompts().len() + 6 == parsed().len());
+        assert!(prompts().iter().all(|p| p.group != INNER) && prompts().len() + 13 == parsed().len());
         assert!(inner("shorten").contains("{字数}") && inner("reflect").contains("{笔记}"));
         assert!(["{日期}", "{打开的}", "{笔记}"].iter().all(|k| inner("change").contains(k)));
     }

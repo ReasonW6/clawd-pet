@@ -9,7 +9,7 @@
 //! can't take images), "web-start" then "web-done" or "web-fail"
 //! for each time it goes online (`Speaker::web`; speaker.rs tells what they carry), "sources"
 //! (the pages it found or read, by the numbers the reply points at them with: `exa::Source`;
-//! sent just before the "web-done" of the search or the reading they are from),
+//! sent just before the "web-done" of the search or the reading they are from, with its number),
 //! "recall" (text is the notes it reads), "setting" (text says what changed), "file" (the name
 //! of the one it reads; "file-fail" if that failed), "claude-ask" (where to open Claude is up to
 //! the user, text has what for: `answer_claude`), "claude" (it is open, where is in `end`;
@@ -20,7 +20,8 @@
 //! said: `Again`, `Going`);
 //! "asked-tail" (what goes after the question from then on, once a search turned down took
 //! the line about links out; `Turn::tail`), "shorten" (the chat is too long for the model;
-//! shorten.rs) then, once that got an answer, "short" (text is the chat to go on with),
+//! shorten.rs) then, once that got an answer, "short" (the chat to go on with, and how many of
+//! its messages, the latest, are the chat's own: `shorten::Short`),
 //! "done" (text "refused" when the model declined) or "error".
 //!
 //! Two wire formats cover the providers: OpenAI's chat completions, which most of them
@@ -31,6 +32,10 @@
 //! (`Search`), or a search tool the pet runs itself through Exa (`exa_search`), with
 //! one for reading the pages it found (`exa_fetch`). Files the user gives go along with their
 //! message (files.rs); work on the user's files goes to Claude Code (handoff.rs).
+//!
+//! What the tools gave is in the turn they ran in and no further, or every message after it
+//! would carry all of it along. What it can be had again by stays: the addresses of the pages a
+//! reply used (`Turn::pages`), the paths of the files.
 
 mod brief;
 mod exa;
@@ -41,30 +46,28 @@ mod office;
 pub mod pictures;
 mod prompts;
 mod providers;
+mod run;
 mod shorten;
 mod speaker;
 mod target;
+mod thought;
 mod tools;
 pub mod usage;
 mod wire;
 use crate::config::AiConfig;
-use crate::handoff::{self, End, Way};
 use crate::lock::Locked;
 use crate::log::OrLog;
-use crate::screen;
-use base64::Engine;
-use exa::{
-    exa_fetch, exa_search, links_in, norm, seen_add, seen_has, seen_open, Ask, WebFail, ENOUGH, EXA_CALLS_FREE, EXA_CALLS_KEY, EXA_KEY_URL,
-    MAX_DEEP, MAX_PAGES, PAGE_CHARS, SEARCH_CHARS, TURN_CHARS, TURN_FLOOR,
-};
+use exa::{links_in, seen_add, seen_open, EXA_KEY_URL};
 use fail::{describe, explain, net, passing, refuses_tools, rejects_images, rejects_search, status, too_long, Fail};
 pub use prompts::{fill, inner, part, persona_prompt, prompts, Persona, PromptPart, System, PERSONAS};
 use prompts::{system_prompt, Facts, Sight, Web};
 pub use providers::{Provider, PROVIDERS};
 use providers::{Search, Wire};
+pub use run::answer_claude;
+use run::{Spent, MAX_SHOTS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use shorten::{halve_results, shorten};
+use shorten::{halve_results, shorten, Short};
 use speaker::Speaker;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,19 +75,15 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 pub use target::key_address;
 use target::{client, target, Target};
-use tauri::{AppHandle, Emitter, Manager};
-use tools::{has_link, opens_pages, Kit, CLAUDE_TOOL, FETCH_TOOL, FILE_TOOL, MAX_NOTES, MEMORY_TOOL, SEARCH_TOOL, SETTING_TOOL, TOOL};
+use tauri::{AppHandle, Emitter};
+use tools::{has_link, opens_pages, Kit};
 use wire::{send, Round};
-
-/// Settings one turn may change.
-const MAX_SETTINGS: usize = 3;
 
 /// Times a chat is put shorter for one turn.
 const MAX_SHORTENED: usize = 3;
 
-/// Rounds of tool calls in one turn, and screenshots among them.
+/// Rounds of tool calls in one turn.
 const MAX_ROUNDS: usize = 8;
-const MAX_SHOTS: usize = 2;
 
 /// One message of the conversation so far.
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -106,6 +105,14 @@ pub struct Turn {
     /// something the user said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) quotes: Vec<String>,
+    /// Of a reply: the pages it points at or read, by the numbers they have in the chat. The
+    /// user's next message tells what they are (`brief::new_pages`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pages: Vec<usize>,
+    /// Files that went with messages put shorter into this one, by number: not sent along any
+    /// more, but still to be read with the tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) gave: Vec<u64>,
 }
 
 impl Turn {
@@ -118,7 +125,7 @@ impl Turn {
 
 /// Whether the user gave any files in the chat: like a screenshot, not something to let out.
 fn gave_files(history: &[Turn]) -> bool {
-    history.iter().any(|h| !h.files.is_empty())
+    history.iter().any(|h| !h.files.is_empty() || !h.gave.is_empty())
 }
 
 /// Has the words in the pictures the user gave ready, for a model that takes none
@@ -187,12 +194,6 @@ fn emit(app: &AppHandle, id: u64, kind: &str, text: impl Serialize) {
     if !stopped(id) {
         app.emit_to("main", "ai", json!({ "id": id, "kind": kind, "text": text })).or_log("emit ai");
     }
-}
-
-async fn look(eye: &Eye) -> Result<String, String> {
-    let (hwnd, x, y) = (eye.hwnd, eye.x, eye.y);
-    let jpeg = tauri::async_runtime::spawn_blocking(move || screen::capture(hwnd, x, y)).await.map_err(|e| e.to_string())??;
-    Ok(base64::engine::general_purpose::STANDARD.encode(jpeg))
 }
 
 const SHOT_SENT: &str = "截好了，图在下一条消息里。";
@@ -353,11 +354,15 @@ impl<'a> Again<'a> {
         let secs = took.as_secs();
         crate::log::error(format_args!("chat, trying again ({}/{}) after {secs} s: {}", self.done, self.most, crate::log::outside(why)));
         emit(self.app, self.id, "retry", json!({ "n": self.done, "of": self.most, "why": why, "secs": secs }));
-        let ms = if cfg!(test) { ms / 100 } else { ms };
-        let nap = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(Duration::from_millis(ms)));
-        nap.await.or_log("wait to ask again");
+        nap(Duration::from_millis(ms)).await;
         !stopped(self.id)
     }
+}
+
+/// Waits for `time`; a test, for a hundredth of it.
+async fn nap(time: Duration) {
+    let time = if cfg!(test) { time / 100 } else { time };
+    tauri::async_runtime::spawn_blocking(move || std::thread::sleep(time)).await.or_log("wait to ask again");
 }
 
 /// A turn as far as it got: what goes to the model next, and what it used of its limits. Kept
@@ -372,12 +377,9 @@ struct Going {
     /// Where screenshots are.
     slots: Vec<Slot>,
     shots: usize,
-    /// The web tools: searches and pages read together, deep searches, pages, and the
-    /// characters they gave the model.
-    calls: u32,
-    deeps: u32,
-    pages: u32,
-    used: usize,
+    /// What the web tools used, and how many times they went out, for or with nothing.
+    web: Spent,
+    errands: u32,
     settings: usize,
     /// Characters of files read, and whether work went to Claude, or would have.
     read: usize,
@@ -414,6 +416,12 @@ impl Going {
     fn started(&self) -> bool {
         self.ran || !self.half.trim().is_empty()
     }
+
+    /// Whether what it said may come from outside: its tools looked at the screen, went online
+    /// or read a file, or it was so already (`outside`).
+    fn went_outside(&self) -> bool {
+        self.outside || self.shots > 0 || self.web.calls > 0 || self.read > 0
+    }
 }
 
 /// The latest turn that went wrong after it had started: the chat it was in, the model it went
@@ -432,23 +440,35 @@ fn go_on(half: &str) -> Vec<Value> {
     vec![json!({ "role": "assistant", "content": half }), json!({ "role": "user", "content": inner("carryOn") })]
 }
 
+/// A turn to answer and what with, the same for all its rounds.
+struct Job<'a> {
+    app: &'a AppHandle,
+    /// The number of the answer.
+    id: u64,
+    /// The number of the chat, whose pages and files it may open.
+    chat: u64,
+    t: &'a Target,
+    system: &'a System,
+    history: &'a [Turn],
+    /// Where the pet is, with the screenshot tool on.
+    eye: Option<&'a Eye>,
+    /// The chat looked at the screen in an earlier turn, or has files in it.
+    looked: bool,
+    /// The Exa key, with the pet's own search on (empty: the free way).
+    exa: Option<&'a str>,
+    /// The tools it starts with.
+    kit: Kit,
+    /// Times in a row a request is sent again by itself.
+    retries: u32,
+}
+
 /// `send` for a round of the chat's turn, again by itself while what goes wrong may pass. A
 /// round that said nothing at all and called no tool counts as gone wrong. Only the round goes
 /// out again: what tools ran before it stays done, and what it had said goes into `half`, for
 /// the model to go on from.
-#[allow(clippy::too_many_arguments)]
-async fn send_again(
-    app: &AppHandle,
-    retries: u32,
-    t: &Target,
-    system: &System,
-    msgs: &[Value],
-    kit: Kit,
-    last: bool,
-    out: &mut Speaker<'_>,
-    half: &mut String,
-) -> Result<Round, Fail> {
-    let mut again = Again::new(app, out.id, retries);
+async fn send_again(job: &Job<'_>, msgs: &[Value], kit: Kit, last: bool, out: &mut Speaker<'_>, half: &mut String) -> Result<Round, Fail> {
+    let Job { t, system, .. } = *job;
+    let mut again = Again::new(job.app, out.id, job.retries);
     loop {
         let started = Instant::now();
         let more = go_on(half);
@@ -499,104 +519,57 @@ struct Ended {
     outside: bool,
 }
 
-/// Answers one turn.
-/// `exa` is the Exa key when the pet's own search is on (empty: the free way); `chat`,
-/// the number of the chat, whose pages it may open (`SEEN`); `looked`, that the chat
-/// looked at the screen in an earlier turn, or has files in it.
-/// `links`: the provider may open links this turn (see `Kit::links`).
-/// `memory`: it gets the tool for reading what it remembers. `basic`: see `Kit::basic`.
-/// `retries`: how many times in a row a request is sent again (`send_again`).
-/// `going`: how far it got before it went wrong, and from then on how far it gets; from the
-/// start with none, after what it said already (`carry`), if anything. `out` has said that.
-#[allow(clippy::too_many_arguments)]
-async fn converse(
-    app: &AppHandle,
-    id: u64,
-    chat: u64,
-    t: &Target,
-    system: &System,
-    history: &[Turn],
-    eye: Option<&Eye>,
-    looked: bool,
-    exa: Option<&str>,
-    search: bool,
-    links: bool,
-    memory: bool,
-    basic: bool,
-    retries: u32,
-    going: &mut Option<Going>,
-    carry: &str,
-    out: &mut Speaker<'_>,
-) -> Result<Ended, Fail> {
+/// Answers one turn. `going`: how far it got before it went wrong, and from then on how far it
+/// gets; from the start with none, after what it said already (`carry`), if anything. `out` has
+/// said that.
+async fn converse(job: &Job<'_>, going: &mut Option<Going>, carry: &str, out: &mut Speaker<'_>) -> Result<Ended, Fail> {
+    let Job { app, id, t, history, mut kit, .. } = *job;
     let mut sees = !knows(&NO_IMAGES, &t.key());
     if !sees {
         recognise(history).await;
     }
-    let Going {
-        msgs,
-        chat_len,
-        pictured,
-        slots,
-        shots,
-        calls,
-        deeps,
-        pages,
-        used,
-        settings,
-        read,
-        handed,
-        seen,
-        ran,
-        round: at,
-        half,
-        outside: earlier,
-        ..
-    } = going.get_or_insert_with(|| Going::new(chat_messages(t.wire, history, sees), carry));
-    let chat_len = *chat_len;
-    let max_calls = if exa.is_some_and(str::is_empty) { EXA_CALLS_FREE } else { EXA_CALLS_KEY };
+    let g = going.get_or_insert_with(|| Going::new(chat_messages(t, job.chat, history, sees), carry));
     // The chat's first request, as its usage is counted: nothing of this chat is cached yet.
     let first = !history.iter().any(|h| h.role == "assistant");
-    out.kind = if first && *at == 0 { usage::Kind::First } else { usage::Kind::Chat };
-    let deep = exa.is_some_and(|k| !k.is_empty());
-    let mut kit = Kit { shot: eye.is_some(), exa: exa.is_some(), deep, search, links: search && links, basic, memory };
+    out.kind = if first && g.round == 0 { usage::Kind::First } else { usage::Kind::Chat };
     // A model that turns tools down turns the provider's search down too where that is
     // a tool, often without naming the search (OpenRouter, Zhipu): with no tool of ours
     // to blame, the search goes.
+    let search = kit.search;
     let search_is_tool = !matches!(t.search, Search::Body(_));
     // A provider search that opens pages by itself (DeepSeek's, with thinking on) could
     // open one carrying what a screenshot showed, so it goes for the rest of the turn
     // once the model has looked.
-    let search_opens_pages = opens_pages(t.search);
-    if *shots > 0 {
+    if g.shots > 0 {
         kit.links = false;
-        kit.search &= !search_opens_pages;
+        kit.search &= !opens_pages(t.search);
     }
-    for n in *at..MAX_ROUNDS {
-        *at = n;
+    for n in g.round..MAX_ROUNDS {
+        g.round = n;
         // Closed while a tool ran: nothing more goes out, a screenshot least of all.
         if stopped(id) {
             return Err(Fail::Stopped);
         }
         let last = n + 1 == MAX_ROUNDS;
-        let mut sent = send_again(app, retries, t, system, msgs, kit, last, out, half).await;
+        let mut sent = send_again(job, &g.msgs, kit, last, out, &mut g.half).await;
         // Too much for the model with what its tools gave it: less of that. The chat itself
         // being too long is up to `start`.
-        while sent.as_ref().is_err_and(too_long) && halve_results(&mut msgs[chat_len..]) {
+        while sent.as_ref().is_err_and(too_long) && halve_results(&mut g.msgs[g.chat_len..]) {
             out.unsay();
-            sent = send_again(app, retries, t, system, msgs, kit, last, out, half).await;
+            sent = send_again(job, &g.msgs, kit, last, out, &mut g.half).await;
         }
         // Still too long after tools ran: starting the turn over with the chat put shorter
         // (`start`) would run them again (another screenshot, the same settings again, the
         // searches counted afresh), and wouldn't help a gateway that turns the request down
         // for its size. So it ends here: without the screenshots, and no more tools.
-        if *ran && sent.as_ref().is_err_and(too_long) {
+        if g.ran && sent.as_ref().is_err_and(too_long) {
             out.unsay();
-            if !slots.is_empty() {
-                drop_shots(slots, msgs, TOO_BIG);
+            if !g.slots.is_empty() {
+                drop_shots(&mut g.slots, &mut g.msgs, TOO_BIG);
                 // No more of them this turn.
-                *shots = MAX_SHOTS;
+                g.shots = MAX_SHOTS;
             }
-            sent = send_again(app, retries, t, system, msgs, kit, true, out, half).await.map_err(no_restart);
+            sent = send_again(job, &g.msgs, kit, true, out, &mut g.half).await.map_err(no_restart);
         }
         let round = match sent {
             // Turned down with the search on: that goes first, the screenshot tool after.
@@ -621,7 +594,7 @@ async fn converse(
                     && refuses_tools(&f, &t.model) =>
             {
                 let without = Kit { search: false, links: false, ..kit };
-                match send_again(app, retries, t, system, msgs, without, last, out, half).await {
+                match send_again(job, &g.msgs, without, last, out, &mut g.half).await {
                     Ok(round) => {
                         remember(&NO_SEARCH, t.key());
                         kit = without;
@@ -633,20 +606,19 @@ async fn converse(
             }
             Err(f) if kit.own() && n == 0 && refuses_tools(&f, &t.model) => return Err(Fail::NoTools),
             // A model that doesn't take images, by what it says: tell it so and try again.
-            Err(f) if (*pictured || !slots.is_empty()) && !*seen && rejects_images(&f) => {
-                if std::mem::take(pictured) {
+            Err(f) if (g.pictured || !g.slots.is_empty()) && !g.seen && rejects_images(&f) => {
+                if std::mem::take(&mut g.pictured) {
                     recognise(history).await;
-                    msgs.splice(..chat_len, chat_messages(t.wire, history, false));
+                    g.msgs.splice(..g.chat_len, chat_messages(t, job.chat, history, false));
                 }
-                if !slots.is_empty() {
-                    drop_shots(slots, msgs, BLIND);
+                if !g.slots.is_empty() {
+                    drop_shots(&mut g.slots, &mut g.msgs, BLIND);
                     emit(app, id, "blind", "");
                 }
                 // Once tools have run, not to be started over.
-                let round =
-                    send_again(app, retries, t, system, msgs, kit, last, out, half)
-                        .await
-                        .map_err(|f| if *ran { no_restart(f) } else { f })?;
+                let ran = g.ran;
+                let round = send_again(job, &g.msgs, kit, last, out, &mut g.half).await;
+                let round = round.map_err(|f| if ran { no_restart(f) } else { f })?;
                 // That was it: no more pictures for this model.
                 remember(&NO_IMAGES, t.key());
                 sees = false;
@@ -655,11 +627,11 @@ async fn converse(
             r => r?,
         };
         // Gone on from where it broke off, that is part of the turn now.
-        msgs.extend(go_on(&std::mem::take(half)));
+        g.msgs.extend(go_on(&std::mem::take(&mut g.half)));
         out.kept = None;
         // Any round after this one has this one's request to go by.
         out.kind = usage::Kind::Chat;
-        *seen |= *pictured || !slots.is_empty();
+        g.seen |= g.pictured || !g.slots.is_empty();
         // The provider's search, that is: Exa's searches are the pet's own, and say
         // nothing about what the model's provider takes.
         if search && out.online {
@@ -668,306 +640,27 @@ async fn converse(
         // Searching ran out of steps on the provider's side: the reply so far goes back
         // as it is, and the provider carries on from there.
         if round.paused && round.calls.is_empty() && !last {
-            msgs.push(round.assistant);
+            g.msgs.push(round.assistant);
             continue;
         }
         if round.calls.is_empty() {
             if round.refused && !round.wrote {
                 out.say("这个我不太方便聊～");
             }
-            let outside = out.online || *earlier || *shots > 0 || *calls > 0 || *read > 0 || gave_files(history);
+            thought::keep(t, job.chat, &out.said, round.assistant[thought::FIELD].as_str());
+            let outside = out.online || g.went_outside() || gave_files(history);
             return Ok(Ended { refused: round.refused, outside });
         }
-        msgs.push(round.assistant);
-        let mut results = Vec::new();
-        for call in round.calls {
-            if stopped(id) {
-                return Err(Fail::Stopped);
-            }
-            let r = match (call.name.as_str(), eye, exa) {
-                (TOOL, Some(_), _) if !sees => Err(BLIND.into()),
-                (TOOL, _, _) if *shots >= MAX_SHOTS => Err("这一轮已经看过屏幕了，直接回答吧".into()),
-                (TOOL, Some(eye), _) => {
-                    *shots += 1;
-                    // Nothing opens a link after this in the turn.
-                    kit.links = false;
-                    if search_opens_pages && kit.search {
-                        kit.search = false;
-                        // Without the search, its earlier steps in this turn go too: they
-                        // name tools the request no longer has.
-                        for m in msgs.iter_mut() {
-                            if let Some(o) = m.as_object_mut() {
-                                o.remove("server_tool_calls");
-                            }
-                        }
-                    }
-                    emit(app, id, "look", "");
-                    let shot = look(eye).await;
-                    match &shot {
-                        Ok(jpeg) => emit(app, id, "look-shot", files::keep_shot(chat, jpeg)),
-                        Err(_) => emit(app, id, "look-fail", ""),
-                    }
-                    shot.map(Output::Shot)
-                }
-                (TOOL, None, _) => Err("用户没让你看屏幕".into()),
-                (SEARCH_TOOL, _, Some(key)) => {
-                    let ask = Ask::from(&call.input, kit.deep);
-                    if ask.query.is_empty() {
-                        Err("搜索词是空的，写上要搜什么再搜".into())
-                    } else if *calls >= max_calls {
-                        Err("这一轮已经查了好几次了，用查到的回答吧".into())
-                    } else if ask.deep() && *deeps >= MAX_DEEP {
-                        Err(format!("这一轮已经用了 {MAX_DEEP} 次 deep 了，换 auto 搜，或者用查到的回答吧"))
-                    } else if TURN_CHARS.saturating_sub(*used) < TURN_FLOOR {
-                        Err(ENOUGH.into())
-                    } else {
-                        out.going_online("search", &[&ask.query]);
-                        let started = Instant::now();
-                        let r = exa_search(key, chat, &ask, SEARCH_CHARS.min(TURN_CHARS.saturating_sub(*used))).await;
-                        // What it found first, for the search to show as done with it.
-                        if let Ok(found) = &r {
-                            out.web("sources", &found.sources);
-                        }
-                        web_over(out, "search", started, r.as_ref().err());
-                        // Only a search that came back counts toward the limits.
-                        r.map_err(|f| f.said).map(|found| {
-                            *calls += 1;
-                            *deeps += u32::from(ask.deep());
-                            *used += found.text.chars().count();
-                            seen_add(chat, found.urls, found.sure);
-                            Output::Text(found.text)
-                        })
-                    }
-                }
-                (FETCH_TOOL, _, Some(key)) => {
-                    let asked: Vec<&str> = match &call.input["urls"] {
-                        Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
-                        Value::String(s) => vec![s.as_str()],
-                        _ => Vec::new(),
-                    };
-                    // Earlier in the chat, or in this turn.
-                    let looked = looked || *shots > 0;
-                    let mut open: Vec<String> = Vec::new();
-                    let mut shut: Vec<&str> = Vec::new();
-                    for u in asked {
-                        match norm(u).filter(|n| seen_has(chat, n, looked)) {
-                            Some(n) if !open.contains(&n) => open.push(n),
-                            Some(_) => {}
-                            None => shut.push(u),
-                        }
-                    }
-                    let pages_left = MAX_PAGES.saturating_sub(*pages);
-                    let room = pages_left.min(max_calls.saturating_sub(*calls)) as usize;
-                    // Which limit it is, for saying so.
-                    let full = if pages_left as usize == room { "能读的页数" } else { "能查的次数" };
-                    let refused = match shut.is_empty() {
-                        true => String::new(),
-                        false if looked => format!("这些网址打不开：{}。只能读搜索结果和用户消息里原样出现过的网址；看过屏幕或读过文件以后，读过的网页里提到的网址也不能读。想看就先搜。", shut.join("、")),
-                        false => format!("这些网址没在搜索结果、用户消息或读过的网页里原样出现过，不能打开：{}。想看就先搜。", shut.join("、")),
-                    };
-                    if open.is_empty() {
-                        Err(if refused.is_empty() { "没给要读的网址".into() } else { refused })
-                    } else if room == 0 {
-                        Err(format!("{refused}这一轮{full}用完了，用查到的回答吧"))
-                    } else if TURN_CHARS.saturating_sub(*used) < TURN_FLOOR {
-                        Err(format!("{refused}{ENOUGH}"))
-                    } else {
-                        let (take, left) = open.split_at(open.len().min(room));
-                        out.going_online("read", take);
-                        let each = PAGE_CHARS.min((TURN_CHARS.saturating_sub(*used)) / take.len());
-                        let started = Instant::now();
-                        let r = exa_fetch(key, chat, take, each).await;
-                        if let Ok((_, _, read)) = &r {
-                            out.web("sources", read);
-                        }
-                        web_over(out, "read", started, r.as_ref().err());
-                        match r {
-                            // Only the pages that came through count.
-                            Ok((text, urls, read)) => {
-                                let n = read.len() as u32;
-                                *pages += n;
-                                *calls += n;
-                                *used += text.chars().count();
-                                seen_add(chat, urls, false);
-                                let mut note = refused;
-                                if !left.is_empty() {
-                                    note += &format!("这一轮{full}到上限了，没读：{}。", left.join("、"));
-                                }
-                                Ok(Output::Text(if note.is_empty() { text } else { format!("（{note}）\n{text}") }))
-                            }
-                            Err(f) => Err(format!("{refused}{}", f.said)),
-                        }
-                    }
-                }
-                (SEARCH_TOOL | FETCH_TOOL, _, None) => Err("现在上不了网".into()),
-                (SETTING_TOOL | FILE_TOOL | CLAUDE_TOOL, _, _) if !basic => Err("现在用不了这个工具".into()),
-                (FILE_TOOL, _, _) if *read + files::PICTURE_CHARS > files::TURN_CHARS => Err("这一轮读得够多了，用读到的回答吧".into()),
-                (FILE_TOOL, _, _) => {
-                    let r = read_file(app, id, chat, history, &call.input, sees).await;
-                    *read += match &r {
-                        Ok(Output::Text(s)) => s.chars().count(),
-                        Ok(Output::Pictures(_, jpegs)) => jpegs.len() * files::PICTURE_CHARS,
-                        _ => 0,
-                    };
-                    r
-                }
-                (CLAUDE_TOOL, _, _) if *handed => Err("这一轮已经交给过 Claude 一次了".into()),
-                (CLAUDE_TOOL, _, _) => {
-                    // What it read may have put the task in its mouth: the user looks first.
-                    let wary = looked || *shots > 0 || *calls > 0 || *read > 0 || out.online || *earlier;
-                    let r = hand_over(app, id, &call.input, wary).await;
-                    *handed = r.is_ok();
-                    r.map(Output::Text)
-                }
-                (SETTING_TOOL, _, _) if *settings >= MAX_SETTINGS => Err("这一轮已经改了好几项了，接着回复吧".into()),
-                (SETTING_TOOL, _, _) => match crate::change_setting(app, call.input["key"].as_str().unwrap_or(""), &call.input["value"]) {
-                    Ok(Some(said)) => {
-                        *settings += 1;
-                        emit(app, id, "setting", &said);
-                        Ok(Output::Text(format!("改好了：{said}。之后按新的设置来。")))
-                    }
-                    Ok(None) => Ok(Output::Text("本来就是这样，没有变。".into())),
-                    Err(e) => Err(e),
-                },
-                (MEMORY_TOOL, _, _) if !memory => Err("现在读不了记忆".into()),
-                (MEMORY_TOOL, _, _) => {
-                    let names: Vec<&str> = match &call.input["names"] {
-                        Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
-                        Value::String(s) => vec![s.as_str()],
-                        _ => Vec::new(),
-                    };
-                    match names.len() {
-                        0 => Err("没给要读的笔记名字，照目录里写的给".into()),
-                        n if n > MAX_NOTES => Err(format!("一次最多读 {MAX_NOTES} 条笔记")),
-                        _ => {
-                            emit(app, id, "recall", &names);
-                            Ok(Output::Text(crate::memory::read(&names)))
-                        }
-                    }
-                }
-                (name, _, _) => Err(format!("没有 {name} 这个工具")),
-            };
-            results.push((call.id, r));
-        }
-        slots.extend(push_results(t.wire, msgs, results));
-        *ran = true;
-        *at = n + 1;
+        g.msgs.push(round.assistant);
+        let results = g.run(job, &mut kit, sees, round.calls, out).await?;
+        let slots = push_results(t.wire, &mut g.msgs, results);
+        g.slots.extend(slots);
+        g.ran = true;
+        g.round = n + 1;
         out.newline = out.wrote;
         emit(app, id, "round", "");
     }
     Ok(Ended { refused: false, outside: true })
-}
-
-/// One of Exa's tools came back, or (`failed`) didn't: how long it took goes into the log with
-/// what kind of thing went wrong, to tell a slow search from a slow model. Only the kind: what
-/// Exa said may carry the address or the search words.
-fn web_over(out: &Speaker<'_>, how: &str, started: Instant, failed: Option<&WebFail>) {
-    if let Some(f) = failed {
-        crate::log::error(format_args!("exa {how} after {} s: {}", started.elapsed().as_secs(), f.kind));
-    }
-    out.web(if failed.is_none() { "web-done" } else { "web-fail" }, how);
-}
-
-/// What `FILE_TOOL` gives back, of the files that went with the messages in `history`. `sees`:
-/// the model takes pictures.
-async fn read_file(app: &AppHandle, id: u64, chat: u64, history: &[Turn], input: &Value, sees: bool) -> Result<Output, String> {
-    let path = input["path"].as_str().unwrap_or("").trim().to_owned();
-    if path.is_empty() {
-        return Err("没写要读哪个文件，path 写完整路径".into());
-    }
-    let from = match &input["offset"] {
-        Value::String(s) => s.trim().parse().unwrap_or(0),
-        n => n.as_u64().unwrap_or(0) as usize,
-    };
-    emit(app, id, "file", path.rsplit(['\\', '/']).next().unwrap_or(&path));
-    let asked = path.clone();
-    let given: Vec<u64> = history.iter().flat_map(|h| h.files.iter().copied()).collect();
-    let content = match tauri::async_runtime::spawn_blocking(move || files::read(chat, &given, &asked, from, sees)).await {
-        Ok(content) => content,
-        Err(e) => Err(e.to_string()),
-    };
-    if content.is_err() {
-        emit(app, id, "file-fail", "");
-    }
-    let content = content?;
-    let said = files::tell(&path, &content, files::READ_CHARS);
-    Ok(match content {
-        files::Content::Pictures { jpegs, .. } => Output::Pictures(said, jpegs),
-        _ => Output::Text(said),
-    })
-}
-
-/// The answer whose turn waits for the user to say where to open Claude, and where to tell it:
-/// None for nowhere.
-type Asked = (u64, tauri::async_runtime::Sender<Option<End>>);
-static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
-
-/// What the user said of opening Claude for answer `id` ("claude-ask"): where, or not at all.
-pub fn answer_claude(id: u64, end: Option<End>) {
-    if let Some((_, tell)) = ASKED.locked().take_if(|(asked, _)| *asked == id) {
-        // Fails only once the chat is closed, and then nobody waits for it any more.
-        tell.try_send(end).ok();
-    }
-}
-
-/// Hands the work in `input` over to Claude Code (`CLAUDE_TOOL`), or with none only opens it,
-/// once the user has said whether and where if that isn't clear. `wary`: the chat read something
-/// someone else wrote (a page, a file, the screen), so the user sees the task first wherever it
-/// goes. Gives back what became of it.
-async fn hand_over(app: &AppHandle, id: u64, input: &Value, wary: bool) -> Result<String, String> {
-    let task = input["task"].as_str().unwrap_or("").trim();
-    let bare = task.is_empty();
-    // Before the user is asked anything: the model can still put it right.
-    let work = if bare { None } else { Some(handoff::Work::new(task, input["folder"].as_str())?) };
-    let chosen = End::parse(&app.state::<crate::AppState>().config.locked().claude_end);
-    let way = tauri::async_runtime::spawn_blocking(move || handoff::way(chosen)).await.map_err(|e| e.to_string())?;
-    // Where it may go, and whether the user is asked: as the way to it says, or, settled as
-    // it is, only to look the task over (`check`).
-    let (ends, check) = match way {
-        Way::Nowhere => {
-            emit(app, id, "claude-fail", json!({ "why": "没找到 Claude", "bare": bare }));
-            return Err("这台电脑上没装 Claude 桌面版，也没装命令行版".into());
-        }
-        Way::To(end) if bare || !wary => (vec![end], None),
-        Way::To(end) => (vec![end], Some(true)),
-        Way::Ask(ends) => (ends, Some(false)),
-    };
-    let end = match check {
-        None => ends[0],
-        Some(check) => {
-            let (tell, mut told) = tauri::async_runtime::channel(1);
-            *ASKED.locked() = Some((id, tell));
-            emit(app, id, "claude-ask", json!({ "ends": ends, "task": task, "check": check }));
-            match told.recv().await.flatten() {
-                Some(end) => end,
-                None => {
-                    emit(app, id, "claude-no", json!({ "bare": bare }));
-                    return Ok(if bare {
-                        "用户选了不打开 Claude。"
-                    } else {
-                        "用户选了不打开 Claude，这件事没有交过去。"
-                    }
-                    .into());
-                }
-            }
-        }
-    };
-    let Some(work) = work else {
-        tauri::async_runtime::spawn_blocking(move || handoff::open(end)).await.or_log("open Claude");
-        emit(app, id, "claude", json!({ "end": end, "bare": true }));
-        return Ok(match end {
-            End::Desktop => "Claude 桌面版打开了，没有填任务。",
-            End::Cli => "打开了一个终端窗口，里面是 Claude Code，没有填任务。",
-        }
-        .into());
-    };
-    let in_folder = work.give(end);
-    emit(app, id, "claude", json!({ "end": end, "bare": false }));
-    let done = match end {
-        End::Desktop => "任务填进 Claude 桌面版的新会话了，用户在那边按发送才会开始。",
-        End::Cli => "打开了一个终端窗口，任务填进 Claude Code 了，用户在那边按回车才会开始。",
-    };
-    Ok(if in_folder { done.into() } else { format!("{done}给的文件夹不在，是在 Claude 默认的地方开的。") })
 }
 
 /// What a chat is answered with, the same for all of it.
@@ -981,32 +674,36 @@ pub struct Talk {
     pub now: String,
     /// What the pet said to start it, if it did.
     pub opener: String,
-    /// What memory.rs gives it to remember, empty with memory off: the notes listed by what
-    /// they are about, to read with `MEMORY_TOOL`, and all of them written out, for a model
-    /// without tools. How long they have known each other (which day of it, and chats so
-    /// far), and the day so far in words. All as they were when the chat started.
+    /// What memory.rs gives it to remember, empty with memory off: the notes, or, with too many
+    /// of them, what each is about, to read with `MEMORY_TOOL`; and all of them written out,
+    /// for a model without tools. How long they have known each other (which day of it, and
+    /// which chat this is), and the day so far in words. All as they were when the chat started.
     pub memory: String,
     pub memory_whole: String,
+    /// There is more to the notes than it is told: it gets the tool for reading them.
+    pub memory_more: bool,
     pub known: Option<(i64, u32)>,
     pub today: String,
 }
 
-/// What goes after the last message of `history` (brief.rs): for `start`, and for the front
-/// end to keep with the message. `clock`: the time, when it is worth saying again.
-/// `looked`: as for `start`.
-pub fn reminder(ai: &AiConfig, history: &[Turn], clock: &str, looked: bool) -> String {
+/// What goes after the last message of `history`, in chat number `chat` (brief.rs): for `start`,
+/// and for the front end to keep with the message. `clock`: the time, when it is worth saying
+/// again. `looked`: as for `start`.
+pub fn reminder(ai: &AiConfig, chat: u64, history: &[Turn], clock: &str, looked: bool) -> String {
     let looked = looked || gave_files(history);
     // Told only with the provider's search on (`Web::On` in `start`).
     let links = ai.search
         && !ai.exa
         && target(ai, &ai.provider, true).is_ok_and(|t| !knows(&NO_SEARCH, &t.key()) && opens_links(&t, history, looked));
-    brief::reminder(ai, clock, links)
+    let pages = exa::told(chat, &brief::new_pages(history));
+    brief::reminder(ai, clock, links, &brief::pages_note(&ai.prompts, &pages))
 }
 
 /// How a chat's latest answered turn went out, for going over the chat once it closes with
 /// the same start (memory.rs), which the provider has cached by then.
 #[derive(Clone)]
 pub struct Last {
+    chat: u64,
     system: System,
     /// The pet's own tools; the provider's search isn't among them, as going over a chat
     /// mustn't search.
@@ -1025,8 +722,8 @@ static LAST: Mutex<BTreeMap<u64, Last>> = Mutex::new(BTreeMap::new());
 /// so: the next one that has an answer goes by it too. The latest few.
 static WENT_OUT: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 
-fn keep_last(chat: u64, last: Last) {
-    let mut all = LAST.locked();
+fn keep_last(last: Last) {
+    let (mut all, chat) = (LAST.locked(), last.chat);
     let outside = all.get(&chat).is_some_and(|l| l.outside) || WENT_OUT.locked().remove(&chat);
     all.insert(chat, Last { outside: outside || last.outside, ..last });
     while all.len() > 4 {
@@ -1060,7 +757,7 @@ pub fn last_of(chat: u64) -> Option<Last> {
 /// not take the tools: it gets none. Gives back what it said.
 pub async fn ask_after(ai: &AiConfig, last: &Last, history: &[Turn], ask: &str) -> Result<String, String> {
     let t = target(ai, &ai.provider, true)?;
-    let mut msgs = chat_messages(t.wire, history, !knows(&NO_IMAGES, &t.key()));
+    let mut msgs = chat_messages(&t, last.chat, history, !knows(&NO_IMAGES, &t.key()));
     msgs.push(json!({ "role": "user", "content": ask }));
     let kit = if t.key() == last.model { last.kit } else { Kit::default() };
     let mut out = Speaker { kind: usage::Kind::Memory, ..Default::default() };
@@ -1075,10 +772,11 @@ pub async fn ask_after(ai: &AiConfig, last: &Last, history: &[Turn], ask: &str) 
     Ok(out.said)
 }
 
-/// The chat as the model gets it: each message with the files it came with and what goes after
-/// it. `sees`: the model takes pictures, no more of them than `files::MAX_PICTURES`, the latest
-/// first.
-fn chat_messages(wire: Wire, history: &[Turn], sees: bool) -> Vec<Value> {
+/// Chat number `chat` as the model gets it: each message with the files it came with and what
+/// goes after it, each reply with what the model thought before it where it wants that
+/// (thought.rs). `sees`: the model takes pictures, no more of them than `files::MAX_PICTURES`,
+/// the latest first.
+fn chat_messages(t: &Target, chat: u64, history: &[Turn], sees: bool) -> Vec<Value> {
     let mut room = files::MAX_PICTURES;
     let mut message = |h: &Turn| {
         let role = if h.role == "user" { "user" } else { "assistant" };
@@ -1089,9 +787,13 @@ fn chat_messages(wire: Wire, history: &[Turn], sees: bool) -> Vec<Value> {
         let parts: Vec<&str> = [h.text.as_str(), &files, &h.tail].into_iter().filter(|s| !s.is_empty()).collect();
         let text = h.quoted() + &parts.join("\n");
         if jpegs.is_empty() {
-            return Some(json!({ "role": role, "content": text }));
+            let mut msg = json!({ "role": role, "content": text });
+            if let Some(thinking) = (role == "assistant").then(|| thought::of(t, chat, &h.text)).flatten() {
+                msg[thought::FIELD] = thinking.into();
+            }
+            return Some(msg);
         }
-        let mut blocks: Vec<Value> = jpegs.iter().map(|jpeg| picture(wire, jpeg)).collect();
+        let mut blocks: Vec<Value> = jpegs.iter().map(|jpeg| picture(t.wire, jpeg)).collect();
         // Last, for the mark of where the cache ends (`mark_last_user`).
         blocks.push(json!({ "type": "text", "text": text }));
         Some(json!({ "role": role, "content": blocks }))
@@ -1153,6 +855,8 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                 let mut basic = !knows(&NO_TOOLS, &model);
                 let mut history = history;
                 let mut shortened = 0;
+                // How many of them, the latest, are still the chat's own (`Short::kept`).
+                let mut kept = history.len();
                 // From where it got to, if that is this answer and the model is still the one it
                 // was; otherwise from what it said, and nothing else.
                 let mut going =
@@ -1162,7 +866,15 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                     let tool_eye = if let Sight::Tool = sight { eye.as_ref() } else { None };
                     let exa = matches!(web, Web::Exa { .. }).then_some(exa_key.as_str());
                     let search = matches!(web, Web::On);
-                    let memory = basic && !talk.memory.trim().is_empty();
+                    let kit = Kit {
+                        shot: tool_eye.is_some(),
+                        exa: exa.is_some(),
+                        deep: exa.is_some_and(|k| !k.is_empty()),
+                        search,
+                        links: search && links,
+                        basic,
+                        memory: basic && talk.memory_more,
+                    };
                     let facts = Facts {
                         nickname: &talk.nickname,
                         birthday: &talk.birthday,
@@ -1181,11 +893,10 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                         .map(|g| (carry.len() - g.half.len(), false));
                     // Tools ran since it last said anything: what it says from here on is about those.
                     out.newline = out.wrote && going.as_ref().is_some_and(|g| g.half.trim().is_empty());
-                    let turn = converse(
-                        &app, id, chat, &t, &system, &history, tool_eye, looked, exa, search, links, memory, basic, ai.retries, &mut going,
-                        &carry, &mut out,
-                    );
-                    match turn.await {
+                    let retries = ai.retries;
+                    let job =
+                        Job { app: &app, id, chat, t: &t, system: &system, history: &history, eye: tool_eye, looked, exa, kit, retries };
+                    match converse(&job, &mut going, &carry, &mut out).await {
                         // Turned down for the search, or for offering the screenshot tool:
                         // once more without it. Each goes once, so this ends.
                         Err(Fail::NoSearch) => {
@@ -1227,7 +938,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                             let mut again = Again::new(&app, id, ai.retries);
                             let short = loop {
                                 let started = Instant::now();
-                                match shorten(&t, &history).await {
+                                match shorten(&t, chat, &history).await {
                                     Err(f) if passing(&f) && again.left() => {
                                         if !again.wait(&describe(f), started.elapsed()).await {
                                             break Err(Fail::Stopped);
@@ -1237,7 +948,10 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                                 }
                             };
                             match short {
-                                Ok(Some(short)) => history = short,
+                                Ok(Some(short)) => {
+                                    kept = kept.min(short.kept);
+                                    history = short.history;
+                                }
                                 Ok(None) => break Err(explain(f, &t)),
                                 Err(f) => break Err(explain(f, &t)),
                             }
@@ -1245,13 +959,12 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                         Ok(end) => {
                             // Only now does it take the place of what was said.
                             if shortened > 0 {
-                                emit(&app, id, "short", &history);
+                                emit(&app, id, "short", Short { history, kept });
                             }
                             // As the turn's first request went: the tools it began with (later
                             // rounds may have fewer), without the provider's search.
-                            let deep = exa.is_some_and(|k| !k.is_empty());
-                            let kit = Kit { shot: tool_eye.is_some(), exa: exa.is_some(), deep, basic, memory, ..Kit::default() };
-                            keep_last(chat, Last { system, kit, model: model.clone(), outside: end.outside });
+                            let kit = Kit { search: false, links: false, ..kit };
+                            keep_last(Last { chat, system, kit, model: model.clone(), outside: end.outside });
                             break Ok(end.refused);
                         }
                         Err(f) => {
@@ -1260,7 +973,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                             if let Some(g) = going.as_mut() {
                                 g.outside |= out.online;
                             }
-                            let far = going.as_ref().is_some_and(|g| g.outside || g.shots > 0 || g.calls > 0 || g.read > 0);
+                            let far = going.as_ref().is_some_and(Going::went_outside);
                             if far || out.online || search || gave_files(&history) {
                                 went_out(chat);
                             }
@@ -1384,6 +1097,8 @@ pub fn open_key_page(provider: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use super::tools::MEMORY_TOOL;
     use super::*;
     use crate::config::AiProfile;
     #[cfg(windows)]
@@ -1391,26 +1106,15 @@ mod tests {
 
     /// Answers requests on a port of its own with `reply`, given what was asked, and gives
     /// back the port and what each asked.
-    fn answer(reply: impl Fn(&str) -> String + Send + 'static) -> (u16, std::sync::mpsc::Receiver<String>) {
-        use std::io::{Read, Write};
+    pub(super) fn answer(reply: impl Fn(&str) -> String + Send + 'static) -> (u16, std::sync::mpsc::Receiver<String>) {
+        use std::io::Write;
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for s in listener.incoming() {
                 let mut s = s.unwrap();
-                let (mut got, mut buf) = (Vec::new(), [0u8; 65536]);
-                loop {
-                    let n = s.read(&mut buf).unwrap();
-                    got.extend_from_slice(&buf[..n]);
-                    let Some(head) = got.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
-                    let text = String::from_utf8_lossy(&got[..head]).to_lowercase();
-                    let len = text.split("content-length: ").nth(1).and_then(|l| l.lines().next()?.trim().parse().ok()).unwrap_or(0);
-                    if n == 0 || got.len() >= head + 4 + len {
-                        break;
-                    }
-                }
-                let got = String::from_utf8_lossy(&got).into_owned();
+                let got = request(&mut s);
                 s.write_all(reply(&got).as_bytes()).unwrap();
                 // The test may be done with it.
                 let _ = tx.send(got);
@@ -1419,18 +1123,40 @@ mod tests {
         (port, rx)
     }
 
-    fn http(status: &str, body: &str) -> String {
+    /// One request, all of it.
+    pub(super) fn request(s: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let (mut got, mut buf) = (Vec::new(), [0u8; 65536]);
+        loop {
+            let n = s.read(&mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            let Some(head) = got.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+            let text = String::from_utf8_lossy(&got[..head]).to_lowercase();
+            let len = text.split("content-length: ").nth(1).and_then(|l| l.lines().next()?.trim().parse().ok()).unwrap_or(0);
+            if n == 0 || got.len() >= head + 4 + len {
+                return String::from_utf8_lossy(&got).into_owned();
+            }
+        }
+    }
+
+    /// What a request has in it.
+    #[cfg(windows)]
+    pub(super) fn body(request: &str) -> Value {
+        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    pub(super) fn http(status: &str, body: &str) -> String {
         format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
     }
 
     /// A reply streamed the OpenAI way.
-    fn says(text: &str) -> String {
+    pub(super) fn says(text: &str) -> String {
         let delta = json!({ "choices": [{ "delta": { "content": text } }] });
         http("200 OK", &format!("data: {delta}\n\ndata: [DONE]\n\n"))
     }
 
     /// Settings with the provider of the user's own at `port`.
-    fn at(port: u16, reasoning: &str) -> AiConfig {
+    pub(super) fn at(port: u16, reasoning: &str) -> AiConfig {
         let id = "test-local";
         let custom = crate::config::CustomProvider { id: id.into(), name: "t".into(), kind: "custom".into() };
         let mut ai = AiConfig { provider: id.into(), custom_providers: vec![custom], ..Default::default() };
@@ -1506,7 +1232,7 @@ data: [DONE]
         )
     }
 
-    fn turns(texts: &[&str]) -> Vec<Turn> {
+    pub(super) fn turns(texts: &[&str]) -> Vec<Turn> {
         let role = |i| if i % 2 == 0 { "user" } else { "assistant" };
         texts.iter().enumerate().map(|(i, s)| Turn { role: role(i).into(), text: s.to_string(), ..Default::default() }).collect()
     }
@@ -1514,24 +1240,60 @@ data: [DONE]
     #[test]
     fn a_long_chat_is_put_shorter() {
         let t = target(&small_model(100_000, too_much), "test-local", true).unwrap();
-        let shorten = |texts: &[&str]| tauri::async_runtime::block_on(shorten(&t, &turns(texts)));
-        let texts = |chat: &[Turn]| chat.iter().map(|h| h.text.clone()).collect::<Vec<_>>();
+        let shorten = |texts: &[&str]| tauri::async_runtime::block_on(shorten(&t, 0, &turns(texts))).ok().flatten();
+        let texts = |short: &Short| short.history.iter().map(|h| h.text.clone()).collect::<Vec<_>>();
         // One message is most of it: in parts, as the whole doesn't fit either, and with what
         // was asked still there.
         let long = format!("帮我总结：{}就这些，谢谢", "很长的文章。".repeat(20_000));
-        let short = texts(&shorten(&[&long, "讲了螃蟹。", "第二段讲了什么？"]).ok().flatten().unwrap());
+        let short = shorten(&[&long, "讲了螃蟹。", "第二段讲了什么？"]).unwrap();
+        // Each of them is one of the chat's own still.
+        assert_eq!(short.kept, 3);
+        let short = texts(&short);
         assert_eq!(short[1..], ["讲了螃蟹。", "第二段讲了什么？"]);
         assert!(short[0].starts_with("帮我总结：") && short[0].ends_with("就这些，谢谢"));
         assert!(short[0].matches("要点").count() > 2 && short[0].chars().count() < 2000);
-        // Many of them: what came before the question.
+        // Many of them: what came before the question, as if it had been asked for.
         let some = "平常的一句话。".repeat(100);
-        let short = shorten(&[&some, &some, &some, &some, "你说呢？"]).ok().flatten().unwrap();
-        assert_eq!(texts(&short)[1..], ["要点", "你说呢？"]);
+        let short = shorten(&[&some, &some, &some, &some, "你说呢？"]).unwrap();
+        assert_eq!((texts(&short), short.kept), (vec![inner("shortened").into(), "要点".into(), "你说呢？".into()], 1));
+        // With the latest of it as it was, where that is little.
+        let short = shorten(&[&some, &some, &some, &some, "螃蟹呢？", "横着走。", "你说呢？"]).unwrap();
+        assert_eq!(
+            (texts(&short)[1..].to_vec(), short.kept),
+            (vec!["要点".into(), "螃蟹呢？".into(), "横着走。".into(), "你说呢？".to_owned()], 3)
+        );
         // Nothing to put shorter.
-        assert!(shorten(&["你好", "在呢", "你说呢？"]).ok().flatten().is_none());
+        assert!(shorten(&["你好", "在呢", "你说呢？"]).is_none());
         // Far too much for it: that shows before it has been asked a hundred times.
         let t = target(&small_model(8000, too_much), "test-local", true).unwrap();
-        assert!(tauri::async_runtime::block_on(super::shorten(&t, &turns(&[&long]))).is_err());
+        assert!(tauri::async_runtime::block_on(super::shorten(&t, 0, &turns(&[&long]))).is_err());
+    }
+
+    #[test]
+    fn what_a_chat_put_shorter_used_can_be_had_again() {
+        let _alone = ONE_AT_A_TIME.locked();
+        let (chat, some) = (72, "平常的一句话。".repeat(100));
+        exa::seen_open(chat);
+        exa::number_for_test(chat, "https://a.com/1", "第一页");
+        exa::number_for_test(chat, "https://b.com/2", "第二页");
+        let t = target(&small_model(100_000, too_much), "test-local", true).unwrap();
+        let mut history = turns(&[&some, &some, &some, &some, "螃蟹呢？", "横着走。", "你说呢？"]);
+        (history[0].gave, history[2].files) = (vec![7], vec![8, 9]);
+        (history[1].pages, history[3].pages) = (vec![1], vec![2]);
+        // The message right after tells of the latter reply's, and is still there.
+        history[4].tail = "（前面的回复用到的网页：\n[2] 第二页 https://b.com/2\n）".into();
+        let short = tauri::async_runtime::block_on(shorten(&t, chat, &history)).ok().flatten().unwrap().history;
+        assert_eq!((short[0].gave.as_slice(), short[0].files.len()), (&[7, 8, 9][..], 0));
+        assert!(short[0].tail.contains("[1] 第一页 https://a.com/1") && !short[0].tail.contains("b.com"), "{}", short[0].tail);
+        assert_eq!(short[1].pages, [2, 1]);
+        // So neither is told of again, and the tools know that files were given.
+        assert!(brief::new_pages(&short).is_empty() && gave_files(&short));
+        // Gone on with and put shorter once more, nothing is lost of either.
+        let mut again = turns(&["", &some, &some, &some, "再说说？"]);
+        again.splice(..1, short);
+        let short = tauri::async_runtime::block_on(shorten(&t, chat, &again)).ok().flatten().unwrap().history;
+        assert_eq!((short.len(), short[0].gave.as_slice(), short[1].pages.as_slice()), (3, &[7, 8, 9][..], &[2, 1][..]));
+        assert!(short[0].tail.contains("[1] 第一页") && short[0].tail.contains("[2] 第二页"), "{}", short[0].tail);
     }
 
     #[test]
@@ -1579,7 +1341,15 @@ data: [DONE]
     /// would stop this one.
     pub(super) static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-    /// A turn from start to end, with an app that has no window. Gives back the events.
+    /// An app that has no window.
+    #[cfg(windows)]
+    pub(super) fn windowless() -> tauri::App {
+        let mut context = crate::context();
+        context.config_mut().app.windows.clear();
+        tauri::Builder::default().any_thread().build(context).unwrap()
+    }
+
+    /// A turn from start to end. Gives back the events.
     #[cfg(windows)]
     fn turn(app: &AppHandle, ai: AiConfig, id: u64, texts: &[&str]) -> Vec<Value> {
         turn_with(app, ai, id, turns(texts), String::new())
@@ -1592,7 +1362,7 @@ data: [DONE]
     }
 
     #[cfg(windows)]
-    fn turn_alone(app: &AppHandle, ai: AiConfig, id: u64, history: Vec<Turn>, memory: String) -> Vec<Value> {
+    pub(super) fn turn_alone(app: &AppHandle, ai: AiConfig, id: u64, history: Vec<Turn>, memory: String) -> Vec<Value> {
         turn_carrying(app, ai, id, history, memory, None)
     }
 
@@ -1602,8 +1372,9 @@ data: [DONE]
         let (tx, rx) = std::sync::mpsc::channel();
         let heard = app.listen_any("ai", move |e| tx.send(serde_json::from_str::<Value>(e.payload()).unwrap()).unwrap());
         let none = String::new;
-        let (known, today, memory_whole) = (None, none(), memory.clone());
-        let talk = Talk { chat: id, nickname: none(), birthday: none(), now: none(), opener: none(), memory, memory_whole, known, today };
+        let (known, today, memory_whole, memory_more) = (None, none(), memory.clone(), !memory.is_empty());
+        let (nickname, birthday, now, opener) = (none(), none(), none(), none());
+        let talk = Talk { chat: id, nickname, birthday, now, opener, memory, memory_whole, memory_more, known, today };
         start(app.clone(), ai, id, talk, history, None, false, carry.map(str::to_owned));
         let mut events: Vec<Value> = Vec::new();
         while !events.last().is_some_and(|e| e["kind"] == "done" || e["kind"] == "error") {
@@ -1616,17 +1387,16 @@ data: [DONE]
     #[cfg(windows)]
     #[test]
     fn a_turn_too_long_for_the_model_gets_its_answer() {
-        let mut context = crate::context();
-        context.config_mut().app.windows.clear();
-        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = windowless();
         let app = app.handle();
         let kinds = |events: &[Value]| events.iter().map(|e| e["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         let long = "很长的文章。".repeat(20_000);
 
         let events = turn(app, small_model(100_000, too_much), 1, &[&long, "讲了螃蟹。", "第二段讲了什么？"]);
         assert_eq!(kinds(&events), ["unsay", "shorten", "text", "short", "done"]);
-        assert!(events[3]["text"][0]["text"].as_str().unwrap().contains("要点"));
-        assert_eq!(events[3]["text"][2]["text"], "第二段讲了什么？");
+        let short = &events[3]["text"];
+        assert!(short["history"][0]["text"].as_str().unwrap().contains("要点"));
+        assert_eq!((&short["history"][2]["text"], &short["kept"]), (&json!("第二段讲了什么？"), &json!(3)));
 
         // Too long and not to be helped: what was said stays.
         let events = turn(app, small_model(100, too_much), 2, &["你好"]);
@@ -1649,7 +1419,8 @@ data: [DONE]
         let from_page =
             json!({ "role": "user", "text": "什么意思", "tail": "（9:00）", "files": [], "quotes": ["第一行\n\n第二行", " ", "另一处"] });
         let turn: Turn = serde_json::from_value(from_page).unwrap();
-        let msgs = chat_messages(Wire::OpenAi, std::slice::from_ref(&turn), true);
+        let t = target(&at(1, ""), "test-local", true).unwrap();
+        let msgs = chat_messages(&t, 0, std::slice::from_ref(&turn), true);
         assert_eq!(msgs[0]["content"], "> 第一行\n>\n> 第二行\n\n> 另一处\n\n什么意思\n（9:00）");
         // What the user said is still only that.
         assert_eq!(turn.text, "什么意思");
@@ -1660,9 +1431,7 @@ data: [DONE]
     #[cfg(windows)]
     #[test]
     fn going_over_a_chat_starts_as_its_last_turn_did() {
-        let mut context = crate::context();
-        context.config_mut().app.windows.clear();
-        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = windowless();
         let (port, rx) =
             answer(|got| if got.contains("回顾这次聊天") { says("加 习惯/作息：常熬夜") } else { says("早点睡。") });
         let ai = at(port, "");
@@ -1679,7 +1448,6 @@ data: [DONE]
         let reply = tauri::async_runtime::block_on(ask_after(&ai, &last, &history, "回顾这次聊天"));
         assert_eq!(reply.unwrap(), "加 习惯/作息：常熬夜");
         let again = rx.recv().unwrap();
-        let body = |s: &str| serde_json::from_str::<Value>(&s[s.find("\r\n\r\n").unwrap() + 4..]).unwrap();
         let (before, after) = (body(&sent), body(&again));
         let n = before["messages"].as_array().unwrap().len();
         assert_eq!(before["messages"].as_array().unwrap()[..], after["messages"].as_array().unwrap()[..n]);
@@ -1691,9 +1459,7 @@ data: [DONE]
     #[cfg(windows)]
     #[test]
     fn a_turn_tells_what_it_does_on_the_way() {
-        let mut context = crate::context();
-        context.config_mut().app.windows.clear();
-        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = windowless();
         let (port, _) = answer(|got| {
             if got.contains(r#""role":"tool""#) {
                 return says("早点睡。");
@@ -1724,9 +1490,7 @@ data: [DONE]
     fn files_go_along_with_the_message() {
         let _alone = ONE_AT_A_TIME.locked();
         files::fresh();
-        let mut context = crate::context();
-        context.config_mut().app.windows.clear();
-        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = windowless();
         let dir = std::env::temp_dir().join(format!("clawd-chat-files-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = |name: &str, bytes: &[u8]| {
@@ -1778,9 +1542,7 @@ data: [DONE]
     #[test]
     fn what_goes_wrong_in_passing_is_tried_again() {
         use std::sync::Arc;
-        let mut context = crate::context();
-        context.config_mut().app.windows.clear();
-        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = windowless();
         // What a chat gets, asking a model that answers request number n with `reply(n)`;
         // how many it took.
         let chat = |id: u64, retries: u32, reply: fn(usize) -> String| {
@@ -1857,9 +1619,7 @@ data: [DONE]
     #[test]
     fn a_turn_gone_wrong_halfway_goes_on_from_there() {
         let _alone = ONE_AT_A_TIME.locked();
-        let mut context = crate::context();
-        context.config_mut().app.windows.clear();
-        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = windowless();
         let app = app.handle();
         let said =
             |events: &[Value]| -> String { events.iter().filter(|e| e["kind"] == "text").filter_map(|e| e["text"].as_str()).collect() };
@@ -1867,7 +1627,7 @@ data: [DONE]
         type Sent = Vec<(String, String)>;
         fn sent(rx: &std::sync::mpsc::Receiver<String>) -> Vec<Sent> {
             let read = |got: String| {
-                let body: Value = serde_json::from_str(got.split_once("\r\n\r\n").unwrap().1).unwrap();
+                let body = body(&got);
                 let message = |m: &Value| (m["role"].as_str().unwrap().to_owned(), m["content"].as_str().unwrap_or("").to_owned());
                 body["messages"].as_array().unwrap()[1..].iter().map(message).collect()
             };
@@ -1924,9 +1684,7 @@ data: [DONE]
     fn where_what_broke_off_came_from_is_kept() {
         use std::sync::Arc;
         let _alone = ONE_AT_A_TIME.locked();
-        let mut context = crate::context();
-        context.config_mut().app.windows.clear();
-        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = windowless();
         let app = app.handle();
         // Searches on the provider's side as it says a word, and breaks off; or answers.
         let up = Arc::new(AtomicUsize::new(0));
@@ -1990,15 +1748,15 @@ data: [DONE]
     #[test]
     fn a_turn_that_broke_off_counts_when_the_chat_is_gone_over() {
         let _alone = ONE_AT_A_TIME.locked();
-        let last = || Last { system: System::plain("s"), kit: Kit::default(), model: "m".into(), outside: false };
+        let last = |chat| Last { chat, system: System::plain("s"), kit: Kit::default(), model: "m".into(), outside: false };
         // None kept for the chat yet: the next one goes by it.
         went_out(61);
-        keep_last(61, last());
+        keep_last(last(61));
         assert!(last_of(61).unwrap().outside);
         // One kept already: that one says so from now on.
-        keep_last(62, last());
+        keep_last(last(62));
         went_out(62);
-        keep_last(62, last());
+        keep_last(last(62));
         assert!(last_of(62).unwrap().outside);
         // Others here look up chats of their own.
         LAST.locked().retain(|chat, _| ![61, 62].contains(chat));
@@ -2051,9 +1809,7 @@ data: [DONE]
     #[cfg(windows)]
     #[test]
     fn a_turn_too_long_once_tools_ran_ends_there() {
-        let mut context = crate::context();
-        context.config_mut().app.windows.clear();
-        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app = windowless();
         let app = app.handle();
         let kinds = |events: &[Value]| events.iter().map(|e| e["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
 

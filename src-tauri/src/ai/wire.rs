@@ -7,7 +7,7 @@ use super::providers::{plain, Search, Wire};
 use super::speaker::Speaker;
 use super::target::{client, Target};
 use super::tools::{own_tools, reads_links, Kit};
-use super::{usage, COUNTS};
+use super::{thought, usage, COUNTS};
 use crate::lock::Locked;
 use serde_json::{json, Value};
 
@@ -158,6 +158,7 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
     let search = kit.search;
     let mut all = vec![json!({ "role": "system", "content": system.whole() })];
     all.extend_from_slice(msgs);
+    thought::fill_in(t, &mut all);
     let mut body = json!({ "model": t.model, "stream": true, "messages": all });
     let mut list: Vec<Value> = Vec::new();
     for (name, description, parameters) in own_tools(t, kit) {
@@ -185,7 +186,7 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
     let mut reasoning = String::new();
     // OpenRouter has another name for it, and all there is to it (signatures, what is
     // encrypted) beside it.
-    let mut reasoning_key = "reasoning_content";
+    let mut reasoning_key = thought::FIELD;
     let mut details: Vec<Value> = Vec::new();
     let mut calls: Vec<Value> = Vec::new();
     // DeepSeek's searches, sent once at the end: they go back with a tool call.
@@ -217,7 +218,7 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
             text.push_str(s);
             out.say(s);
         }
-        if let Some(s) = delta["reasoning_content"].as_str() {
+        if let Some(s) = delta[thought::FIELD].as_str() {
             reasoning.push_str(s);
         } else if let Some(s) = delta["reasoning"].as_str() {
             reasoning_key = "reasoning";
@@ -278,7 +279,11 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
     // Models that think aloud want their thinking back within the turn: without it they think
     // it all over again after each tool.
     // `reasoning` only to OpenRouter, which says it takes it back: other servers that send it
-    // (LM Studio, vLLM) may not take a field they don't know in a message.
+    // (LM Studio, vLLM) may not take a field they don't know in a message. After the turn only
+    // those that ask for it get any of it back (thought.rs).
+    if !reasoning.is_empty() && reasoning_key == thought::FIELD {
+        thought::given(t);
+    }
     if !details.is_empty() {
         assistant["reasoning_details"] = Value::Array(details);
     } else if !reasoning.is_empty() && (reasoning_key != "reasoning" || takes_reasoning(t)) {
