@@ -139,9 +139,13 @@ fn base_for(ai: &AiConfig, provider: &str) -> Option<String> {
 
 /// What to send for the level the user picked: "off", or its value. None leaves it to the
 /// model: nothing picked, or a level the model doesn't take (picked for another one), or one
-/// for a model whose levels are a guess that was picked for another. The user's own levels
-/// for the model go before the provider's.
+/// for a model whose levels are a guess that was picked for another, or anything for a
+/// provider with no reasoning setting at all (no rules: the settings page has no levels
+/// for it either). The user's own levels for the model go before the provider's.
 fn level_for(p: &Provider, profile: &AiProfile, model: &str) -> Option<String> {
+    if p.reasoning.is_empty() {
+        return None;
+    }
     let picked = name_of(profile.reasoning.trim());
     if let Some(own) = profile.levels.get(&model.to_lowercase()) {
         return own.iter().find(|l| l.name == picked).map(|l| l.sent().to_owned());
@@ -333,5 +337,9 @@ mod tests {
         assert_eq!(level("deepseek", &mine, "deepseek-v4-pro"), "max");
         mine.reasoning.clear();
         assert_eq!(level("deepseek", &mine, "deepseek-flash"), "");
+        // Nothing for a provider without the setting, whatever is kept for the model.
+        mine.reasoning = "high".into();
+        mine.levels.insert("hunyuan-t2".into(), vec![own("high", "")]);
+        assert_eq!(level("hunyuan", &mine, "hunyuan-t2"), "");
     }
 }

@@ -41,7 +41,7 @@ pub struct Provider {
 
 /// The reasoning levels some of a provider's models take (`AiProfile::reasoning`; empty
 /// leaves it to the model, and nothing is sent).
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 pub struct Levels {
     /// Model ids starting with this, with or without a vendor before them (`rule_for`);
     /// empty for the rest.
@@ -84,18 +84,26 @@ const fn any(how: Reasoning) -> Levels {
 
 /// A model id as rules are matched against it: hosts differ in case, and in writing a
 /// version "5.5" or "5-5".
-fn plain(id: &str) -> String {
+pub fn plain(id: &str) -> String {
     id.trim().to_lowercase().replace('.', "-")
 }
 
-/// The rule for `model`: the first its id starts with, as it is or without the vendor
-/// that gateways put before it ("openai/gpt-…"). ui/levels.js does the same.
+/// Whether `id` comes under `prefix`, both as `plain` has them: it starts with it, and a
+/// number the prefix ends in ends there too. Written with dashes, "qwen3.8" would
+/// otherwise take "qwen3-8b", and "gpt-5.2" "gpt-5-2025-08-07". ui/levels.js does the same.
+fn under(id: &str, prefix: &str) -> bool {
+    id.strip_prefix(prefix)
+        .is_some_and(|rest| !prefix.ends_with(|c: char| c.is_ascii_digit()) || !rest.starts_with(|c: char| c.is_ascii_alphanumeric()))
+}
+
+/// The rule for `model`: the first it comes under (`under`), as it is or without the
+/// vendor that gateways put before it ("openai/gpt-…"). ui/levels.js does the same.
 pub fn rule_for(p: &Provider, model: &str) -> Option<&'static Levels> {
     let model = plain(model);
     let bare = model.rsplit('/').next().unwrap_or_default();
     p.reasoning.iter().find(|l| {
         let prefix = plain(l.prefix);
-        model.starts_with(&prefix) || bare.starts_with(&prefix)
+        under(&model, &prefix) || under(bare, &prefix)
     })
 }
 
@@ -166,9 +174,7 @@ const NONE: &[&str] = &[];
 /// Most specific first within a family.
 macro_rules! families {
     ($how:expr, [$($own:expr),* $(,)?], $rest:expr) => {
-        &[
-            $($own,)*
-            // Claude
+        families!(@ $how, [$($own),*], [
             lv("claude-opus-5.5", $how, ON),
             lv("claude-opus-latest", $how, ON),
             lv("claude-sonnet-5.5", $how, ON),
@@ -183,6 +189,13 @@ macro_rules! families {
             lv("claude-opus-4.7", $how, ALL),
             lv("claude-opus-4.6", $how, &["off", "low", "medium", "high", "max"]),
             lv("claude-sonnet-4.6", $how, &["off", "low", "medium", "high", "max"]),
+        ], $rest)
+    };
+    // With Claude's own (`[$($claude),*]`) in place of the ones above.
+    (@ $how:expr, [$($own:expr),* $(,)?], [$($claude:expr),* $(,)?], $rest:expr) => {
+        &[
+            $($own,)*
+            $($claude,)*
             // GPT
             lv("gpt-6.3", $how, ON),
             lv("gpt-6.2", $how, ON),
@@ -210,6 +223,8 @@ macro_rules! families {
             lv("gpt-5.1", $how, OFF_TO_HIGH),
             lv("gpt-5", $how, &["minimal", "low", "medium", "high"]),
             lv("gpt-oss", $how, TO_HIGH),
+            // Before "gpt-4", which "gpt-4o" doesn't come under (`under`).
+            lv("gpt-4o", $how, NONE),
             lv("gpt-4", $how, NONE),
             lv("gpt-audio", $how, NONE),
             lv("gpt-chat", $how, NONE),
@@ -291,6 +306,58 @@ macro_rules! families {
     };
 }
 
+/// Claude's models as Anthropic's own API takes them, which is more than others pass on
+/// (`families`): for Anthropic, and before the rest for the ones that speak its API.
+/// Most specific first: "claude-opus-5" would take Opus 5.5 too.
+const CLAUDE_API: &[Levels] = &[
+    lv("claude-opus-5-5", Claude, ON),
+    lv("claude-fable-5", Claude, ON),
+    lv("claude-mythos-5", Claude, ON),
+    lv("claude-opus-5", Claude, ALL),
+    lv("claude-sonnet-5", Claude, ALL),
+    lv("claude-haiku-5", Claude, ALL),
+    lv("claude-opus-4-8", Claude, ALL),
+    lv("claude-opus-4-7", Claude, ALL),
+    lv("claude-opus-4-6", Claude, &["off", "low", "medium", "high", "max"]),
+    lv("claude-sonnet-4-6", Claude, &["off", "low", "medium", "high", "max"]),
+    lv("claude-opus-4-5", Claude, &["off", "low", "medium", "high"]),
+    // Older ones (Haiku 4.5, Sonnet 4.5 and before) take no effort.
+    lv("claude-opus-4", Claude, &[]),
+    lv("claude-sonnet-4", Claude, &[]),
+    lv("claude-haiku-4", Claude, &[]),
+    lv("claude-3", Claude, &[]),
+    lv("claude-2", Claude, &[]),
+    lv("claude-instant", Claude, &[]),
+];
+const ANTHROPIC: [Levels; CLAUDE_API.len() + 1] = join(CLAUDE_API, &[any(Claude)]);
+/// For what speaks Anthropic's API elsewhere: the rest of `families`, with of its Claude
+/// models only the names Anthropic's own API doesn't have.
+const ANTHROPIC_LIKE_REST: &[Levels] = families!(
+    @ Claude,
+    [],
+    [
+        lv("claude-opus-latest", Claude, ON),
+        lv("claude-sonnet-latest", Claude, ON),
+        lv("claude-fable", Claude, ON),
+        lv("claude-mythos", Claude, ON),
+        lv("claude-haiku-latest", Claude, ALL),
+    ],
+    lv("", Claude, ALL)
+);
+const ANTHROPIC_LIKE: [Levels; CLAUDE_API.len() + ANTHROPIC_LIKE_REST.len()] = join(CLAUDE_API, ANTHROPIC_LIKE_REST);
+
+/// `a`, then `b`: a list of rules made of two, `N` long.
+const fn join<const N: usize>(a: &[Levels], b: &[Levels]) -> [Levels; N] {
+    assert!(a.len() + b.len() == N);
+    let mut out = [lv("", Effort, NONE); N];
+    let mut i = 0;
+    while i < N {
+        out[i] = if i < a.len() { a[i] } else { b[i - a.len()] };
+        i += 1;
+    }
+    out
+}
+
 pub const PROVIDERS: &[Provider] = &[
     Provider {
         id: "anthropic",
@@ -302,29 +369,7 @@ pub const PROVIDERS: &[Provider] = &[
         models: &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
         key_url: "https://platform.claude.com/settings/keys",
         search: Search::Anthropic,
-        // Not `families`: its own API takes more than others pass on. Most specific first:
-        // "claude-opus-5" would take Opus 5.5 too.
-        reasoning: &[
-            lv("claude-opus-5-5", Claude, ON),
-            lv("claude-fable-5", Claude, ON),
-            lv("claude-mythos-5", Claude, ON),
-            lv("claude-opus-5", Claude, ALL),
-            lv("claude-sonnet-5", Claude, ALL),
-            lv("claude-haiku-5", Claude, ALL),
-            lv("claude-opus-4-8", Claude, ALL),
-            lv("claude-opus-4-7", Claude, ALL),
-            lv("claude-opus-4-6", Claude, &["off", "low", "medium", "high", "max"]),
-            lv("claude-sonnet-4-6", Claude, &["off", "low", "medium", "high", "max"]),
-            lv("claude-opus-4-5", Claude, &["off", "low", "medium", "high"]),
-            // Older ones (Haiku 4.5, Sonnet 4.5 and before) take no effort.
-            lv("claude-opus-4", Claude, &[]),
-            lv("claude-sonnet-4", Claude, &[]),
-            lv("claude-haiku-4", Claude, &[]),
-            lv("claude-3", Claude, &[]),
-            lv("claude-2", Claude, &[]),
-            lv("claude-instant", Claude, &[]),
-            any(Claude),
-        ],
+        reasoning: &ANTHROPIC,
         ..BASE
     },
     Provider {
@@ -449,6 +494,7 @@ pub const PROVIDERS: &[Provider] = &[
         // deeper and opens pages itself.
         search: Search::Tools(r#"[{"type":"deepseek_web_search"},{"type":"deepseek_read_url"}]"#),
         reasoning: &[lv("", Thinking, OFF_THREE)],
+        reasoning_note: "关掉思考时，看屏幕不能和它自带的搜索同时用",
         ..BASE
     },
     Provider {
@@ -632,7 +678,7 @@ pub const PROVIDERS: &[Provider] = &[
         group: "自定义",
         wire: Wire::Anthropic,
         needs_key: false,
-        reasoning: families!(Claude, [], lv("", Claude, ALL)),
+        reasoning: &ANTHROPIC_LIKE,
         reasoning_note: "兼容服务不一定认",
         ..BASE
     },
@@ -679,16 +725,40 @@ mod tests {
         assert_eq!(levels("openai", "gpt-6.1-sol"), ON);
         assert_eq!(levels("openrouter", "anthropic/claude-opus-5.5"), ON);
         assert_eq!(levels("custom-anthropic", "claude-opus-5"), ALL);
+        // What speaks Anthropic's API goes by Anthropic's own table first.
+        assert_eq!(levels("custom-anthropic", "claude-sonnet-5.5"), ALL);
+        assert_eq!(levels("custom-anthropic", "claude-haiku-4-5"), NONE);
+        assert_eq!(levels("custom-anthropic", "claude-sonnet-latest"), ON);
         // A provider's own rule goes before what the model takes elsewhere.
         assert_eq!(levels("openrouter", "deepseek/deepseek-v4-pro"), ["off", "high", "xhigh"]);
     }
 
-    /// A rule after one that takes everything it would is never reached.
+    #[test]
+    fn a_number_ends_where_the_rule_says() {
+        let p = |id: &str| PROVIDERS.iter().find(|p| p.id == id).unwrap();
+        let levels = |id: &str, model: &str| rule_for(p(id), model).map_or(NONE, |l| l.levels);
+        // Not Qwen 3.8, nor GPT-5.2: the budgets every other model there takes, and GPT-5's.
+        assert_eq!(levels("qwen", "qwen3-8b"), ["off", "1k", "4k", "16k"]);
+        assert_eq!(levels("qwen", "qwen3.8-flash"), ["off", "low", "medium", "xhigh"]);
+        assert_eq!(levels("openai", "gpt-5-2025-08-07"), ["minimal", "low", "medium", "high"]);
+        assert_eq!(levels("openai", "gpt-5.2-2026-01-15"), OFF_TO_XHIGH);
+        assert_eq!(levels("openai", "gpt-4o-mini"), NONE);
+        assert_eq!(levels("openai", "gpt-4.1"), NONE);
+    }
+
+    /// A rule after one that takes everything it would is never reached: one with a vendor
+    /// as well, by one without it, which takes the model's name without its vendor.
     #[test]
     fn no_rule_hides_another() {
         for p in PROVIDERS {
             for (i, rule) in p.reasoning.iter().enumerate() {
-                let before = p.reasoning[..i].iter().find(|l| plain(rule.prefix).starts_with(&plain(l.prefix)));
+                let prefix = plain(rule.prefix);
+                let bare = prefix.rsplit('/').next().unwrap_or_default();
+                let bare = if bare == prefix || bare.is_empty() { None } else { Some(bare) };
+                let before = p.reasoning[..i].iter().find(|l| {
+                    let l = plain(l.prefix);
+                    under(&prefix, &l) || bare.is_some_and(|b| under(b, &l))
+                });
                 assert!(before.is_none(), "{}: {:?} never reached, after {:?}", p.id, rule.prefix, before.map(|l| l.prefix));
             }
         }

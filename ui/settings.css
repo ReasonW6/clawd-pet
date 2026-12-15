@@ -2232,6 +2232,16 @@ input.wide,
   width: 100%;
 }
 
+/* Not a number of tokens where one is wanted (markBudget in settings.js). */
+.level-row input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+#ai-levels-bad:not(:empty) {
+  display: block;
+  margin: 4px 0 2px;
+}
+
 .level-row input:disabled {
   border-color: #d5cabb;
   background: var(--sunk);

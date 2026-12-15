@@ -22,12 +22,37 @@ export const valueOf = (name, budget) => (budget && BUDGETS[name]) || "";
 // A model id as rules are matched against it, as `rule_for` in ai/providers.rs does.
 const plain = (id) => id.trim().toLowerCase().replaceAll(".", "-");
 
-/** The rule for `model`: the first its id starts with, as it is or without the vendor that
- *  gateways put before it. */
+/** Whether `id` comes under `prefix` (`under` in ai/providers.rs): it starts with it, and a number
+ *  the prefix ends in ends there too, so that "qwen3.8" doesn't take "qwen3-8b". */
+const under = (id, prefix) => id.startsWith(prefix) && !(/\d$/.test(prefix) && /^[a-z0-9]/.test(id.slice(prefix.length)));
+
+/** The rule for `model`: the first it comes under, as it is or without the vendor that gateways
+ *  put before it. */
 export function ruleFor(rules, model) {
   const id = plain(model);
   const bare = id.slice(id.lastIndexOf("/") + 1);
-  return rules.find((r) => id.startsWith(plain(r.prefix)) || bare.startsWith(plain(r.prefix)));
+  return rules.find((r) => under(id, plain(r.prefix)) || under(bare, plain(r.prefix)));
+}
+
+/** How many tokens a thinking budget is: "4k", "4.5K", "8 000" or "8,000"; null for what is no
+ *  number of tokens, a word or anything else (`tokens` in ai/wire.rs). 0 thinks not at all. */
+export function tokensOf(value) {
+  const n = value.replace(/[\s,]/g, "").toLowerCase();
+  const k = n.endsWith("k");
+  const digits = k ? n.slice(0, -1) : n;
+  if (!(k ? /^(?:\d+\.?\d*|\.\d+)$/ : /^\d+$/).test(digits)) return null;
+  const tokens = k ? Math.round(Number(digits) * 1000) : Number(digits);
+  return tokens <= 0xffffffff ? tokens : null;
+}
+
+/** `list` with level `i` renamed `to`. Where a thinking budget is sent (`budget`), one that had none
+ *  of its own, its name going in its place, now gets one: that word would be sent instead. */
+export function renamed(list, i, to, budget) {
+  return list.map((l, j) => {
+    if (j !== i) return l;
+    const bare = !l.value.trim() || l.name === "off";
+    return { ...l, name: to, value: budget && bare ? valueOf(to, budget) : l.value };
+  });
 }
 
 /** What the user's own levels for `model` are kept under. */
@@ -100,6 +125,12 @@ export function notch(stops, at, x, heavy = -1) {
   const strain = Math.max(-1, Math.min(1, over / (end ? PAST : give(next))));
   return { at, strain, end, to: stops[at] + (end ? 0 : Math.sign(over) * SLACK * gap * (1 - (1 - Math.abs(strain)) ** 2)) };
 }
+
+/** The springs the knob goes by (`springStep`): snapping into the next notch; let go; and on its way
+ *  to a level further off. */
+export const SNAP = { pull: 3000, drag: 84 };
+export const LET_GO = { pull: 1700, drag: 34 };
+export const SENT = { pull: 1300, drag: 60 };
 
 /** One step of `ms` of a spring `s` (`{ x, v }`, in px and px/s) pulled to 0; true once it has
  *  come to rest there. In small steps, so that a late frame doesn't throw it. */

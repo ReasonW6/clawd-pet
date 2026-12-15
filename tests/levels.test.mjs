@@ -1,7 +1,7 @@
 // The reasoning levels on the settings page: which a model takes, the user's own, the slider.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ORDER, inOrder, levelsOf, nearest, nextLevel, notch, pickedOf, ruleFor, sameLevels, springStep, stopsOf, valueOf } from "../ui/levels.js";
+import { LET_GO, ORDER, SENT, SNAP, inOrder, levelsOf, nearest, nextLevel, notch, pickedOf, renamed, ruleFor, sameLevels, springStep, stopsOf, tokensOf, valueOf } from "../ui/levels.js";
 
 const rules = [
   { prefix: "deepseek/deepseek-v4-pro", levels: ["off", "high", "xhigh"], guess: false },
@@ -9,6 +9,9 @@ const rules = [
   { prefix: "deepseek-v4", levels: ["off", "low", "high", "max"], guess: false },
   { prefix: "qwen3.7", levels: ["off", "1k", "4k", "16k"], guess: false },
   { prefix: "kimi-k2.7", levels: [], guess: false },
+  { prefix: "qwen3.8", levels: ["off", "low", "medium", "xhigh"], guess: false },
+  { prefix: "gpt-5.2", levels: ["off", "low", "medium", "high", "xhigh"], guess: false },
+  { prefix: "gpt-5", levels: ["minimal", "low", "medium", "high"], guess: false },
   { prefix: "", levels: ["low", "medium", "high"], guess: true },
 ];
 const names = (model, profile = {}) => levelsOf(rules, profile, model).list.map((l) => l.name);
@@ -23,6 +26,29 @@ test("a model goes by its own rule, with or without a vendor before it", () => {
   assert.equal(ruleFor(rules, "codestral-9").guess, true);
   assert.equal(ruleFor([], "hunyuan-t2"), undefined);
   assert.deepEqual(levelsOf([], {}, "hunyuan-t2"), { list: [], given: [], mine: false, guess: false, budget: false });
+});
+
+test("a number a rule ends in ends there in the model's name too", () => {
+  // Not Qwen 3.8, nor GPT-5.2, with the dots made dashes.
+  assert.equal(ruleFor(rules, "qwen3-8b").guess, true);
+  assert.deepEqual(names("qwen3.8-flash"), ["off", "low", "medium", "xhigh"]);
+  assert.deepEqual(names("gpt-5-2025-08-07"), ["minimal", "low", "medium", "high"]);
+  assert.deepEqual(names("openai/gpt-5.2-2026-01-15"), ["off", "low", "medium", "high", "xhigh"]);
+});
+
+test("a thinking budget is read as the backend reads it", () => {
+  assert.deepEqual(["4k", "4000", "8K", "8 k", "8,000", "4.5k", " 16k ", "0"].map(tokensOf), [4000, 4000, 8000, 8000, 8000, 4500, 16000, 0]);
+  assert.deepEqual(["low", "k", "1e3", "-1", "4.5", "1.2.3k", ".k", "9999999k", ""].map(tokensOf), [null, null, null, null, null, null, null, null, null]);
+});
+
+test("a level renamed where budgets are sent gets one, unless it has its own", () => {
+  const list = [{ name: "off", value: "" }, { name: "medium", value: "4k" }, { name: "high", value: "" }];
+  assert.deepEqual(renamed(list, 0, "low", true)[0], { name: "low", value: "1k" });
+  assert.deepEqual(renamed(list, 1, "high", true)[1], { name: "high", value: "4k" });
+  assert.deepEqual(renamed(list, 2, "xhigh", true)[2], { name: "xhigh", value: "32k" });
+  // Elsewhere the name goes along.
+  assert.deepEqual(renamed(list, 2, "xhigh", false)[2], { name: "xhigh", value: "" });
+  assert.equal(renamed(list, 2, "xhigh", true)[0], list[0]);
 });
 
 test("thinking budgets go by the name of a level, and are still what is sent", () => {
@@ -118,7 +144,7 @@ test("it gives a little on the way, less and less, and not past the ends", () =>
 
 test("the springs come to rest soon, barely over the mark, however the frames fall", () => {
   // How far each goes at most on a track of 7 levels, and how much over the mark is wanted.
-  const springs = { SNAP: [{ pull: 3000, drag: 84 }, 40, 2], LET_GO: [{ pull: 1700, drag: 34 }, 10, 3], SENT: [{ pull: 1300, drag: 60 }, 240, 4] };
+  const springs = { SNAP: [SNAP, 40, 2], LET_GO: [LET_GO, 10, 3], SENT: [SENT, 240, 4] };
   for (const [name, [spring, way, over]] of Object.entries(springs)) {
     for (const ms of [4, 5.5, 8, 16, 33, 64]) {
       const s = { x: -way, v: 0 };
