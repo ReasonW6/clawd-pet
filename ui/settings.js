@@ -320,6 +320,106 @@ document.querySelector("main").addEventListener("scroll", () => closeDropdown())
 addEventListener("resize", () => closeDropdown());
 addEventListener("blur", () => closeDropdown());
 
+// ---------------------------------------------------------------- right click
+
+// The browser's own menu never comes up: what is written in has one of the page's, looking like
+// its lists, and so do words that can be copied. Anywhere else there is nothing to bring up.
+
+/** The menu on show: `{ pop, items, mark, at }`, `at` being the one marked. */
+let menu = null;
+
+function closeMenu() {
+  menu?.pop.remove();
+  menu = null;
+}
+
+/** What can be done with what was clicked on, `{ text, act }` each. */
+function menuItems(target) {
+  const box = target.closest('textarea, input:is([type="text"], [type="password"], [type="number"], [type="search"])');
+  if (!box) {
+    // What went wrong can be copied whole, to look it up or pass it on.
+    const words = getSelection().toString() || target.closest(".error, small.bad")?.innerText;
+    return words ? [{ text: "复制", act: () => navigator.clipboard.writeText(words) }] : [];
+  }
+  if (box.disabled) return [];
+  const picked = box.type !== "password" && getSelection().toString();
+  return [
+    picked && !box.readOnly && { text: "剪切", act: () => document.execCommand("cut") },
+    picked && { text: "复制", act: () => document.execCommand("copy") },
+    !box.readOnly && { text: "粘贴", act: () => pasteInto(box) },
+    box.value && { text: "全选", act: () => box.select() },
+  ].filter(Boolean);
+}
+
+async function pasteInto(box) {
+  // The window lets the page read it without asking (main.rs, show_settings).
+  const text = await navigator.clipboard.readText().catch(() => "");
+  if (!text) return;
+  box.focus();
+  // As if typed: it can be undone, and the page hears of it.
+  document.execCommand("insertText", false, box.tagName === "INPUT" ? text.trim().replace(/\s*[\r\n]+\s*/g, " ") : text);
+}
+
+function openMenu(x, y, choices) {
+  const pop = el("div", "dropdown-pop menu");
+  pop.role = "menu";
+  const items = choices.map(({ text, act }, i) => {
+    const item = el("div", "dropdown-item", text);
+    item.role = "menuitem";
+    item.onmousemove = () => mark(i);
+    item.onclick = () => {
+      closeMenu();
+      act();
+    };
+    return item;
+  });
+  const mark = (at) => {
+    menu.at = at;
+    items.forEach((item, i) => item.classList.toggle("marked", i === at));
+  };
+  menu = { pop, items, mark, at: -1 };
+  pop.append(...items);
+  // The focus, and what is picked, stay where they are; nor does a list under it close.
+  pop.onmousedown = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  document.body.append(pop);
+  // By the mouse, opening away from the sides it would run into.
+  const at = (from, size, room) => Math.max(8, from + size > room - 8 ? from - size : from);
+  pop.style.left = `${at(x, pop.offsetWidth, innerWidth)}px`;
+  pop.style.top = `${at(y, pop.offsetHeight, innerHeight)}px`;
+}
+
+document.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  if (menu?.pop.contains(e.target)) return;
+  closeMenu();
+  const items = menuItems(e.target);
+  if (items.length) openMenu(e.clientX, e.clientY, items);
+});
+// A press elsewhere, scrolling or leaving the window closes it.
+document.addEventListener("pointerdown", (e) => menu && !menu.pop.contains(e.target) && closeMenu(), true);
+document.addEventListener("scroll", closeMenu, true);
+addEventListener("resize", closeMenu);
+addEventListener("blur", closeMenu);
+// The keys are the menu's while it is open: the focus is still in the box.
+document.addEventListener(
+  "keydown",
+  (e) => {
+    if (!menu) return;
+    const { items, at, mark } = menu;
+    if (e.key === "ArrowDown") mark((at + 1) % items.length);
+    else if (e.key === "ArrowUp") mark((Math.max(at, 0) + items.length - 1) % items.length);
+    else if (e.key === "Enter" && items[at]) items[at].click();
+    else if (e.key === "Escape") closeMenu();
+    else return closeMenu();
+    e.preventDefault();
+    e.stopPropagation();
+  },
+  true,
+);
+
 // ---------------------------------------------------------------- window
 
 $("win-min").onclick = () => getCurrentWindow().minimize();

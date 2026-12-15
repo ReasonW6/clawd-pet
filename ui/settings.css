@@ -979,6 +979,13 @@ select.native {
   }
 }
 
+/* What a right click brings up (openMenu in settings.js), over an open list too. */
+.dropdown-pop.menu {
+  z-index: 110;
+  gap: 0;
+  min-width: 88px;
+}
+
 .dropdown-pop input[type="search"] {
   width: 100%;
   padding: 4px 8px;

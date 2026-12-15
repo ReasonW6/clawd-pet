@@ -1105,6 +1105,8 @@ fn show_settings(app: &AppHandle) {
             .decorations(false)
             .inner_size(680.0, 760.0)
             .min_inner_size(560.0, 480.0)
+            // For "paste" in the page's own right-click menu; otherwise WebView2 asks first.
+            .enable_clipboard_access()
             .center()
             .build();
     });
