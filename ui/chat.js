@@ -21,10 +21,10 @@
 // again mid-flight carries on smoothly from wherever it is.
 
 import { MIN, now, pick, el, clamp } from "./util.js";
-import { cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn, quotesOf } from "./thread.js";
+import { cutAt, putShorter, foldedAfter, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn, quotesOf } from "./thread.js";
 import { art, headWords, rowWords, detailOf, aboutAll, foundOf, stateOf, countOf, took, triedLast, online } from "./steps.js";
 import { chips, mayNameFile, nameOf } from "./files.js";
-import { labels, withLinks, spotIn, atSpot } from "./cites.js";
+import { labels, withLinks, pagesUsed, spotIn, atSpot } from "./cites.js";
 import { tell, report } from "./trouble.js";
 import { SMALL_ROOM, sizesOn, columnOf, fitting, growsIn } from "./boxes.js";
 import { startIcons } from "./icons.js";
@@ -41,10 +41,6 @@ const CHAT_GAP = 10;
 const CARD_BORDER = 2;
 /** Room past the bubble furthest from the pet for its close button. */
 const CHAT_TOP_ROOM = 12;
-/** Messages sent along as context, counting both sides. They are cut back to this many only
- *  once there are half as many again: each cut changes how the chat starts, and what the
- *  provider had cached of it is of no more use. */
-const CHAT_HISTORY = 24;
 /** How long what time it is, said with a message, is good for. */
 const CLOCK_MS = 10 * MIN;
 /** How soon after a box pops up from blind typing an Enter is ignored rather than sending. */
@@ -64,14 +60,17 @@ const VIEW_FADE_SHARE = 0.14;
 /** What of a bubble is drawn over and under it (its shadow, its tail: style.css) goes no
  *  further than this, and what is beside it (its buttons) no further than SIDE_ROOM. */
 const CUT_ROOM = 24;
-const SIDE_ROOM = 60;
-/** What the buttons beside a bubble take: again and copy on the right of a reply, edit and
- *  copy on the left of a message (style.css `.acts`, and the bubbles' max-width). */
-const ACTS_ROOM = { ai: 52, me: 52 };
+const SIDE_ROOM = 79;
+/** What the buttons beside a bubble take: stop (while it is under way), again and copy on the
+ *  right of a reply, edit and copy on the left of a message (style.css `.acts`, and the
+ *  bubbles' max-width). */
+const ACTS_ROOM = { ai: 71, me: 52 };
 /** On its way from a bubble to its buttons (aimAt), the cursor may stray this far, and stop
  *  getting nearer for this long. */
 const AIM_SLACK = 14;
 const AIM_MS = 450;
+/** A reply just over, its buttons may have moved: a click this soon after was meant for stop. */
+const LATE_MS = 500;
 /** The scrollbar in the card of a long reply (style.css). */
 const SCROLLBAR = 8;
 /** The part of the column the small bubbles are in, the pet in the middle of it. */
@@ -126,7 +125,7 @@ let pet = null;
 // top to bottom; browse: where looking back through it is (lookBack), null while following;
 // editing: a message being edited; folded: the last of the items that went into a summary.
 // held: files given while there was no box for them, which go into the next one.
-export let chat = null; // { seq, req, history: [{ role, text, tail, files }], items, stack, browse, editing, folded, phase, reply, quietSince, ... }
+export let chat = null; // { seq, req, history: [{ role, text, tail, files, pages }], items, stack, browse, editing, folded, phase, reply, quietSince, ... }
 let chatReq = 0;
 /** Numbers the chats, for the pages the backend lets each one open. From the time, so
  * that a reloaded page doesn't count from 1 again into a chat the backend still keeps. */
@@ -178,15 +177,18 @@ const tailSvg = (side, shadowX) =>
   `<svg class="tail ${side}" viewBox="0 0 20 18" aria-hidden="true"><path class="sh" transform="translate(${shadowX} 3)" d="M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2Z"/><path class="f" d="M5 0V2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2V0Z"/><path class="s" d="M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2"/></svg>`;
 const TAIL_LEFT = tailSvg("left", 2);
 const TAIL_RIGHT = tailSvg("right", -2);
-const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg>';
+/** As Claude Code's: the Enter that sends. The memory page's box has the same (settings.js). */
+const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14.5 2v7.25H1.25M5.75 5.25l-4.5 4 4.5 4"/></svg>';
 const COPY_ICON =
   '<svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.2A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7"/></svg><svg class="i-ok" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>';
+const STOP_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2.5"/></svg>';
 const FOLD_ICON = '<svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>';
 const REDO_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7"/><path d="M13.4 1.8v3h-3"/></svg>';
 const EDIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.2 2.8a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L6 13H3v-3z"/><path d="M9 4l3 3"/></svg>';
 
-/** Links the model wrote out itself are numbered from here on, past those of the searches. */
-const OWN_LINKS = 1000;
+/** Links the model wrote out itself are numbered from here on, far past those of the searches
+ *  (ai/exa.rs), which go up all through the chat and are never this many. */
+const OWN_LINKS = 1e9;
 
 /** `opener`: what the pet said to start the chat, when it brought something up. */
 export function openChat(opener = "") {
@@ -194,9 +196,9 @@ export function openChat(opener = "") {
   pet.attend();
   // looked: it has looked at the screen or at files, so links aren't opened for the rest of
   // the chat. reading: the last message came with files.
-  // log: the whole chat, which history (sent as context) is only the end of, for memory
-  // to go over once it closes; searched: it went online at some point. today, day: the day
-  // it started, which stays what the model is told.
+  // history: the chat as it is sent along, all of it until the model has no room for it
+  // ("short"). log: as it was said, for memory to go over once it closes; searched: it went
+  // online at some point. today, day: the day it started, which stays what the model is told.
   const started = { today: pet.todayText(), day: pet.memDay(), saidAt: 0 };
   const thread = { items: [], stack: [], browse: null, editing: null, folded: -1, letGo: null, hadBox: false, held: [], reading: false };
   // sources: the pages its searches found, by the number replies point at them with.
@@ -377,6 +379,7 @@ function hover(m, on) {
   else if (m.stay) staySome(m);
   if (m.el.classList.contains("hover") === on) return;
   m.el.classList.toggle("hover", on);
+  if (on && m.stop.disabled) m.el.classList.add("nostop");
   pet.queueHitRects();
 }
 
@@ -392,8 +395,9 @@ export function cursorOut() {
   pet.queueHitRects();
 }
 
-/** The buttons beside a bubble: copy, with edit before it on the user's own, and again on the
- *  latest reply. What is around them takes the cursor across from the bubble. */
+/** The buttons beside a bubble: copy, with edit before it on the user's own, again on the latest
+ *  reply, and stop first of all while that is under way. What is around them takes the cursor
+ *  across from the bubble. */
 function actions(m) {
   const box = el("div", "acts");
   const pill = el("div", "pill");
@@ -412,9 +416,16 @@ function actions(m) {
   redo.innerHTML = REDO_ICON;
   redo.onclick = (e) => {
     e.stopPropagation();
-    askAgain(m);
+    if (!m.finished || now() - m.overAt > LATE_MS) askAgain(m);
   };
-  m.copy = copy;
+  const stop = el("button", "stop");
+  stop.title = "停止";
+  stop.innerHTML = STOP_ICON;
+  stop.onclick = (e) => {
+    e.stopPropagation();
+    if (canStop(m)) stopReply();
+  };
+  Object.assign(m, { copy, stop });
   const edit = el("button", "edit");
   edit.title = "编辑后重新发送";
   edit.innerHTML = EDIT_ICON;
@@ -422,7 +433,7 @@ function actions(m) {
     e.stopPropagation();
     editMsg(m);
   };
-  pill.append(edit, redo, copy);
+  pill.append(edit, stop, redo, copy);
   box.append(pill);
   return box;
 }
@@ -439,6 +450,9 @@ function copyText(m) {
 /** Whether `m` is the reply that can be asked for again: the latest, under way or done. One
  *  that came to nothing has "重试" for that. */
 const canRedo = (m) => m === chat.reply && (!m.failed || m.broke) && chat.items.at(-2)?.kind === "me";
+
+/** Whether `m` is the reply under way, which can be stopped. */
+const canStop = (m) => m === chat?.reply && !m.finished;
 
 async function copyMsg(m, button) {
   await copyWith(withLinks(copyText(m), (n) => chat?.sources.get(n)), button, "复制");
@@ -913,8 +927,6 @@ function sendChat(m) {
   if (quotes.length) asked.quotes = quotes;
   m.said = asked;
   chat.history.push(asked);
-  if (chat.history.length > CHAT_HISTORY * 1.5) chat.history = chat.history.slice(-CHAT_HISTORY);
-  while (chat.history[0]?.role !== "user") chat.history.shift();
   chat.phase = "waiting";
   chat.req = ++chatReq;
   ask(m, asked);
@@ -944,8 +956,7 @@ async function lookNamed(m, text) {
 async function ask(m, asked, carry = null) {
   const id = chat.req;
   chat.reading = asked.files.length > 0;
-  // What is in them may be in any reply from here on, also once this message has gone from
-  // what is sent along.
+  // What is in them may be in any reply from here on.
   if (chat.reading) chat.looked = true;
   // What went to the model after the message stays with it, so that the chat sent along next
   // time starts the same; changed on the way ("asked-tail"), it is that instead.
@@ -1030,10 +1041,11 @@ function setHead(r, icon, words, more = "") {
   r.icon.innerHTML = art(icon);
 }
 
-/** A step of the reply: something it went and did, from here on in what it says. */
-function addStep(r, how, what = [], at = r.full.length) {
+/** A step of the reply: something it went and did, from here on in what it says. `trip`: for
+ *  one through Exa, which of those it is, as several may be out at once. */
+function addStep(r, how, what = [], at = r.full.length, trip = undefined) {
   if (how !== "round") passSteps(r);
-  r.steps.push({ how, what, at, state: how === "round" ? "done" : "busy" });
+  r.steps.push({ how, what, at, trip, state: how === "round" ? "done" : "busy" });
   showReply(r);
   updateHead(r);
   layoutChat();
@@ -1050,6 +1062,9 @@ function stepChanged(r) {
   updateHead(r);
   layoutChat();
 }
+
+/** The step under way that went online as `how`, on that `trip` if it has one. */
+const outOn = (r, how, trip) => r.steps.find((s) => s.how === how && s.trip === trip && s.state === "busy");
 
 /** The chat being put shorter for this reply, if it was. */
 const shortening = (r) => r.steps.find((s) => s.how === "shorten");
@@ -1069,8 +1084,8 @@ export function onAi({ id, kind, text }) {
       pet.render();
     }
     passSteps(r);
-    // Put shorter, the answer is coming. Not for good yet: the shorter chat takes the old
-    // one's place only with "short", once the answer is in.
+    // Put shorter, the answer is coming (the shorter chat took the old one's place with
+    // "short", as soon as it was put shorter).
     const short = shortening(r);
     if (short) short.state = "done";
     r.full += text;
@@ -1115,22 +1130,22 @@ export function onAi({ id, kind, text }) {
     // meanwhile (chatSlug). One only told of once it was over goes before what the round
     // has said so far, which may be about it already.
     chat.searched = true;
-    addStep(r, text.how, text.what, text.late ? (r.steps.at(-1)?.at ?? 0) : undefined);
+    addStep(r, text.how, text.what, text.late ? (r.steps.at(-1)?.at ?? 0) : undefined, text.n);
     pet.render();
   } else if (kind === "web-what") {
     const s = r.steps.findLast((x) => x.how === text.how && x.state === "busy");
     if (s) s.what = text.what;
     stepChanged(r);
   } else if (kind === "web-done" || kind === "web-fail") {
-    const s = r.steps.find((x) => x.how === text && x.state === "busy");
+    const s = outOn(r, text.how, text.n);
     if (s) s.state = kind === "web-done" ? "done" : "fail";
     stepChanged(r);
     pet.render();
   } else if (kind === "sources") {
-    for (const s of text) keepSource(chat.sources, s);
+    for (const s of text.pages) keepSource(chat.sources, s);
     // They come just before the search, or the reading, they are from is done (ai.rs).
-    const from = r.steps.findLast((s) => (s.how === "search" || s.how === "read") && s.state === "busy");
-    if (from) from.found = text.map((s) => s.n);
+    const from = outOn(r, "search", text.n) ?? outOn(r, "read", text.n);
+    if (from) from.found = text.pages.map((s) => s.n);
     for (const row of r.els.values()) if (row.looked) relookSteps(row);
   } else if (kind === "asked-tail") {
     // The reminder sent with the question, changed on the way (its search turned down).
@@ -1141,6 +1156,9 @@ export function onAi({ id, kind, text }) {
   } else if (kind === "setting") {
     addStep(r, "setting", [text]);
   } else if (kind === "file") {
+    // Read by the model, not only given: what it says may come from the file, as with a
+    // screenshot (look). Set even when the reply is stopped before it ends.
+    chat.looked = true;
     addStep(r, "file", [text]);
     pet.render();
   } else if (kind === "file-fail") {
@@ -1185,15 +1203,17 @@ export function onAi({ id, kind, text }) {
     short.state = "busy";
     stepChanged(r);
   } else if (kind === "short") {
-    // What was said was too long for the model, so the chat goes on with this instead.
-    chat.history = text;
-    // What came before this question is a summary now: an edit further back starts the
-    // chat over (cutAt), one of this question goes back to just before its entry.
-    const asked = chat.items.indexOf(r) - 1;
-    chat.folded = asked - 1;
-    if (chat.items[asked]) chat.items[asked].said = text.findLast((h) => h.role === "user");
+    // What was said was too long for the model, so the chat goes on with this instead: all but
+    // the latest of it (`kept`) is a summary now. An edit of what went into that starts the
+    // chat over (cutAt); one after it goes back to just before its entry, as ever.
+    chat.history = putShorter(chat.history, text.history, text.kept);
+    chat.folded = foldedAfter(chat.items, chat.history, text.kept, chat.folded);
+    // Done, and stays done: the turn may still go wrong or be stopped after this.
     const short = shortening(r);
-    if (short) short.kept = true;
+    if (short) [short.kept, short.state] = [true, "done"];
+    stepChanged(r);
+  } else if (kind === "halfway") {
+    [r.aloud, r.searches] = [text.aloud, text.search];
   } else if (kind === "done" || kind === "error") {
     r.tried = triedLast(r.steps.slice(r.stepsFrom ?? 0)); // and it still went wrong, if it did
     endReply(r);
@@ -1700,39 +1720,44 @@ function asDrawn(n) {
 function finishReply(r) {
   if (!r.ended || r.buffer || r.finished || chat?.reply !== r) return;
   r.finished = true;
+  r.overAt = now();
   clearTimeout(r.headTimer);
   // Gone wrong with something to show for it, it stays as it is, to go on from there.
   const did = r.steps.some((s) => s.state === "done" && !["round", "retry", "shorten"].includes(s.how));
   r.broke = Boolean(r.error) && (Boolean(r.full.trim()) || did);
   if (r.broke) {
     breakOff(r);
-  } else if (r.error || !r.full.trim()) {
-    chat.history.pop(); // the question goes unanswered
-    chat.log.pop(); // nor is it gone over for memory
-    chat.saidAt = 0; // and the time may have gone with it
-    // Not answered: the question stays up, to be asked again as it was.
+  } else if (replyKept(r)) {
+    keepSaid(r);
+    // Stopped, what there is may be from a search its provider has yet to tell of.
+    if (r.stopped && r.searches) chat.searched = true;
+  } else if (r.stopped) {
+    // Before it answered, or where that may have been the model still thinking: the question
+    // stays in the chat, for the next message to go by, with nothing for an answer (ai.rs
+    // `Turn::words`). Memory doesn't go over it.
+    r.said = { role: "assistant", text: "" };
+    chat.history.push(r.said);
+    chat.log.pop();
+  } else {
+    // Gone wrong, or declined: neither the question nor what it said goes on as context, nor
+    // to memory, and the time may have gone with them.
+    chat.history.pop();
+    chat.log.pop();
+    chat.saidAt = 0;
+  }
+  if (!r.broke && (r.error || !r.full.trim())) {
+    // Nothing to show for it. Not answered, the question stays up, to be asked again as it was.
     r.failed = !r.stopped;
     unstay(r);
     r.body.replaceChildren(r.stopped ? el("div", "err stopped", "停下了") : sayTrouble(r, "重试", askAgain));
     r.work = null;
-  } else if (!replyKept(r)) {
-    // Declined, or stopped halfway (cut off, it may have been the model still thinking):
-    // neither the question nor what it said goes on as context, nor to memory.
-    chat.history.pop();
-    chat.log.pop();
-    chat.saidAt = 0;
-  } else {
-    r.said = { role: "assistant", text: r.full.trim() };
-    chat.history.push(r.said);
-    r.logged = logChat("assistant", r.full.trim());
   }
   if (r.error) pet.playOnce(pick(ANIMS.toolError), { force: true, minMs: 1500 });
   if (r.work && !r.broke) {
     // Typed out before it ended, its last line was drawn settled: now it is drawn whole,
     // with the answer told from how it got there.
     showReply(r);
-    // Stopped halfway, it isn't kept as said: the model won't know of it.
-    if (r.stopped) setHead(r, "stopped", "停下了，这轮没记下");
+    if (r.stopped) setHead(r, "stopped", replyKept(r) ? "停下了" : "停下了，这段没记下");
     else setHead(r, "done", "已完成", `用时 ${took(now() - r.since)}`);
     r.head.classList.remove("live");
     r.head.disabled = !r.work.childNodes.length;
@@ -1765,15 +1790,20 @@ function finishReply(r) {
   pet.render();
 }
 
+/** What reply `r` said goes on as part of the chat, with the pages it used. */
+function keepSaid(r) {
+  const text = r.full.trim();
+  r.said = { role: "assistant", text, pages: pagesUsed(text, r.steps, (n) => chat.sources.get(n)) };
+  chat.history.push(r.said);
+  r.logged = logChat("assistant", text);
+}
+
 /** A reply went wrong halfway: what there is of it stays, as far as it got, in the chat as
  *  well, so that the next message has it to go by; under it, a way to have it go on. */
 function breakOff(r) {
   r.failed = true; // the question stays up
-  r.brokeAt = now();
   if (r.full.trim()) {
-    r.said = { role: "assistant", text: r.full.trim() };
-    chat.history.push(r.said);
-    r.logged = logChat("assistant", r.full.trim());
+    keepSaid(r);
   } else {
     // Nothing said to answer the question with.
     chat.history.pop();
@@ -1856,7 +1886,7 @@ function carryOn(r) {
   unstay(r);
   Object.assign(r, { trouble: null, again: null, ended: false, finished: false, broke: false, toEnd: false, failed: false, error: null, tried: undefined });
   r.stepsFrom = r.steps.length; // what goes wrong from here on is told of afresh
-  r.since += now() - r.brokeAt;
+  r.since += now() - r.overAt;
   r.head.classList.add("live");
   sayHead(r, { how: "think" });
   chat.phase = "waiting";
@@ -1901,7 +1931,8 @@ function showMore() {
   }
 }
 
-/** The reply under way stops where it is, keeping what has come of it. */
+/** The reply under way stops where it is, and the chat goes on with what has come of it: by its
+ *  button, or for an edit of its message. */
 function stopReply() {
   const r = chat.reply;
   if (!r || r.finished) return;
@@ -2244,9 +2275,13 @@ export function layoutChat() {
   for (const m of list) {
     m.el.classList.toggle("nox", m !== closer);
     m.el.classList.toggle("tailless", m !== last);
-    const [copies, redoes] = [Boolean(copyText(m)), canRedo(m)];
-    m.el.classList.toggle("noacts", !copies && !redoes);
+    const [copies, redoes, stops] = [Boolean(copyText(m)), canRedo(m), canStop(m)];
+    m.el.classList.toggle("noacts", !copies && !redoes && !stops);
     m.el.classList.toggle("noredo", !redoes);
+    // Over, stop goes, but not while the cursor is there (hover): "重新生成" would come in its
+    // place just as it is clicked.
+    if (stops || !m.el.classList.contains("hover")) m.el.classList.toggle("nostop", !stops);
+    m.stop.disabled = !stops;
     m.copy.disabled = !copies;
   }
   if (back && closer) {

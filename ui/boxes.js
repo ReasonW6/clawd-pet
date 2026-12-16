@@ -13,7 +13,7 @@ const WIDEST = [420, 800];
 const HIGH = 0.64;
 /** What goes round the words of a box across the chat's column: its border, a scrollbar and the
  *  buttons beside it. */
-const AROUND = 64;
+const AROUND = 83;
 
 /** The three sizes on a screen with `width` by `height` to work with: how wide the words get
  *  (`words`), and how high the chat does, as much of it as a size brings with it (`high`; the

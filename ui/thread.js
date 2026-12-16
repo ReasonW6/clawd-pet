@@ -53,6 +53,29 @@ export function cutAt(list, items, i, key, folded = -1) {
 }
 
 /**
+ * The chat put shorter (`fresh`, of which the latest `kept` are messages it had) in the place
+ * of `list`. Those stay the entries they were, which is what the bubbles know them by, saying
+ * what they say now: one that was most of the chat is put shorter where it is.
+ */
+export function putShorter(list, fresh, kept) {
+  const own = list.slice(-kept);
+  fresh.slice(-kept).forEach((h, i) => Object.assign(own[i], h));
+  return [...fresh.slice(0, -kept), ...own];
+}
+
+/**
+ * The last of the bubbles `items` that went into a summary, once the chat as sent along was put
+ * shorter (`history`, of which the latest `kept` are the chat's own): those before the first
+ * bubble that still has its entry among them. Never fewer than had gone before (`folded`); -1
+ * for none. With no bubble's entry among them, all of them went.
+ */
+export function foldedAfter(items, history, kept, folded = -1) {
+  const own = new Set(history.slice(-kept));
+  const first = items.findIndex((m) => own.has(m.said));
+  return Math.max(folded, first < 0 ? items.length - 1 : first - 1);
+}
+
+/**
  * Where along the chat a turn of the wheel by `dist` from `from` comes to the end of a long
  * reply's own words, which is as far as it goes; null when there is none on the way. `spans`
  * as keepPlace has them, newest first, with how much of each doesn't fit into its card
@@ -76,10 +99,10 @@ export function trimCount(items, asks, max) {
   return n;
 }
 
-/** Whether a reply that has ended goes on as said: not one that went wrong, said
- *  nothing, was declined, or was stopped (cut off, it may be the model still thinking,
- *  unmarked, rather than its answer). */
-export const replyKept = (r) => !r.error && Boolean(r.full?.trim()) && !r.refused && !r.stopped;
+/** Whether a reply that has ended goes on as said: not one that went wrong, said nothing or
+ *  was declined, nor one stopped halfway of a model that thinks aloud (`aloud`): it may be the
+ *  model still thinking, unmarked until that ends, rather than its answer. */
+export const replyKept = (r) => !r.error && Boolean(r.full?.trim()) && !r.refused && !(r.stopped && r.aloud);
 
 /** Whether an open box keeps the chat from closing itself: something typed in it (for a
  *  message being edited, something other than what it said), files in the one for the next

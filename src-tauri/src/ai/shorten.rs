@@ -5,7 +5,8 @@ use super::fail::{clip, too_long, Fail};
 use super::prompts::{fill, inner};
 use super::target::Target;
 use super::usage::Kind;
-use super::{ask, files, Turn};
+use super::{ask, brief, exa, files, Turn};
+use serde::Serialize;
 use serde_json::Value;
 
 /// Only a message longer than this (in characters) is put shorter by itself.
@@ -17,6 +18,13 @@ const ENDS: usize = 500;
 
 /// What came before isn't worth putting shorter from this little down.
 const LEAST: usize = 1000;
+
+/// The latest turns stay as they are, as much of them as is this part of the chat: what the user
+/// just said is mostly about those.
+const STAYS: usize = 4;
+
+/// Pages told of with a chat put shorter, at most.
+const PAGES: usize = 20;
 
 /// Parts a text may be put shorter in. One that takes more is too much for the model.
 const PARTS: usize = 16;
@@ -44,9 +52,17 @@ pub fn halve_results(msgs: &mut [Value]) -> bool {
     halved
 }
 
-/// The chat put shorter: the one message that is most of it or, without one, all that came
-/// before what the user just said. None when there is nothing to put shorter.
-pub async fn shorten(t: &Target, chat: &[Turn]) -> Result<Option<Vec<Turn>>, Fail> {
+/// A chat put shorter, which goes to the page as it is.
+#[derive(Serialize)]
+pub struct Short {
+    pub history: Vec<Turn>,
+    /// How many of them, the latest, are the chat's own, the ones before standing for the rest.
+    pub kept: usize,
+}
+
+/// `chat`, number `of`, put shorter: the one message that is most of it or, without one, what
+/// came before its latest turns. None when there is nothing to put shorter.
+pub async fn shorten(t: &Target, of: u64, chat: &[Turn]) -> Result<Option<Short>, Fail> {
     let Some((asked, before)) = chat.split_last() else { return Ok(None) };
     let (head, middle, tail) = split(&asked.text);
     let question = format!("{head}{}{tail}", if middle.is_empty() { "" } else { "……" });
@@ -63,15 +79,72 @@ pub async fn shorten(t: &Target, chat: &[Turn]) -> Result<Option<Vec<Turn>>, Fai
         let short = digest(t, middle, &question).await?;
         *piece = format!("{head}\n（这里原来很长，下面是压缩后的内容：）\n{short}\n（压缩的内容到这里为止）\n{tail}");
         chat[i].short = true;
-        return Ok(Some(chat));
+        return Ok(Some(Short { kept: chat.len(), history: chat }));
     }
     if lens[..before.len()].iter().sum::<usize>() <= LEAST {
         return Ok(None);
     }
-    let said: Vec<String> = before.iter().map(said).collect();
+    let (old, stay) = before.split_at(before.len() - staying(before, &lens, all));
+    let said: Vec<String> = old.iter().map(said).collect();
     let short = digest(t, &said.join("\n\n"), &question).await?;
+    // The files and the pages of what is gone, by which they can be had again: said with it,
+    // but for the pages that the message right after tells of.
+    let gave = once(old.iter().flat_map(|h| h.gave.iter().chain(&h.files).copied()));
+    let next = &stay.first().unwrap_or(asked).tail;
+    let (there, gone): (Vec<usize>, Vec<usize>) =
+        once(old.iter().flat_map(|h| h.pages.iter().copied())).into_iter().partition(|n| next.contains(&format!("[{n}] ")));
+    let gone = fewer(gone, &short);
+    let tail = brief::put_shorter(&t.edits, &files::paths(&gave), &exa::told(of, &gone));
     let turn = |role: &str, text: String| Turn { role: role.into(), text, short: true, ..Default::default() };
-    Ok(Some(vec![turn("user", "前面聊得太长了，先压缩一下，再接着聊。".into()), turn("assistant", short), asked.clone()]))
+    let word = Turn { tail, gave, ..turn("user", inner("shortened").into()) };
+    let mut history = vec![word, Turn { pages: [there, gone].concat(), ..turn("assistant", short) }];
+    history.extend_from_slice(stay);
+    history.push(asked.clone());
+    Ok(Some(Short { history, kept: stay.len() + 1 }))
+}
+
+/// How many of the turns `before` what the user just said stay as they are: the latest, from a
+/// message of the user's on, as long as together they are no more than their part of the chat
+/// (`all` characters, each turn `lens`). None where little would be left to put shorter.
+fn staying(before: &[Turn], lens: &[usize], all: usize) -> usize {
+    let (mut room, mut stay) = (all / STAYS, 0);
+    for (i, h) in before.iter().enumerate().rev() {
+        if lens[i] > room {
+            break;
+        }
+        room -= lens[i];
+        if h.role == "user" {
+            stay = before.len() - i;
+        }
+    }
+    let rest: usize = lens[..before.len() - stay].iter().sum();
+    if rest > LEAST {
+        stay
+    } else {
+        0
+    }
+}
+
+/// Each of `all` once, where it came first.
+fn once<T: PartialEq>(all: impl Iterator<Item = T>) -> Vec<T> {
+    let mut list = Vec::new();
+    for x in all {
+        if !list.contains(&x) {
+            list.push(x);
+        }
+    }
+    list
+}
+
+/// `pages`, no more than `PAGES` of them: the first go that `short` doesn't point at.
+fn fewer(mut pages: Vec<usize>, short: &str) -> Vec<usize> {
+    let mut over = pages.len().saturating_sub(PAGES);
+    pages.retain(|n| {
+        let goes = over > 0 && !short.contains(&format!("[{n}]"));
+        over -= usize::from(goes);
+        !goes
+    });
+    pages
 }
 
 /// What `h` says (None) and each of the words it quotes (by their place), which a long one
@@ -91,12 +164,12 @@ fn most(chat: &[Turn], all: usize) -> Option<(usize, Option<usize>)> {
 }
 
 /// A turn as it goes into what the model puts shorter: with where the files it came with are,
-/// which the chat then goes on without.
+/// which are no longer sent along then.
 fn said(h: &Turn) -> String {
     let files: String = files::paths(&h.files).iter().map(|path| format!("\n（附了文件 {path}）")).collect();
     let quoted = h.quoted();
     let quoted = if quoted.is_empty() { quoted } else { format!("\n{quoted}") };
-    format!("{}：{quoted}{}{files}", if h.role == "user" { "用户" } else { "你" }, h.text)
+    format!("{}：{quoted}{}{files}", if h.role == "user" { "用户" } else { "你" }, h.words())
 }
 
 /// The start and the end of `text`, which stay as they are, with what is in between.
@@ -157,6 +230,32 @@ mod tests {
         // Two long ones: neither is most of it.
         let chat = [turn(&long, &[]), turn("翻译一下", &[&long])];
         assert_eq!(most(&chat, all(&chat)), None);
+    }
+
+    #[test]
+    fn the_latest_turns_stay_as_they_are() {
+        let chat = |lens: &[usize]| -> Vec<Turn> {
+            let role = |i: usize| if i.is_multiple_of(2) { "user" } else { "assistant" };
+            lens.iter().enumerate().map(|(i, n)| Turn { role: role(i).into(), text: "字".repeat(*n), ..Default::default() }).collect()
+        };
+        let stay = |lens: &[usize]| staying(&chat(lens), lens, lens.iter().sum());
+        // Two exchanges are a quarter of it, a third is more.
+        assert_eq!(stay(&[3000, 3000, 500, 500, 500, 500, 500, 500]), 4);
+        // From one of the user's on: never a reply without what it is to.
+        assert_eq!(stay(&[3000, 3000, 3000, 100]), 0);
+        assert_eq!(stay(&[3000, 3000, 10, 100, 10, 100]), 4);
+        // With little left to put shorter, all of it is.
+        assert_eq!(stay(&[400, 400, 10, 100]), 0);
+    }
+
+    #[test]
+    fn pages_told_of_are_those_pointed_at_and_the_latest() {
+        assert_eq!(once([3, 1, 3, 2, 1].into_iter()), [3, 1, 2]);
+        let all: Vec<usize> = (1..=PAGES + 2).collect();
+        let kept = fewer(all.clone(), "照 [1][3] 说的");
+        assert_eq!(kept.len(), PAGES);
+        assert!(kept.contains(&1) && kept.contains(&3) && !kept.contains(&2) && !kept.contains(&4));
+        assert_eq!(fewer(all[..PAGES].to_vec(), ""), all[..PAGES]);
     }
 
     #[test]

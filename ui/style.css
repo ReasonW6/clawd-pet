@@ -1554,7 +1554,7 @@ body.tight #quota-card {
 .msg.ai .body {
   /* Room left within the column for the card's border, a scrollbar, and the buttons beside
      it (chat.js `ACTS_ROOM`), which may go a little past it. */
-  max-width: min(var(--box, var(--box-0, 240px)), calc(var(--chat-w, 300px) - 60px));
+  max-width: min(var(--box, var(--box-0, 240px)), calc(var(--chat-w, 300px) - 79px));
   min-width: 46px;
   padding: 8px 14px 9px;
   user-select: text;
@@ -2228,6 +2228,7 @@ body.tight #quota-card {
   width: 0;
 }
 
+/* As Claude Code's: a filled square with round corners, the Enter that sends in it. */
 .msg .send {
   flex: none;
   display: grid;
@@ -2235,53 +2236,36 @@ body.tight #quota-card {
   width: 28px;
   height: 28px;
   padding: 0;
-  border: 2px solid var(--ink);
-  border-radius: 50%;
-  background: var(--clawd);
+  border: 0;
+  border-radius: 8px;
+  background: #c6613f;
   color: #fff;
-  box-shadow: 1px 2px 0 rgba(0, 0, 0, 0.15);
   cursor: pointer;
   transition:
     background 0.15s,
-    color 0.15s,
-    border-color 0.15s,
-    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-/* Pops when there is something to send. */
-.msg .send:enabled {
-  animation: send-ready 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-@keyframes send-ready {
-  from {
-    transform: scale(0.6);
-  }
+    transform 0.15s ease-out;
 }
 
 .msg .send:enabled:hover {
-  background: #ea8c5e;
-  transform: translateY(-1px) scale(1.06);
+  background: #b35435;
 }
 
 .msg .send:enabled:active {
-  transform: scale(0.88);
+  transform: scale(0.94);
 }
 
+/* Nothing to send yet. */
 .msg .send:disabled {
-  background: rgba(255, 255, 255, 0.55);
-  border-color: #e3b9a0;
-  color: #d4a68c;
-  box-shadow: none;
+  background: #e8c3b1;
   cursor: default;
 }
 
 .msg .send svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2.4;
+  stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -2348,8 +2332,8 @@ body.tight #quota-card {
   transform: scale(0.9) rotate(90deg);
 }
 
-/* ---- copy, edit, again: a little pill beside the bubble, on the side there is room on (right of
-   a reply, left of a message), level with its last line, with the cursor on the bubble */
+/* ---- copy, edit, stop, again: a little pill beside the bubble, on the side there is room on
+   (right of a reply, left of a message), level with its last line, with the cursor on the bubble */
 
 .msg.hover {
   z-index: 1;
@@ -2360,7 +2344,7 @@ body.tight #quota-card {
 .msg .aim {
   display: none;
   position: absolute;
-  right: -60px;
+  right: -79px;
   left: 50%;
   z-index: -1;
 }
@@ -2428,9 +2412,11 @@ body.tight #quota-card {
   transition-delay: 0.2s;
 }
 
-/* Edit is on the user's own messages only, again on the latest reply, and a box has none. */
+/* Edit is on the user's own messages only, again on the latest reply, stop on one under way, and
+   a box has none. */
 .msg:not(.me) .acts .edit,
 .msg.noredo .acts .redo,
+.msg.nostop .acts .stop,
 .msg.compose .acts {
   display: none;
 }
@@ -2461,7 +2447,7 @@ body.tight #quota-card {
   transform: scale(0.85);
 }
 
-/* Nothing to copy yet. */
+/* Nothing to copy yet, or to stop any more. */
 .msg .acts button:disabled {
   opacity: 0.35;
   cursor: default;
@@ -2483,6 +2469,11 @@ body.tight #quota-card {
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.msg .acts .stop svg {
+  fill: currentColor;
+  stroke: none;
 }
 
 /* Copied: a tick for a moment. */
@@ -3271,7 +3262,7 @@ body.tight #quota-card {
   outline: none;
 }
 
-/* Stopped for an edit before it said anything. */
+/* Stopped before it said anything. */
 .msg .err.stopped {
   color: var(--muted);
 }

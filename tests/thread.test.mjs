@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { turnsOf, cutAt, trimCount, replyKept, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, grouped, partsOf, answerIn, quotesOf, tidy } = await import("../ui/thread.js");
+const { turnsOf, cutAt, putShorter, foldedAfter, trimCount, replyKept, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, grouped, partsOf, answerIn, quotesOf, tidy } = await import("../ui/thread.js");
 
 const asks = (m) => m.kind === "me";
 const me = (n) => ({ kind: "me", n });
@@ -117,6 +117,44 @@ test("entries cut off the front, or folded into a summary, leave nothing before 
   assert.deepEqual(cutAt(short, items, 2, "said", 3), []);
 });
 
+test("a chat put shorter keeps its latest messages as the bubbles know them", () => {
+  const list = ["一", "二", "三", "四", "五"].map((text) => ({ text, tail: "" }));
+  const items = list.map((said) => ({ said }));
+  const summary = [{ text: "太长了", short: true }, { text: "要点", short: true }];
+  const now = putShorter(list, [...summary, { text: "四", tail: "" }, { text: "五", tail: "（9:00）" }], 2);
+  assert.deepEqual(now.map((h) => h.text), ["太长了", "要点", "四", "五"]);
+  assert.ok(now[2] === items[3].said && now[3] === items[4].said);
+  assert.equal(items[4].said.tail, "（9:00）");
+  // An edit of one of those goes back to just before it, and of one before them, to the start.
+  assert.deepEqual(cutAt(now, items, 4, "said", 2), now.slice(0, 3));
+  assert.deepEqual(cutAt(now, items, 1, "said", 2), []);
+  // One of them put shorter where it is: all of them stay.
+  const same = putShorter(list, list.map((h, i) => (i ? { ...h } : { text: "短的", short: true })), 5);
+  assert.ok(same.every((h, i) => h === list[i]) && list[0].text === "短的");
+});
+
+test("the bubbles that went into a summary are those before the first the chat still has", () => {
+  const list = ["一", "二", "三", "四", "五"].map((text) => ({ text }));
+  const items = [{}, ...list.map((said) => ({ said }))]; // the pet opened with the first
+  const summary = [{ text: "太长了", short: true }, { text: "要点", short: true }];
+  let now = putShorter(list, [...summary, { text: "四" }, { text: "五" }], 2);
+  assert.equal(foldedAfter(items, now, 2), 3);
+  // Put shorter again, the earlier summary with it: further on, never back.
+  now = putShorter(now, [...summary.map((h) => ({ ...h })), { text: "五" }], 1);
+  assert.equal(foldedAfter(items, now, 1, 3), 4);
+  assert.equal(foldedAfter(items, now, 3, 4), 4);
+  // One message put shorter where it is: the chat keeps all of it, nothing more is folded.
+  const same = putShorter(list, list.map((h) => ({ ...h })), 5);
+  assert.equal(foldedAfter(items, same, 5), 0);
+  assert.equal(foldedAfter(items.slice(1), same, 5), -1);
+  // Its oldest bubbles let go of (trimCount): only those still on show count.
+  const short = putShorter(list, [...summary, { text: "四" }, { text: "五" }], 2);
+  assert.equal(foldedAfter(items.slice(3), short, 2), 0);
+  assert.equal(foldedAfter(items.slice(4), short, 2), -1);
+  // None of them still the chat's own: all of them went.
+  assert.equal(foldedAfter(items.slice(0, 3), short, 2), 2);
+});
+
 test("a long chat lets go of its oldest turns whole", () => {
   const items = [ai(0), me(1), ai(1), me(2), ai(2), me(3), ai(3)];
   assert.equal(trimCount(items, asks, 7), 0);
@@ -127,13 +165,16 @@ test("a long chat lets go of its oldest turns whole", () => {
   assert.equal(trimCount([], asks, 0), 0);
 });
 
-test("only a reply that answered goes on as said: not one stopped halfway", () => {
+test("only a reply that answered goes on as said, as far as it got when stopped", () => {
   assert.equal(replyKept({ full: "好的" }), true);
   assert.equal(replyKept({ full: "  " }), false);
   assert.equal(replyKept({ full: "x", error: "没有密钥" }), false);
   assert.equal(replyKept({ full: "x", refused: true }), false);
-  // Stopped for an edit, what came may be the model thinking, unmarked till it ends.
-  assert.equal(replyKept({ full: "用户想问…", stopped: true }), false);
+  assert.equal(replyKept({ full: "好的，先", stopped: true }), true);
+  assert.equal(replyKept({ full: "", stopped: true }), false);
+  // Of a model that thinks aloud, that may be it thinking, unmarked till it ends.
+  assert.equal(replyKept({ full: "用户想问…", stopped: true, aloud: true }), false);
+  assert.equal(replyKept({ full: "好的", aloud: true }), true);
 });
 
 test("a message being edited holds the chat open only once changed, or with the pet focused", () => {

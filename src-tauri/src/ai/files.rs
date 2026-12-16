@@ -359,18 +359,19 @@ pub fn read(chat: u64, given: &[u64], path: &str, from: usize, sees: bool) -> Re
         let rest = named(path).strip_prefix(&named(&g.shown.path)).map(str::to_owned);
         rest.is_some_and(|rest| rest.is_empty() || (g.shown.kind == "folder" && rest.starts_with('\\')))
     };
-    let mine: Vec<PathBuf> = {
+    let mine: Vec<Source> = {
         let shelf = SHELF.locked();
-        let real = |g: &Given| match &g.source {
-            Source::At(real) => Some(real.clone()),
-            Source::Pasted(_) => None,
-        };
         let usable = |g: &&Given| shelf.chat == chat && given.contains(&g.shown.id) && within(g);
-        shelf.files.iter().filter(usable).filter_map(real).collect()
+        shelf.files.iter().filter(usable).map(|g| g.source.clone()).collect()
     };
+    // Pasted, it is nowhere on the disk.
+    if let Some(Source::Pasted(picture)) = mine.iter().find(|s| matches!(s, Source::Pasted(_))) {
+        return picture_in(picture, sees);
+    }
     // Then by where it really is: ".." and links lead elsewhere. What is read is what was
     // looked at, not whatever the path leads to by the time it is read.
-    let real = fs::canonicalize(Path::new(path)).ok().filter(|real| mine.iter().any(|g| real.starts_with(g)));
+    let real = if mine.is_empty() { None } else { fs::canonicalize(Path::new(path)).ok() };
+    let real = real.filter(|real| mine.iter().any(|s| matches!(s, Source::At(given) if real.starts_with(given))));
     let Some(real) = real else {
         return Err("没有这个文件，或者用户没给过它。只能读用户消息里写了完整路径的、附上来的，和用户给的文件夹里的".into());
     };
@@ -830,7 +831,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_pasted_picture_is_given_but_is_no_path() {
+    fn a_pasted_picture_is_given_though_on_no_disk() {
         let _alone = crate::ai::tests::ONE_AT_A_TIME.locked();
         fresh();
         // A 24-bit BMP of one black pixel.
@@ -846,7 +847,10 @@ mod tests {
         // No more than there is room for.
         let (told, pictures) = beside(&[first.id, second.id], true, &mut 1);
         assert!(told.contains("这张这次没发") && pictures.len() == 1);
-        assert!(read(77, &[first.id], &first.path, 0, true).is_err());
+        // Where it isn't sent along any more (the chat put shorter), it can be looked at again;
+        // not one taken out before it was sent.
+        assert!(matches!(read(77, &[first.id], &first.path, 0, true), Ok(Content::Pictures { jpegs, .. }) if jpegs.len() == 1));
+        assert!(read(77, &[second.id], &first.path, 0, true).is_err() && read(78, &[first.id], &first.path, 0, true).is_err());
         // The page can show it, until the chat is over; not one of another chat.
         assert!(picture_of(77, first.id).unwrap().starts_with("data:image/jpeg;base64,/9j/"));
         assert!(picture_of(78, first.id).is_none());

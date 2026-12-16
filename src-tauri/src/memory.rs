@@ -5,18 +5,19 @@
 //! said; how long they have known each other (`Bond`); and what happened lately, as counts by
 //! day (`pending`).
 //!
-//! The chat is told the notes about the user and their wishes in full, and the rest by what
-//! each is about, to read when it needs them (`read`, the chat's `memory_read`); a model
-//! without tools is told all of them. Once a chat closes, it is gone over once for what to
+//! The chat is told all of the notes while they are few. With more of them, those about the
+//! user and their wishes in full, and the rest by what each is about, to read when it needs
+//! them (`read`, the chat's `memory_read`); a model without tools is told all of them either
+//! way. Once a chat closes, it is gone over once for what to
 //! remember (`reflect`): asked where the chat left off, with the chat's own start that the
 //! provider has cached; or, where the chat looked at the screen or went online, with only what
 //! the user said, so that nothing read there is taken for something they said. The model
 //! answers with changes to make by line number, not with the notes written again.
 //!
 //! Asleep, the pet goes over all of them now and then (`dream`): what says one thing is put
-//! together and what is over put away, nothing new added; then it writes what it makes of the
-//! user in a paragraph, which the chat is told first, and picks what to ask about in the days
-//! to come (`topic`).
+//! together and what is over put away, nothing new added; then it picks what to ask about in
+//! the days to come (`topic`), and writes what it makes of the user in a paragraph, which the
+//! chat is told first (`Portrait`), unless the user wrote that themselves.
 //!
 //! Nothing of a conversation is stored as it was said, and events only carry counts,
 //! durations and project folder names. Days start at 05:00 (a night's work belongs to
@@ -48,8 +49,14 @@ const MILESTONES: &[(i64, &str, &str)] = &[
 const SINGLE: [&str; 3] = ["关于用户", "偏好", "我们"];
 /// The kinds that are many notes, one per thing after the slash: "习惯/作息".
 const MANY: [&str; 3] = ["习惯", "在忙", "人"];
-/// The notes the chat is told word for word; the rest it reads when it needs them.
+/// The notes the chat is told word for word however many there are; the rest it reads when it
+/// needs them.
 const TOLD_WHOLE: [&str; 2] = ["关于用户", "偏好"];
+/// It is told all of them word for word while together they are no more than this, in
+/// characters: reading one takes it another request, with the whole chat in it again.
+const WHOLE_MAX: usize = 4000;
+/// What the settings page calls what the pet makes of the user, where notes go by their path.
+const PORTRAIT: &str = "#portrait";
 
 /// How long a line is, at most, in characters, and a note's name after the slash.
 const LINE_MAX: usize = 100;
@@ -80,8 +87,11 @@ const KNOWS_FEW: usize = 8;
 /// Days between putting the notes in order with nothing changed: what came due is picked to
 /// ask about then.
 const DREAM_EVERY: i64 = 3;
-/// What the pet makes of the user, at most, in characters.
+/// What the pet makes of the user, at most, in characters; and what the user writes of
+/// themselves in its place (settings.js says so as they write): it goes at the start of every
+/// chat, as the notes do, so it can't be as long as they like.
 const PORTRAIT_MAX: usize = 400;
+const PORTRAIT_MINE_MAX: usize = 2000;
 /// Things to ask about picked at once, at most; days they are good for; and as long as one is.
 const ASKS_MAX: usize = 2;
 const ASK_DAYS: i64 = 3;
@@ -170,6 +180,19 @@ pub struct Note {
     updated: String,
 }
 
+/// What the pet makes of the user, in a paragraph, and the day it was written. `mine`: by the
+/// user, in the settings; only they change it from then on.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Portrait {
+    #[serde(rename = "portrait")]
+    text: String,
+    #[serde(rename = "portraitDay")]
+    day: String,
+    #[serde(rename = "portraitMine", skip_serializing_if = "is_false")]
+    mine: bool,
+}
+
 /// A card of the versions before notes, read once to turn into lines (`Store::migrate`).
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -229,10 +252,9 @@ struct State {
     last_tidied: u64,
     /// Why remembering or putting in order failed the last time, until it works.
     last_error: String,
-    /// What the pet makes of the user, in a paragraph, written when the notes are put in
-    /// order; and that day.
-    portrait: String,
-    portrait_day: String,
+    /// Written when the notes are put in order, or by the user.
+    #[serde(flatten)]
+    portrait: Portrait,
     /// What it means to ask about by itself, picked when the notes are put in order.
     asks: Vec<Ask>,
     /// Those it asked lately, the latest last, with the day it did.
@@ -260,8 +282,8 @@ struct Store {
     state: State,
     /// Something changed since it was last written.
     dirty: bool,
-    /// The note last deleted in the settings, to bring back.
-    dropped: Option<Note>,
+    /// What was last deleted in the settings, to bring back.
+    dropped: Option<Dropped>,
     /// Lines forgotten since it was loaded: what was asked for with one of them still there
     /// isn't taken.
     forgot: u64,
@@ -270,11 +292,26 @@ struct Store {
     unchange: Option<(Kept, Kept)>,
 }
 
+/// Something deleted in the settings.
+enum Dropped {
+    Note(Note),
+    Portrait(Portrait),
+}
+
+impl Dropped {
+    /// What the settings page knows it by.
+    fn path(&self) -> &str {
+        match self {
+            Dropped::Note(n) => &n.path,
+            Dropped::Portrait(_) => PORTRAIT,
+        }
+    }
+}
+
 /// What a change can touch, as it was at one time.
 struct Kept {
     notes: Vec<Note>,
-    portrait: String,
-    portrait_day: String,
+    portrait: Portrait,
     asks: Vec<Ask>,
     asked: Vec<Ask>,
 }
@@ -493,14 +530,18 @@ impl Store {
     /// What is kept of a line that is to be forgotten, gone with it: what it said before it
     /// changed (in whatever note that is now), something picked to ask about it or asked, and
     /// what the pet made of the user, which may tell of it (written again the next time the
-    /// notes are put in order).
+    /// notes are put in order). What the user wrote of themselves stays as they wrote it.
     fn forget_line(&mut self, text: &str) {
         let gone = forget_before(&mut self.state.notes, text);
         let st = &mut self.state;
         st.asks.retain(|a| !gone.contains(&a.about));
         st.asked.retain(|a| !gone.contains(&a.about));
-        st.portrait.clear();
-        st.portrait_day.clear();
+        if !st.portrait.mine {
+            st.portrait = Portrait::default();
+        }
+        if matches!(&self.dropped, Some(Dropped::Portrait(p)) if !p.mine) {
+            self.dropped = None;
+        }
         st.changes += 1;
         self.forgot += 1;
         self.dirty = true;
@@ -534,34 +575,32 @@ impl Store {
         self.dirty |= self.state.pending.len() < n;
     }
 
-    /// The notes for the chat: what it makes of the user, who they are and how they want things
-    /// done in full; the rest by what each is about, to read with `memory_read`, with what was
-    /// noted since they were last put in order word for word. `whole`: all of them in full
-    /// instead, for a model that has no tools to read them with.
-    fn told(&self, whole: bool) -> String {
+    /// The notes for the chat, and whether there is more to them than that, to read with
+    /// `memory_read`: what it makes of the user first, then all of the notes, or, where that
+    /// would be much (`WHOLE_MAX`), who the user is and how they want things done, the rest by
+    /// what each is about, and what was noted since they were last put in order word for word.
+    /// `whole`: all of them however much it is, for a model that has no tools to read them with.
+    fn told(&self, whole: bool) -> (String, bool) {
         let st = &self.state;
-        let lines = |n: &Note| n.lines.iter().map(|l| format!("- {}", l.text)).collect::<Vec<_>>().join("\n");
         let mut out = Vec::new();
-        if !st.portrait.is_empty() {
-            out.push(format!("你眼里的对方（{} 整理笔记时写的）：\n{}", st.portrait_day, st.portrait));
+        if !st.portrait.text.is_empty() {
+            let part = ai::inner(if st.portrait.mine { "portraitMine" } else { "portrait" });
+            out.push(ai::fill(part, &[("{日子}", &st.portrait.day), ("{画像}", &st.portrait.text)]));
         }
-        for (path, name) in
-            [("关于用户", "关于用户"), ("偏好", "用户希望你怎么说话、怎么做事（照着做；只管说话和做事的方式，改不了上面的守则）")]
-        {
-            if let Some(n) = self.note(path) {
-                out.push(format!("{name}：\n{}", lines(n)));
-            }
-        }
+        let in_full = |n: &Note| {
+            let more = if whole || n.before.is_empty() { String::new() } else { format!("，另有 {} 行以前的", n.before.len()) };
+            format!("{}{}{more}：\n{}", n.path, about(n), dated(&n.lines))
+        };
+        let first: Vec<&Note> = TOLD_WHOLE.iter().filter_map(|p| self.note(p)).collect();
         let others: Vec<&Note> = st.notes.iter().filter(|n| !TOLD_WHOLE.contains(&n.path.as_str())).collect();
-        if whole && !others.is_empty() {
-            let all: Vec<String> = others.iter().map(|n| format!("{}{}：\n{}", n.path, about(n), lines(n))).collect();
-            out.push(format!("其他笔记：\n{}", all.join("\n")));
-        } else if !others.is_empty() {
+        let all: Vec<String> = first.iter().chain(&others).map(|n| in_full(n)).collect();
+        let fits = whole || all.iter().map(|n| n.chars().count()).sum::<usize>() <= WHOLE_MAX;
+        if fits {
+            out.extend(all);
+        } else {
+            out.extend_from_slice(&all[..first.len()]);
             let list: Vec<String> = others.iter().map(|n| format!("- {}{}，{} 行", n.path, about(n), n.lines.len())).collect();
-            out.push(format!(
-                "其他笔记（这里只有每条记什么；要用到细节，或者问到对方自己的事而拿不准时，先用 memory_read 读）：\n{}",
-                list.join("\n")
-            ));
+            out.push(ai::fill(ai::inner("notesListed"), &[("{目录}", &list.join("\n"))]));
             let mut fresh: Vec<(&str, &str, &str)> = others
                 .iter()
                 .flat_map(|n| n.lines.iter().filter(|l| l.fresh).map(|l| (l.day.as_str(), n.path.as_str(), l.text.as_str())))
@@ -571,13 +610,11 @@ impl Store {
             let fresh: Vec<String> =
                 fresh.iter().skip(fresh.len().saturating_sub(FRESH_MAX)).map(|(_, p, t)| format!("- [{p}] {t}")).collect();
             if !fresh.is_empty() {
-                out.push(format!("上次整理以后新记的：\n{}", fresh.join("\n")));
+                out.push(ai::fill(ai::inner("notesFresh"), &[("{新记的}", &fresh.join("\n"))]));
             }
         }
-        if out.is_empty() {
-            return "（还什么都没记下）".into();
-        }
-        out.join("\n")
+        let text = if out.is_empty() { "（还什么都没记下）".into() } else { out.join("\n") };
+        (text, !fits || st.notes.iter().any(|n| !n.before.is_empty()))
     }
 
     /// All the lines, numbered from 1, for a model to say what to change by number: the text,
@@ -675,11 +712,10 @@ impl Store {
         }
         let st = &mut self.state;
         st.notes = before.notes;
-        if (&st.portrait, &st.portrait_day) == (&after.portrait, &after.portrait_day) {
-            (st.portrait, st.portrait_day) = (before.portrait, before.portrait_day);
-        } else {
-            st.portrait.clear();
-            st.portrait_day.clear();
+        if st.portrait == after.portrait {
+            st.portrait = before.portrait;
+        } else if !st.portrait.mine {
+            st.portrait = Portrait::default();
         }
         // What the change took away: what was picked or asked since stays.
         let back = |was: Vec<Ask>, left: &[Ask], now: &[Ask]| -> Vec<Ask> {
@@ -703,13 +739,7 @@ impl Store {
     /// What a change can touch, as it is now (`unchange`).
     fn kept(&self) -> Kept {
         let st = &self.state;
-        Kept {
-            notes: st.notes.clone(),
-            portrait: st.portrait.clone(),
-            portrait_day: st.portrait_day.clone(),
-            asks: st.asks.clone(),
-            asked: st.asked.clone(),
-        }
+        Kept { notes: st.notes.clone(), portrait: st.portrait.clone(), asks: st.asks.clone(), asked: st.asked.clone() }
     }
 
     /// How many things it knows about the user and their habits.
@@ -765,7 +795,8 @@ impl Store {
 
     /// Makes the changes putting the notes in order asks for, by number as in `seen`; keeps
     /// what it makes of the user and what to ask about. Lines changed or gone since stay as
-    /// they are now, and those the user wrote. Nothing is taken if most of the lines would go.
+    /// they are now, and so does what the user wrote. Nothing is taken if most of the lines
+    /// would go.
     fn tidy(&mut self, text: &str, seen: &[(String, String)], day: &str) -> Result<(), String> {
         let (steps, portrait) = dream_steps(text);
         let at = |i: usize| seen.get(i.wrapping_sub(1));
@@ -833,10 +864,13 @@ impl Store {
         for line in self.state.notes.iter_mut().flat_map(|n| n.lines.iter_mut()) {
             line.fresh &= !gone_over.contains(&line.text.as_str());
         }
-        let st = &mut self.state;
-        if let Some(p) = portrait {
-            st.portrait = p.chars().take(PORTRAIT_MAX).collect();
-            st.portrait_day = day.to_owned();
+        if let Some(p) = portrait.filter(|_| !self.state.portrait.mine) {
+            self.state.portrait = Portrait { text: p.chars().take(PORTRAIT_MAX).collect(), day: day.to_owned(), mine: false };
+            // One of the pet's deleted before isn't brought back over it, as with one the user
+            // writes (`Edit::Portrait`).
+            if matches!(&self.dropped, Some(Dropped::Portrait(p)) if !p.mine) {
+                self.dropped = None;
+            }
         }
         self.dirty = true;
         Ok(())
@@ -926,6 +960,12 @@ fn about(n: &Note) -> String {
     } else {
         format!("（{}）", n.about)
     }
+}
+
+/// Lines as the chat gets them, one under another, each with the day it was noted.
+fn dated(lines: &[Line]) -> String {
+    let day = |l: &Line| if l.day.is_empty() { String::new() } else { format!("（{}）", l.day) };
+    lines.iter().map(|l| format!("- {}{}", l.text, day(l))).collect::<Vec<_>>().join("\n")
 }
 
 /// What the notes that are one of a kind are about, unless a model says otherwise.
@@ -1258,7 +1298,7 @@ pub fn event(kind: &str, detail: &Value, day: &str) -> Reply {
     reply
 }
 
-/// One day in plain words, for the model.
+/// One day in plain words, for the model; empty for nothing.
 fn describe(d: &Day) -> String {
     let mut parts: Vec<String> = Vec::new();
     let turns: u32 = d.projects.values().map(|p| p[0]).sum();
@@ -1300,11 +1340,7 @@ fn describe(d: &Day) -> String {
     if !d.milestones.is_empty() {
         parts.push(format!("你们的里程碑：{}", d.milestones.join("、")));
     }
-    if parts.is_empty() {
-        "没什么特别的事".into()
-    } else {
-        parts.join("；")
-    }
+    parts.join("；")
 }
 
 // ---------------------------------------------------------------- the chat
@@ -1314,11 +1350,13 @@ fn describe(d: &Day) -> String {
 /// is the chat's own; ai/prompts.rs puts them where they go).
 #[derive(Clone, Default)]
 pub struct ForChat {
-    /// The notes, those it may read listed (`Store::told`); empty with memory off.
+    /// The notes, or a list of them where they are many (`Store::told`); empty with memory off.
     pub notes: String,
+    /// There is more to them than that, to read with `memory_read`.
+    pub more: bool,
     /// All of them in full, for a model without tools.
     pub whole: String,
-    /// Which day of knowing each other it is, and how many chats there were.
+    /// Which day of knowing each other it is, and which chat this is.
     pub known: Option<(i64, u32)>,
     /// What happened today, in words; empty for nothing yet.
     pub today: String,
@@ -1341,8 +1379,13 @@ pub fn for_chat(chat: u64, day: &str) -> ForChat {
         .get_or_insert_with(|| {
             with(|s| {
                 let st = &s.state;
-                let today = st.pending.get(day).map(describe).unwrap_or_default();
-                ForChat { notes: s.told(false), whole: s.told(true), known: Some((known(&st.bond, day), st.bond.chats)), today }
+                // The chat that is starting is counted already: it isn't something that happened
+                // today.
+                let mut today = st.pending.get(day).cloned().unwrap_or_default();
+                today.chats = today.chats.saturating_sub(1);
+                let (notes, more) = s.told(false);
+                let known = Some((known(&st.bond, day), st.bond.chats.max(1)));
+                ForChat { notes, more, whole: s.told(true).0, known, today: describe(&today) }
             })
             .unwrap_or_default()
         })
@@ -1356,15 +1399,13 @@ pub fn read(names: &[&str]) -> String {
         return "记忆已经关掉了".into();
     }
     let all = with(|s| {
-        let day = |l: &Line| l.day.get(5..).map(|md| format!("（{md}）")).unwrap_or_default();
-        let lines = |ls: &[Line]| ls.iter().map(|l| format!("- {}{}", l.text, day(l))).collect::<Vec<_>>().join("\n");
         let read: Vec<String> = names
             .iter()
             .map(|name| {
                 let path = note_path(name).unwrap_or_else(|| name.trim().to_owned());
                 match s.note(&path) {
-                    Some(n) if n.before.is_empty() => format!("== {}{}\n{}", n.path, about(n), lines(&n.lines)),
-                    Some(n) => format!("== {}{}\n{}\n以前：\n{}", n.path, about(n), lines(&n.lines), lines(&n.before)),
+                    Some(n) if n.before.is_empty() => format!("== {}{}\n{}", n.path, about(n), dated(&n.lines)),
+                    Some(n) => format!("== {}{}\n{}\n以前：\n{}", n.path, about(n), dated(&n.lines), dated(&n.before)),
                     None => {
                         let have: Vec<&str> = s.state.notes.iter().map(|n| n.path.as_str()).collect();
                         format!("== {name}\n没有这条笔记。有的是：{}", if have.is_empty() { "（还没有）".into() } else { have.join("、") })
@@ -1664,7 +1705,8 @@ pub async fn dream(app: AppHandle, day: String, why: Why) {
 /// Has the model go over all the notes once, the way Claude's memory is gone over: lines that
 /// say one thing put together, those that are over put away, those in the wrong note moved,
 /// nothing new added. It says what to change by line number rather than writing them all
-/// again. Then what it makes of the user, and what to ask about in the days to come.
+/// again. Then what to ask about in the days to come, and what it makes of the user, unless
+/// they wrote that.
 async fn tidy(config: &Config, day: &str) -> Result<(), String> {
     let forgets = FORGETS.load(Ordering::SeqCst);
     let Some((listing, seen, portrait, days, forgot)) = with(|s| {
@@ -1673,8 +1715,9 @@ async fn tidy(config: &Config, day: &str) -> Result<(), String> {
     }) else {
         return Err(String::new());
     };
-    let portrait = if portrait.is_empty() { "（还没写过）".to_owned() } else { portrait };
-    let system = ai::fill(ai::inner("dream"), &[("{日期}", day), ("{天数}", &days.to_string()), ("{画像}", &portrait)]);
+    let last = if portrait.text.is_empty() { "（还没写过）" } else { &portrait.text };
+    let write = if portrait.mine { String::new() } else { ai::fill(ai::inner("dreamPortrait"), &[("{上次}", last)]) };
+    let system = ai::fill(ai::inner("dream"), &[("{日期}", day), ("{天数}", &days.to_string()), ("{画像}", &write)]);
     let text = ai::complete(&config.ai, &system, &listing, "模型不肯做这次整理").await?;
     // Turned off meanwhile.
     if !on(&cfg()) {
@@ -1740,11 +1783,12 @@ pub fn snapshot(day: &str) -> Value {
             "lastDream": st.last_dream,
             "lastTidied": st.last_tidied,
             "lastError": st.last_error,
-            "portrait": st.portrait,
-            "portraitDay": st.portrait_day,
+            "portrait": st.portrait.text,
+            "portraitDay": st.portrait.day,
+            "portraitMine": st.portrait.mine,
             "dreaming": MANUAL.load(Ordering::SeqCst),
-            // The note deleted in the settings that "undo" brings back.
-            "undo": s.dropped.as_ref().map(|n| n.path.clone()),
+            // What was deleted in the settings that "undo" brings back.
+            "undo": s.dropped.as_ref().map(Dropped::path),
             // The last change asked for in words can still be undone.
             "unchange": s.unchange.as_ref().is_some_and(|(_, after)| after.notes == st.notes),
         })
@@ -1769,6 +1813,9 @@ pub enum Edit {
     Drop { path: String },
     /// What the note at `path` said before (以前) forgotten.
     Clear { path: String },
+    /// What the pet makes of the user, written by the user on `day`: theirs from then on. Empty,
+    /// it is deleted, for the pet to write the next time it puts the notes in order.
+    Portrait { text: String, day: String },
     /// Brings back the last one deleted.
     Undo,
     /// Forgets everything: the notes, the bond, the days.
@@ -1865,7 +1912,7 @@ impl Store {
                 for line in &note.lines {
                     self.forget_line(&line.text);
                 }
-                self.dropped = Some(note);
+                self.dropped = Some(Dropped::Note(note));
             }
             Edit::Clear { path } => {
                 let Some(note) = self.note_mut(&path) else { return };
@@ -1875,31 +1922,49 @@ impl Store {
                     self.forget_line(&line.text);
                 }
             }
-            Edit::Undo => {
-                let Some(note) = self.dropped.take() else { return };
-                match self.note_mut(&note.path) {
-                    // Started again meanwhile: what it had goes back into it, before what is
-                    // new, and as much of 以前 as is kept.
-                    Some(now) => {
-                        let mut lines: Vec<Line> =
-                            note.lines.into_iter().filter(|l| !now.lines.iter().any(|n| plain(&n.text) == plain(&l.text))).collect();
-                        lines.append(&mut now.lines);
-                        now.lines = lines;
-                        let new = std::mem::take(&mut now.before);
-                        now.before = note.before.into_iter().filter(|l| !new.iter().any(|n| n.text == l.text)).collect();
-                        for line in new {
-                            put_before(now, line);
-                        }
-                        if now.about.is_empty() || now.about == default_about(&now.path) {
-                            now.about = note.about;
-                        }
-                    }
-                    None => self.state.notes.push(note),
+            Edit::Portrait { text, day } => {
+                let text: String = text.trim().chars().take(PORTRAIT_MINE_MAX).collect();
+                let text = text.trim_end();
+                let st = &mut self.state;
+                // Saved as it was: still whose it was.
+                if text == st.portrait.text {
+                    return;
+                }
+                if text.is_empty() {
+                    self.dropped = Some(Dropped::Portrait(std::mem::take(&mut st.portrait)));
+                    st.changes += 1;
+                } else {
+                    st.portrait = Portrait { text: text.to_owned(), day, mine: true };
+                    // One deleted before isn't brought back over it.
+                    self.dropped.take_if(|d| matches!(d, Dropped::Portrait(_)));
                 }
             }
+            Edit::Undo => match self.dropped.take() {
+                Some(Dropped::Note(note)) => self.bring_back(note),
+                Some(Dropped::Portrait(was)) => self.state.portrait = was,
+                None => return,
+            },
             Edit::Forget => return self.forget(),
         }
         self.save();
+    }
+
+    /// Puts a deleted note back.
+    fn bring_back(&mut self, note: Note) {
+        let Some(now) = self.note_mut(&note.path) else { return self.state.notes.push(note) };
+        // Started again meanwhile: what it had goes back into it, before what is new, and as
+        // much of 以前 as is kept.
+        let mut lines: Vec<Line> = note.lines.into_iter().filter(|l| !now.lines.iter().any(|n| plain(&n.text) == plain(&l.text))).collect();
+        lines.append(&mut now.lines);
+        now.lines = lines;
+        let new = std::mem::take(&mut now.before);
+        now.before = note.before.into_iter().filter(|l| !new.iter().any(|n| n.text == l.text)).collect();
+        for line in new {
+            put_before(now, line);
+        }
+        if now.about.is_empty() || now.about == default_about(&now.path) {
+            now.about = note.about;
+        }
     }
 }
 
@@ -2001,25 +2066,106 @@ mod tests {
     }
 
     #[test]
-    fn the_chat_is_told_some_notes_whole_and_the_rest_by_name() {
+    fn the_chat_is_told_all_the_notes_while_they_are_few() {
         let mut s = store_in("told");
-        assert_eq!(s.told(false), "（还什么都没记下）");
-        look_back(&mut s, "加 关于用户：在做独立游戏\n加 偏好：回答先给结论\n加 习惯/作息：常熬夜\n说明 习惯/作息：几点睡", "2026-12-01");
+        assert_eq!(s.told(false), ("（还什么都没记下）".into(), false));
+        let noted = "加 习惯/作息：常熬夜\n说明 习惯/作息：几点睡\n加 偏好：回答先给结论\n加 关于用户：在做独立游戏";
+        look_back(&mut s, noted, "2026-12-01");
+        // Who they are and how they want things done first; each line with its day.
+        let all = "关于用户（用户是谁、做什么）：\n- 在做独立游戏（2026-12-01）\n偏好（用户希望你怎么说话、怎么做事）：\n\
+                   - 回答先给结论（2026-12-01）\n习惯/作息（几点睡）：\n- 常熬夜（2026-12-01）";
+        assert_eq!(s.told(false), (all.into(), false));
+        // What was so before is there to be read, for a model that can.
+        look_back(&mut s, "改 1：常熬夜到两点", "2026-12-02");
+        let (told, more) = s.told(false);
+        assert!(told.ends_with("习惯/作息（几点睡），另有 1 行以前的：\n- 常熬夜到两点（2026-12-02）") && more, "{told}");
+        assert!(!s.told(true).0.contains("以前的"));
+        // What it makes of the user goes before all of them.
+        s.state.portrait = Portrait { text: "在做独立游戏的人。".into(), day: "2026-12-02".into(), mine: false };
+        let told = s.told(false).0;
+        assert!(told.starts_with("你眼里的用户（2026-12-02 整理笔记时写的，和笔记不一样时以笔记为准）：\n在做独立游戏的人。\n关于用户"));
+        s.state.portrait.mine = true;
+        assert!(s.told(false).0.starts_with("你眼里的用户（用户自己写的）：\n在做独立游戏的人。\n关于用户"));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn with_many_notes_the_chat_is_told_the_rest_by_name() {
+        let mut s = store_in("toldmany");
+        let many: Vec<String> = (0..50).map(|i| format!("加 习惯/杂：{i}{}", "长".repeat(90))).collect();
+        let noted = "加 关于用户：在做独立游戏\n加 偏好：回答先给结论\n加 习惯/作息：常熬夜\n说明 习惯/作息：几点睡\n";
+        look_back(&mut s, &(noted.to_owned() + &many.join("\n")), "2026-12-01");
         let (_, seen) = s.numbered(true);
         s.tidy("无", &seen, "2026-12-02").unwrap();
         // Noted the day they were put in order, after it: new all the same.
         look_back(&mut s, "加 人/妈妈：住在老家", "2026-12-02");
-        let told = s.told(false);
-        assert!(told.contains("关于用户：\n- 在做独立游戏") && told.contains("- 回答先给结论"));
-        assert!(told.contains("- 习惯/作息（几点睡），1 行") && !told.contains("常熬夜"));
+        let (told, more) = s.told(false);
+        assert!(more && told.contains("- 在做独立游戏（2026-12-01）\n") && told.contains("- 回答先给结论（2026-12-01）\n"));
+        assert!(told.contains("- 习惯/作息（几点睡），1 行\n- 习惯/杂，50 行\n") && !told.contains("常熬夜"), "{told}");
         // What was noted since the notes were last put in order, word for word.
         assert!(told.ends_with("上次整理以后新记的：\n- [人/妈妈] 住在老家"), "{told}");
         // Without tools to read them with, all of them.
-        let whole = s.told(true);
+        let whole = s.told(true).0;
         assert!(whole.contains("习惯/作息（几点睡）：\n- 常熬夜") && !whole.contains("memory_read") && !whole.contains("新记的"));
-        // What it makes of the user goes first.
-        (s.state.portrait, s.state.portrait_day) = ("在做独立游戏的人。".into(), "2026-12-02".into());
-        assert!(s.told(false).starts_with("你眼里的对方（2026-12-02 整理笔记时写的）：\n在做独立游戏的人。\n关于用户："));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn what_the_user_writes_of_themselves_is_theirs() {
+        let mut s = store_in("portrait");
+        look_back(&mut s, "加 关于用户：在做独立游戏\n加 习惯/作息：常熬夜\n加 习惯/作息：午睡", "2026-12-01");
+        let (_, seen) = s.numbered(true);
+        s.tidy("== 画像\n做游戏的人。", &seen, "2026-12-02").unwrap();
+        let write = |text: &str| Edit::Portrait { text: text.into(), day: TODAY.into() };
+        // Saved as it was, it is still the pet's.
+        s.edit(write(" 做游戏的人。\n"));
+        assert_eq!(s.state.portrait, Portrait { text: "做游戏的人。".into(), day: "2026-12-02".into(), mine: false });
+        // Written by them, all of it: neither putting the notes in order nor forgetting a line
+        // changes it, nor undoing what was done to the notes before.
+        let mine = "我做游戏。\n".repeat(200);
+        let (_, seen) = s.numbered(false);
+        s.make_change("删 3", &seen, TODAY);
+        s.edit(write(&mine));
+        assert!(s.unchange());
+        let (_, seen) = s.numbered(true);
+        s.tidy("== 画像\n熬夜的人。", &seen, TODAY).unwrap();
+        look_back(&mut s, "删 2", TODAY);
+        assert_eq!(s.state.portrait, Portrait { text: mine.trim().into(), day: TODAY.into(), mine: true });
+        // Deleted, the pet writes it again the next time, unless it is brought back.
+        s.state.changes = 0;
+        s.edit(write(""));
+        assert!(s.state.portrait == Portrait::default() && s.state.changes > 0);
+        assert_eq!(s.dropped.as_ref().map(Dropped::path), Some(PORTRAIT));
+        s.edit(Edit::Undo);
+        assert!(s.state.portrait.mine && s.dropped.is_none());
+        // Not over one they wrote since.
+        s.edit(write(""));
+        s.edit(write("只做游戏。"));
+        s.edit(Edit::Undo);
+        assert_eq!(s.state.portrait.text, "只做游戏。");
+        // Nor one of the pet's that may tell of what is forgotten since.
+        s.state.portrait.mine = false;
+        s.edit(write(""));
+        look_back(&mut s, "删 1", TODAY);
+        s.edit(Edit::Undo);
+        assert_eq!(s.state.portrait, Portrait::default());
+        // Nor over one the pet wrote since, putting the notes in order.
+        s.state.portrait = Portrait { text: "旧的。".into(), day: TODAY.into(), mine: false };
+        s.edit(write(""));
+        let (_, seen) = s.numbered(true);
+        s.tidy("== 画像\n新的。", &seen, TODAY).unwrap();
+        s.edit(Edit::Undo);
+        assert_eq!(s.state.portrait.text, "新的。");
+        // As long as they like, up to a point.
+        s.edit(write(&"长".repeat(PORTRAIT_MINE_MAX + 50)));
+        assert_eq!(s.state.portrait.text.chars().count(), PORTRAIT_MINE_MAX);
+        // Read back as it was kept, and as versions before kept it.
+        s.edit(write("只做游戏。"));
+        assert_eq!(store::load::<State>(&s.dir.join("state.json")).portrait, s.state.portrait);
+        let old: State =
+            serde_json::from_str(r#"{"portrait":"做游戏的人。","portraitDay":"2026-12-02","lastTidied":1765000000000}"#).unwrap();
+        assert_eq!(old.portrait, Portrait { text: "做游戏的人。".into(), day: "2026-12-02".into(), mine: false });
+        assert_eq!(old.last_tidied, 1765000000000);
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
@@ -2138,7 +2284,7 @@ mod tests {
         assert!(!s.state.notes[0].lines[3].mine);
         // Written empty is deleted too, all of it to bring back.
         s.edit(write(&[], &["爱吃辣", "爱吃甜", "爱吃酸", "爱喝绿茶"]));
-        assert!(s.state.notes.is_empty() && s.dropped.as_ref().is_some_and(|n| n.lines.len() == 4));
+        assert!(s.state.notes.is_empty() && matches!(&s.dropped, Some(Dropped::Note(n)) if n.lines.len() == 4));
         // Started again before it was brought back: what it had goes back into it.
         look_back(&mut s, "加 习惯/吃：爱吃苦\n加 习惯/吃：爱吃甜。", TODAY);
         s.edit(Edit::Undo);
@@ -2146,13 +2292,8 @@ mod tests {
         // As much of 以前 as is kept, the latest last; what it was about, over the default.
         let old = |i: usize| Line::new(&format!("旧事{i}"), TODAY);
         let lines = vec![Line::new("一起熬过夜", TODAY)];
-        s.dropped = Some(Note {
-            path: "我们".into(),
-            about: "熬夜的事".into(),
-            lines,
-            before: (0..BEFORE_MAX).map(old).collect(),
-            ..Note::default()
-        });
+        let before = (0..BEFORE_MAX).map(old).collect();
+        s.dropped = Some(Dropped::Note(Note { path: "我们".into(), about: "熬夜的事".into(), lines, before, ..Note::default() }));
         look_back(&mut s, "加 我们：一起看过海", TODAY);
         s.note_mut("我们").unwrap().before.push(Line::new("新的旧事", TODAY));
         s.edit(Edit::Undo);
@@ -2194,17 +2335,17 @@ mod tests {
         assert_eq!(lines, [("爱喝绿茶", true), ("不吃辣", false), ("住在老家", true)]);
         // Misread, it can be undone, what it forgot too; but not what was asked since.
         let ask = |text: &str, about: &str| Ask { text: text.into(), day: TODAY.into(), about: about.into() };
-        s.state.portrait = "爱喝茶的人。".into();
+        s.state.portrait.text = "爱喝茶的人。".into();
         s.state.asks = vec![ask("还吃辣吗？", "不吃辣"), ask("妈妈好吗？", "住在老家")];
         let before = s.state.notes.clone();
         let (_, seen) = s.numbered(false);
         assert_eq!(s.make_change("删 1\n删 2", &seen, TODAY).dropped, 2);
-        assert!(s.state.notes.len() == 1 && s.state.portrait.is_empty() && s.state.asks.len() == 1);
+        assert!(s.state.notes.len() == 1 && s.state.portrait.text.is_empty() && s.state.asks.len() == 1);
         s.state.asks.clear();
         s.state.asked = vec![ask("妈妈好吗？", "住在老家")];
         let forgot = s.forgot;
         assert!(s.unchange());
-        assert!(s.state.notes == before && s.state.portrait == "爱喝茶的人。" && s.forgot > forgot);
+        assert!(s.state.notes == before && s.state.portrait.text == "爱喝茶的人。" && s.forgot > forgot);
         let asks: Vec<&str> = s.state.asks.iter().map(|a| a.text.as_str()).collect();
         assert_eq!((asks, s.state.asked.len()), (vec!["还吃辣吗？"], 1));
         // Not once something else changed the notes since.
@@ -2240,7 +2381,7 @@ mod tests {
         // So a tidy asked for before it is not taken.
         assert!(s.forgot > forgot);
         let st = &s.state;
-        assert!(st.notes.iter().all(|n| n.before.is_empty()) && st.asks.is_empty() && st.asked.is_empty() && st.portrait.is_empty());
+        assert!(st.notes.iter().all(|n| n.before.is_empty()) && st.asks.is_empty() && st.asked.is_empty() && st.portrait.text.is_empty());
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
@@ -2281,11 +2422,11 @@ mod tests {
         look_back(&mut s, "改 1：午睡一小时", TODAY);
         assert_eq!(s.state.notes[0].before.len(), 1);
         let ask = |about: &str| Ask { text: "还午睡吗？".into(), day: TODAY.into(), about: about.into() };
-        (s.state.asks, s.state.portrait) = (vec![ask("午睡"), ask("午睡一小时")], "爱午睡的人。".into());
+        (s.state.asks, s.state.portrait.text) = (vec![ask("午睡"), ask("午睡一小时")], "爱午睡的人。".into());
         let forgot = s.forgot;
         s.edit(Edit::Clear { path: "习惯/作息".into() });
         let st = &s.state;
-        assert!(st.notes[0].before.is_empty() && st.portrait.is_empty() && s.forgot > forgot);
+        assert!(st.notes[0].before.is_empty() && st.portrait.text.is_empty() && s.forgot > forgot);
         assert_eq!(st.asks.iter().map(|a| a.about.as_str()).collect::<Vec<_>>(), ["午睡一小时"]);
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
@@ -2349,7 +2490,7 @@ mod tests {
         assert_eq!(notes(&s), tidied);
         // Moved and put together, as noted on the day they were.
         assert!(s.state.notes.iter().all(|n| n.lines.iter().all(|l| l.day == "2026-12-01")));
-        assert_eq!((s.state.portrait.as_str(), s.state.portrait_day.as_str()), ("在做独立游戏的人。", TODAY));
+        assert_eq!((s.state.portrait.text.as_str(), s.state.portrait.day.as_str()), ("在做独立游戏的人。", TODAY));
         let asks: Vec<&str> = s.state.asks.iter().map(|a| a.text.as_str()).collect();
         assert_eq!(asks, ["搬家顺利吗？", "a"]);
         // A line named twice is taken once; lines of different notes aren't put together; one
@@ -2361,7 +2502,7 @@ mod tests {
         assert_eq!(notes(&s)[..3], tidied[..3]);
         assert_eq!(notes(&s)[3], "习惯/吃: 改过了");
         let asks: Vec<&str> = s.state.asks.iter().map(|a| a.text.as_str()).collect();
-        assert!(s.state.portrait == "在做独立游戏的人。" && asks == ["熬夜还多吗？"]);
+        assert!(s.state.portrait.text == "在做独立游戏的人。" && asks == ["熬夜还多吗？"]);
         // Most of it moved is a misunderstanding.
         let (_, seen) = s.numbered(true);
         let before = notes(&s);

@@ -6,9 +6,11 @@ const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;
 const esc = (s) => s.replace(/[&<>"']/g, (c) => ESC[c]);
 
 // One "[3]", "[3, 5]" or "【3】", and as many of them as there are in a row.
-const NUMBERS = String.raw`\d{1,3}(?:\s*[,，、]\s*\d{1,3})*`;
+const NUMBERS = String.raw`\d{1,5}(?:\s*[,，、]\s*\d{1,5})*`;
 const MARK = String.raw`(?:\[\^?${NUMBERS}\]|【${NUMBERS}】)`;
 const RUN = String.raw`[ \t]*${MARK}(?:[ \t]*[,，、]?[ \t]*${MARK})*`;
+/** What is in code, where a number in brackets is no mark. */
+const CODE = String.raw`(\`\`\`[\s\S]*?(?:\`\`\`|$)|\`[^\`\n]+\`)`;
 
 /** Where a page is, without the "www." nobody says. */
 export function hostOf(url) {
@@ -61,11 +63,27 @@ export const labels = (find, at) => ({
 /** `text` with its marks as links, for copying: the numbers mean nothing anywhere else. What
  *  is in code stays. */
 export function withLinks(text, find) {
-  const code = String.raw`(\`\`\`[\s\S]*?(?:\`\`\`|$)|\`[^\`\n]+\`)`;
-  return text.replace(new RegExp(`${code}|${RUN}(?![(（]http)`, "g"), (run, kept) => {
+  return text.replace(new RegExp(`${CODE}|${RUN}(?![(（]http)`, "g"), (run, kept) => {
     const list = !kept && named(run, find);
     return list ? `（${list.map((s) => `[${siteOf(s.url)}](${s.url})`).join("、")}）` : run;
   });
+}
+
+/** Of a reply that points at no page and read none, how many of those it found count as used. */
+const UNCITED = 5;
+
+/** The pages a reply used, by number, for the next message to say what they are (ai/brief.rs),
+ *  as the model only has what it found while it answers: those `text` points at, and those it
+ *  read; with neither, the first ones its searches found. `steps`: how it got to the answer,
+ *  each with the pages it `found`; `find`: the page with a number. */
+export function pagesUsed(text, steps, find) {
+  const used = new Set();
+  for (const [run, kept] of text.matchAll(new RegExp(`${CODE}|${RUN}`, "g"))) {
+    for (const s of (!kept && named(run, find)) || []) used.add(s.n);
+  }
+  const found = (how) => steps.filter((s) => s.how === how).flatMap((s) => s.found ?? []);
+  for (const n of found("read")) used.add(n);
+  return used.size ? [...used] : [...new Set(found("search"))].slice(0, UNCITED);
 }
 
 /** Which of the labels in `all` for the same pages as `at` it is: `-1` when it isn't there. */
