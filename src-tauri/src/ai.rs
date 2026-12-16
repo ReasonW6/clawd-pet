@@ -197,10 +197,30 @@ fn remember(set: &Mutex<BTreeSet<String>>, key: String) -> bool {
     set.lock().is_ok_and(|mut m| m.insert(key))
 }
 
+/// What the front end was last told of the latest answers by number ("halfway"): whether the
+/// model thinks aloud, and whether the provider's search is on. One it has heard nothing of goes
+/// by neither.
+static TOLD: Mutex<BTreeMap<u64, (bool, bool)>> = Mutex::new(BTreeMap::new());
+
 /// Tells the front end what a reply the user stops may be ("halfway"), with `model` (`Target::key`)
-/// as it is known by now and the provider's search on or not (`search`).
+/// as it is known by now and the provider's search on or not (`search`), if that isn't what it
+/// was last told of answer `id`, from wherever in the answer that was.
 fn halfway(app: &AppHandle, id: u64, model: &str, search: bool) {
-    emit(app, id, "halfway", json!({ "aloud": knows(&THINKS_ALOUD, model), "search": search }));
+    let now = (knows(&THINKS_ALOUD, model), search);
+    if news(id, now) {
+        emit(app, id, "halfway", json!({ "aloud": now.0, "search": now.1 }));
+    }
+}
+
+/// Whether `now` isn't what the front end was last told of answer `id` (`TOLD`), which it is from
+/// here on.
+fn news(id: u64, now: (bool, bool)) -> bool {
+    let mut told = TOLD.locked();
+    let was = told.insert(id, now).unwrap_or_default();
+    while told.len() > 16 {
+        told.pop_first();
+    }
+    was != now
 }
 
 fn stopped(id: u64) -> bool {
@@ -882,8 +902,6 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                 let mut going =
                     half.filter(|(of, to, g)| *of == chat && *to == model && carry.as_ref() == Some(&g.said)).map(|(.., going)| going);
                 let mut carry = carry.unwrap_or_default();
-                // What the front end was last told of a reply stopped halfway: nothing yet.
-                let mut told = (false, false);
                 loop {
                     let tool_eye = if let Sight::Tool = sight { eye.as_ref() } else { None };
                     let exa = matches!(web, Web::Exa { .. }).then_some(exa_key.as_str());
@@ -915,12 +933,9 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                         .map(|g| (carry.len() - g.half.len(), false));
                     // Tools ran since it last said anything: what it says from here on is about those.
                     out.newline = out.wrote && going.as_ref().is_some_and(|g| g.half.trim().is_empty());
-                    // Again whenever it changed: the search turned down, or a model seen to think
-                    // aloud in the turn that went before (`send_again` tells of that itself).
-                    let now = (knows(&THINKS_ALOUD, &model), search);
-                    if now != std::mem::replace(&mut told, now) {
-                        halfway(&app, id, &model, search);
-                    }
+                    // Again whenever it changed, here or in `converse` and `send_again`: the
+                    // search turned down, or a model seen to think aloud in the turn before.
+                    halfway(&app, id, &model, search);
                     let retries = ai.retries;
                     let job =
                         Job { app: &app, id, chat, t: &t, system: &system, history: &history, eye: tool_eye, looked, exa, kit, retries };
@@ -1294,6 +1309,20 @@ data: [DONE]
         // Far too much for it: that shows before it has been asked a hundred times.
         let t = target(&small_model(8000, too_much), "test-local", true).unwrap();
         assert!(tauri::async_runtime::block_on(super::shorten(&t, 0, &turns(&[&long]))).is_err());
+    }
+
+    #[test]
+    fn a_stop_is_told_of_what_changed_wherever_that_was() {
+        // Neither, to start with: nothing to tell.
+        assert!(!news(9001, (false, false)));
+        assert!(news(9001, (false, true)));
+        // Turned off in one place and on again in another: told both times.
+        assert!(news(9001, (false, false)));
+        assert!(news(9001, (false, true)));
+        assert!(!news(9001, (false, true)));
+        // Another answer goes by what it was told itself.
+        assert!(news(9002, (true, false)));
+        assert!(!news(9001, (false, true)));
     }
 
     #[test]
