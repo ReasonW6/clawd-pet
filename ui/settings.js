@@ -2577,6 +2577,8 @@ const NOTE_GROUPS = [
 
 /** As long as a line can be, and a note's name (`LINE_MAX`, `NAME_MAX` in memory.rs). */
 const LINE_MAX = 100;
+/** As long as what the user writes of themselves can be (`PORTRAIT_MINE_MAX` in memory.rs). */
+const PORTRAIT_MINE_MAX = 2000;
 const NAME_MAX = 12;
 
 const kindOf = (path) => NOTE_KINDS.find((k) => (k.many ? path.startsWith(`${k.path}/`) : path === k.path));
@@ -3199,9 +3201,10 @@ function initMemory() {
   $("memory-text").oninput = () => {
     const note = $("memory-text-note");
     if (notePath !== PORTRAIT) return sayLines($("memory-text"), note);
-    // Not lines, and as long as the user likes.
-    note.textContent = "";
-    note.classList.remove("over");
+    // Not lines: one length for all of it, said only once it comes near that.
+    const n = [...$("memory-text").value.trim()].length;
+    note.textContent = n > PORTRAIT_MINE_MAX ? `超过 ${PORTRAIT_MINE_MAX} 字，多出来的存不下` : n > PORTRAIT_MINE_MAX * 0.8 ? `${n} / ${PORTRAIT_MINE_MAX} 字` : "";
+    note.classList.toggle("over", n > PORTRAIT_MINE_MAX);
   };
   $("memory-cancel").onclick = () => {
     closeWrite();

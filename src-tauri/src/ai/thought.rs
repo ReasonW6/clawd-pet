@@ -41,11 +41,14 @@ pub fn given(t: &Target) {
     remember(&GIVES, t.key());
 }
 
-/// Keeps what `t` thought before it said `said` in `chat`, if that is wanted back.
+/// Keeps what `t` thought before it said `said` in `chat`, if that is wanted back. Not for a
+/// reply that said nothing: no reply is known by that, and one stopped before it said anything
+/// would get it.
 pub fn keep(t: &Target, chat: u64, said: &str, thinking: Option<&str>) {
-    let Some(thinking) = thinking.filter(|s| !s.is_empty() && wanted(t)) else { return };
+    let said = said.trim();
+    let Some(thinking) = thinking.filter(|s| !s.is_empty() && !said.is_empty() && wanted(t)) else { return };
     let mut all = THOUGHTS.locked();
-    let (model, said) = (t.key(), said.trim().to_owned());
+    let (model, said) = (t.key(), said.to_owned());
     let of = all.entry(chat).or_default();
     of.retain(|x| x.said != said);
     of.push(Thought { model, said, thinking: thinking.to_owned() });
@@ -56,10 +59,11 @@ pub fn keep(t: &Target, chat: u64, said: &str, thinking: Option<&str>) {
 
 /// What `t` thought before it said `said` in `chat`, if it wants that back and it is kept.
 pub fn of(t: &Target, chat: u64, said: &str) -> Option<String> {
-    if !wanted(t) {
+    let said = said.trim();
+    if said.is_empty() || !wanted(t) {
         return None;
     }
-    let (all, model, said) = (THOUGHTS.locked(), t.key(), said.trim());
+    let (all, model) = (THOUGHTS.locked(), t.key());
     all.get(&chat)?.iter().find(|x| x.model == model && x.said == said).map(|x| x.thinking.clone())
 }
 
@@ -131,6 +135,18 @@ mod tests {
         assert!(answered(302, &history));
         let asked = body(&rx.try_iter().last().unwrap());
         assert!(asked["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "assistant").all(|m| m[FIELD] == ""));
+    }
+
+    #[test]
+    fn a_reply_that_said_nothing_gets_no_thinking() {
+        let ai = model(1, "deepseek-said-nothing");
+        let t = super::super::target(&ai, &ai.provider, true).unwrap();
+        given(&t);
+        keep(&t, 304, " ", Some("想了半天"));
+        assert_eq!(of(&t, 304, ""), None);
+        keep(&t, 304, "答", Some("想"));
+        assert_eq!(of(&t, 304, "答").as_deref(), Some("想"));
+        assert_eq!(of(&t, 304, ""), None);
     }
 
     #[test]

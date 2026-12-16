@@ -87,8 +87,11 @@ const KNOWS_FEW: usize = 8;
 /// Days between putting the notes in order with nothing changed: what came due is picked to
 /// ask about then.
 const DREAM_EVERY: i64 = 3;
-/// What the pet makes of the user, at most, in characters.
+/// What the pet makes of the user, at most, in characters; and what the user writes of
+/// themselves in its place (settings.js says so as they write): it goes at the start of every
+/// chat, as the notes do, so it can't be as long as they like.
 const PORTRAIT_MAX: usize = 400;
+const PORTRAIT_MINE_MAX: usize = 2000;
 /// Things to ask about picked at once, at most; days they are good for; and as long as one is.
 const ASKS_MAX: usize = 2;
 const ASK_DAYS: i64 = 3;
@@ -863,6 +866,11 @@ impl Store {
         }
         if let Some(p) = portrait.filter(|_| !self.state.portrait.mine) {
             self.state.portrait = Portrait { text: p.chars().take(PORTRAIT_MAX).collect(), day: day.to_owned(), mine: false };
+            // One of the pet's deleted before isn't brought back over it, as with one the user
+            // writes (`Edit::Portrait`).
+            if matches!(&self.dropped, Some(Dropped::Portrait(p)) if !p.mine) {
+                self.dropped = None;
+            }
         }
         self.dirty = true;
         Ok(())
@@ -1915,7 +1923,8 @@ impl Store {
                 }
             }
             Edit::Portrait { text, day } => {
-                let text = text.trim();
+                let text: String = text.trim().chars().take(PORTRAIT_MINE_MAX).collect();
+                let text = text.trim_end();
                 let st = &mut self.state;
                 // Saved as it was: still whose it was.
                 if text == st.portrait.text {
@@ -2140,6 +2149,16 @@ mod tests {
         look_back(&mut s, "删 1", TODAY);
         s.edit(Edit::Undo);
         assert_eq!(s.state.portrait, Portrait::default());
+        // Nor over one the pet wrote since, putting the notes in order.
+        s.state.portrait = Portrait { text: "旧的。".into(), day: TODAY.into(), mine: false };
+        s.edit(write(""));
+        let (_, seen) = s.numbered(true);
+        s.tidy("== 画像\n新的。", &seen, TODAY).unwrap();
+        s.edit(Edit::Undo);
+        assert_eq!(s.state.portrait.text, "新的。");
+        // As long as they like, up to a point.
+        s.edit(write(&"长".repeat(PORTRAIT_MINE_MAX + 50)));
+        assert_eq!(s.state.portrait.text.chars().count(), PORTRAIT_MINE_MAX);
         // Read back as it was kept, and as versions before kept it.
         s.edit(write("只做游戏。"));
         assert_eq!(store::load::<State>(&s.dir.join("state.json")).portrait, s.state.portrait);

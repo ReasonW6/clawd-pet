@@ -13,6 +13,7 @@ const PAGES = [
   { n: 1, url: "https://zhuanlan.zhihu.com/p/1" },
   { n: 2, url: "https://www.japan-guide.com/e.html" },
   { n: 12, url: "https://sports.sina.com.cn/a(b)" },
+  { n: 1234, url: "https://example.org/far" },
 ];
 const find = (n) => PAGES.find((p) => p.n === n);
 const at = (url) => PAGES.find((p) => p.url === url) ?? { n: 1000, url };
@@ -39,6 +40,8 @@ test("marks in a row are one label, for pages there are", () => {
   assert.deepEqual(cited(draw("早点去 [1, 2]，人少【12】")), ["1 2", "12"]);
   assert.deepEqual(cited(draw("- 早点去[1][1]\n- 人少[^2]")), ["1", "2"]);
   assert.match(draw("早点去[1][2]。"), /早点去<button [^>]*><span>zhihu<\/span><small>\+1<\/small><\/button>。/);
+  // A long chat's pages go past three figures.
+  assert.deepEqual(cited(draw("后来又查到[1234]，人少【1, 1234】")), ["1234", "1 1234"]);
   // Not one of the pages: something else in brackets, left as it is.
   assert.equal(draw("a[7] = 1"), "<p>a[7] = 1</p>");
   assert.deepEqual(cited(draw("`a[1]`，[ ] 待办")), []);

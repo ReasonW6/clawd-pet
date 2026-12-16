@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { turnsOf, cutAt, putShorter, trimCount, replyKept, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, grouped, partsOf, answerIn, quotesOf, tidy } = await import("../ui/thread.js");
+const { turnsOf, cutAt, putShorter, foldedAfter, trimCount, replyKept, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, grouped, partsOf, answerIn, quotesOf, tidy } = await import("../ui/thread.js");
 
 const asks = (m) => m.kind === "me";
 const me = (n) => ({ kind: "me", n });
@@ -131,6 +131,28 @@ test("a chat put shorter keeps its latest messages as the bubbles know them", ()
   // One of them put shorter where it is: all of them stay.
   const same = putShorter(list, list.map((h, i) => (i ? { ...h } : { text: "短的", short: true })), 5);
   assert.ok(same.every((h, i) => h === list[i]) && list[0].text === "短的");
+});
+
+test("the bubbles that went into a summary are those before the first the chat still has", () => {
+  const list = ["一", "二", "三", "四", "五"].map((text) => ({ text }));
+  const items = [{}, ...list.map((said) => ({ said }))]; // the pet opened with the first
+  const summary = [{ text: "太长了", short: true }, { text: "要点", short: true }];
+  let now = putShorter(list, [...summary, { text: "四" }, { text: "五" }], 2);
+  assert.equal(foldedAfter(items, now, 2), 3);
+  // Put shorter again, the earlier summary with it: further on, never back.
+  now = putShorter(now, [...summary.map((h) => ({ ...h })), { text: "五" }], 1);
+  assert.equal(foldedAfter(items, now, 1, 3), 4);
+  assert.equal(foldedAfter(items, now, 3, 4), 4);
+  // One message put shorter where it is: the chat keeps all of it, nothing more is folded.
+  const same = putShorter(list, list.map((h) => ({ ...h })), 5);
+  assert.equal(foldedAfter(items, same, 5), 0);
+  assert.equal(foldedAfter(items.slice(1), same, 5), -1);
+  // Its oldest bubbles let go of (trimCount): only those still on show count.
+  const short = putShorter(list, [...summary, { text: "四" }, { text: "五" }], 2);
+  assert.equal(foldedAfter(items.slice(3), short, 2), 0);
+  assert.equal(foldedAfter(items.slice(4), short, 2), -1);
+  // None of them still the chat's own: all of them went.
+  assert.equal(foldedAfter(items.slice(0, 3), short, 2), 2);
 });
 
 test("a long chat lets go of its oldest turns whole", () => {

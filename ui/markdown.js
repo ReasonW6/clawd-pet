@@ -171,7 +171,7 @@
     s = s.replace(new RegExp(String.raw`!\[([^\[\]\n]{0,300})\]\(` + url, "g"), (_, alt, href) => keep(link(href, `图片：${alt ? inline(alt, to, kept, true) : "（没写名字）"}`)));
     s = s.replace(new RegExp(String.raw`\[([^\[\]\n]{1,300})\]\(` + url, "g"), (_, label, href) =>
       // A number for a link's words says nothing: the site's name does.
-      keep(to.cites && /^\d{1,3}$/.test(label) && /^https?:/i.test(href) ? to.cites.link(href) : link(href, inline(label, to, kept, true))),
+      keep(to.cites && /^\d{1,5}$/.test(label) && /^https?:/i.test(href) ? to.cites.link(href) : link(href, inline(label, to, kept, true))),
     );
     if (!inLink) {
       s = s.replace(/<((?:https?:\/\/|mailto:)[^\s<>\u0000]+)>/gi, (_, href) => keep(link(href, esc(href))));
@@ -179,7 +179,7 @@
       s = s.replace(/https?:\/\/[^\s<>"'\u0000\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]+/gi, (found) => {
         let bare = bareUrl(found);
         // Pages pointed at right after it ("…/a[1]") are labels, not part of it.
-        const marks = to.cites && /(?:\[\^?\d{1,3}(?:\s*[,，、]\s*\d{1,3})*\])+$/.exec(bare);
+        const marks = to.cites && /(?:\[\^?\d{1,5}(?:\s*[,，、]\s*\d{1,5})*\])+$/.exec(bare);
         if (marks && marks.index > 0 && to.cites.draw(marks[0])) bare = bareUrl(bare.slice(0, marks.index));
         return keep(link(bare, esc(bare))) + found.slice(bare.length);
       });

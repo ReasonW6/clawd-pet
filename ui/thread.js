@@ -64,6 +64,18 @@ export function putShorter(list, fresh, kept) {
 }
 
 /**
+ * The last of the bubbles `items` that went into a summary, once the chat as sent along was put
+ * shorter (`history`, of which the latest `kept` are the chat's own): those before the first
+ * bubble that still has its entry among them. Never fewer than had gone before (`folded`); -1
+ * for none. With no bubble's entry among them, all of them went.
+ */
+export function foldedAfter(items, history, kept, folded = -1) {
+  const own = new Set(history.slice(-kept));
+  const first = items.findIndex((m) => own.has(m.said));
+  return Math.max(folded, first < 0 ? items.length - 1 : first - 1);
+}
+
+/**
  * Where along the chat a turn of the wheel by `dist` from `from` comes to the end of a long
  * reply's own words, which is as far as it goes; null when there is none on the way. `spans`
  * as keepPlace has them, newest first, with how much of each doesn't fit into its card

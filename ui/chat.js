@@ -21,7 +21,7 @@
 // again mid-flight carries on smoothly from wherever it is.
 
 import { MIN, now, pick, el, clamp } from "./util.js";
-import { cutAt, putShorter, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn, quotesOf } from "./thread.js";
+import { cutAt, putShorter, foldedAfter, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn, quotesOf } from "./thread.js";
 import { art, headWords, rowWords, detailOf, aboutAll, foundOf, stateOf, countOf, took, triedLast, online } from "./steps.js";
 import { chips, mayNameFile, nameOf } from "./files.js";
 import { labels, withLinks, pagesUsed, spotIn, atSpot } from "./cites.js";
@@ -186,8 +186,9 @@ const FOLD_ICON = '<svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><pat
 const REDO_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7"/><path d="M13.4 1.8v3h-3"/></svg>';
 const EDIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.2 2.8a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L6 13H3v-3z"/><path d="M9 4l3 3"/></svg>';
 
-/** Links the model wrote out itself are numbered from here on, past those of the searches. */
-const OWN_LINKS = 1000;
+/** Links the model wrote out itself are numbered from here on, far past those of the searches
+ *  (ai/exa.rs), which go up all through the chat and are never this many. */
+const OWN_LINKS = 1e9;
 
 /** `opener`: what the pet said to start the chat, when it brought something up. */
 export function openChat(opener = "") {
@@ -1083,8 +1084,8 @@ export function onAi({ id, kind, text }) {
       pet.render();
     }
     passSteps(r);
-    // Put shorter, the answer is coming. Not for good yet: the shorter chat takes the old
-    // one's place only with "short", once the answer is in.
+    // Put shorter, the answer is coming (the shorter chat took the old one's place with
+    // "short", as soon as it was put shorter).
     const short = shortening(r);
     if (short) short.state = "done";
     r.full += text;
@@ -1155,6 +1156,9 @@ export function onAi({ id, kind, text }) {
   } else if (kind === "setting") {
     addStep(r, "setting", [text]);
   } else if (kind === "file") {
+    // Read by the model, not only given: what it says may come from the file, as with a
+    // screenshot (look). Set even when the reply is stopped before it ends.
+    chat.looked = true;
     addStep(r, "file", [text]);
     pet.render();
   } else if (kind === "file-fail") {
@@ -1203,10 +1207,11 @@ export function onAi({ id, kind, text }) {
     // the latest of it (`kept`) is a summary now. An edit of what went into that starts the
     // chat over (cutAt); one after it goes back to just before its entry, as ever.
     chat.history = putShorter(chat.history, text.history, text.kept);
-    const own = chat.history.slice(-text.kept);
-    chat.folded = Math.max(-1, chat.items.findIndex((m) => own.includes(m.said)) - 1);
+    chat.folded = foldedAfter(chat.items, chat.history, text.kept, chat.folded);
+    // Done, and stays done: the turn may still go wrong or be stopped after this.
     const short = shortening(r);
-    if (short) short.kept = true;
+    if (short) [short.kept, short.state] = [true, "done"];
+    stepChanged(r);
   } else if (kind === "halfway") {
     [r.aloud, r.searches] = [text.aloud, text.search];
   } else if (kind === "done" || kind === "error") {

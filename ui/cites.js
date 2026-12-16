@@ -6,7 +6,7 @@ const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;
 const esc = (s) => s.replace(/[&<>"']/g, (c) => ESC[c]);
 
 // One "[3]", "[3, 5]" or "【3】", and as many of them as there are in a row.
-const NUMBERS = String.raw`\d{1,3}(?:\s*[,，、]\s*\d{1,3})*`;
+const NUMBERS = String.raw`\d{1,5}(?:\s*[,，、]\s*\d{1,5})*`;
 const MARK = String.raw`(?:\[\^?${NUMBERS}\]|【${NUMBERS}】)`;
 const RUN = String.raw`[ \t]*${MARK}(?:[ \t]*[,，、]?[ \t]*${MARK})*`;
 /** What is in code, where a number in brackets is no mark. */

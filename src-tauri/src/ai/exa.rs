@@ -460,9 +460,7 @@ async fn exa_open(key: &str) -> Result<String, RpcFail> {
     let none = || RpcFail { status: 0, said: "Exa 没有给出会话".into(), kind: "session", again: None };
     let sid = exa_rpc(key, None, &init).await?.0.ok_or_else(none)?;
     exa_rpc(key, Some(&sid), &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await?;
-    if let Ok(mut s) = EXA_SESSION.lock() {
-        *s = Some((key.to_owned(), sid.clone()));
-    }
+    *EXA_SESSION.locked() = Some((key.to_owned(), sid.clone()));
     Ok(sid)
 }
 

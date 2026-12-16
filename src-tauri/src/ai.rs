@@ -20,8 +20,8 @@
 //! said: `Again`, `Going`);
 //! "asked-tail" (what goes after the question from then on, once a search turned down took
 //! the line about links out; `Turn::tail`), "shorten" (the chat is too long for the model;
-//! shorten.rs) then, once that got an answer, "short" (the chat to go on with, and how many of
-//! its messages, the latest, are the chat's own: `shorten::Short`),
+//! shorten.rs) then, as soon as that got an answer, "short" (the chat to go on with, and how
+//! many of its messages, the latest, are the chat's own: `shorten::Short`),
 //! "halfway" (at the start, for a reply the user stops: what there is of it may be the model
 //! thinking (`aloud`), or from a search that its provider has yet to tell of (`search`)),
 //! "done" (text "refused" when the model declined) or "error".
@@ -69,7 +69,7 @@ pub use run::answer_claude;
 use run::{Spent, MAX_SHOTS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use shorten::{halve_results, shorten, Short};
+use shorten::{halve_results, shorten};
 use speaker::Speaker;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -192,10 +192,15 @@ fn knows(set: &Mutex<BTreeSet<String>>, key: &str) -> bool {
     set.lock().is_ok_and(|m| m.contains(key))
 }
 
-fn remember(set: &Mutex<BTreeSet<String>>, key: String) {
-    if let Ok(mut m) = set.lock() {
-        m.insert(key);
-    }
+/// Whether it is new to `set`.
+fn remember(set: &Mutex<BTreeSet<String>>, key: String) -> bool {
+    set.lock().is_ok_and(|mut m| m.insert(key))
+}
+
+/// Tells the front end what a reply the user stops may be ("halfway"), with `model` (`Target::key`)
+/// as it is known by now and the provider's search on or not (`search`).
+fn halfway(app: &AppHandle, id: u64, model: &str, search: bool) {
+    emit(app, id, "halfway", json!({ "aloud": knows(&THINKS_ALOUD, model), "search": search }));
 }
 
 fn stopped(id: u64) -> bool {
@@ -489,8 +494,9 @@ async fn send_again(job: &Job<'_>, msgs: &[Value], kit: Kit, last: bool, out: &m
         } else {
             send(t, system, &[msgs, &more].concat(), kit, last, out).await
         };
-        if out.thinks_aloud {
-            remember(&THINKS_ALOUD, t.key());
+        // Seen for the first time: a stop later in this turn goes by it too.
+        if out.thinks_aloud && remember(&THINKS_ALOUD, t.key()) {
+            halfway(job.app, job.id, &t.key(), kit.search);
         }
         // What was kept of it went back with the thinking found in it (`Speaker::say`).
         if std::mem::take(&mut out.dropped) {
@@ -555,6 +561,9 @@ async fn converse(job: &Job<'_>, going: &mut Option<Going>, carry: &str, out: &m
     if g.shots > 0 {
         kit.links = false;
         kit.search &= !opens_pages(t.search);
+        if search && !kit.search {
+            halfway(app, id, &t.key(), false);
+        }
     }
     for n in g.round..MAX_ROUNDS {
         g.round = n;
@@ -606,6 +615,7 @@ async fn converse(job: &Job<'_>, going: &mut Option<Going>, carry: &str, out: &m
                     && refuses_tools(&f, &t.model) =>
             {
                 let without = Kit { search: false, links: false, ..kit };
+                halfway(app, id, &t.key(), false);
                 match send_again(job, &g.msgs, without, last, out, &mut g.half).await {
                     Ok(round) => {
                         remember(&NO_SEARCH, t.key());
@@ -867,13 +877,13 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                 let mut basic = !knows(&NO_TOOLS, &model);
                 let mut history = history;
                 let mut shortened = 0;
-                // How many of them, the latest, are still the chat's own (`Short::kept`).
-                let mut kept = history.len();
                 // From where it got to, if that is this answer and the model is still the one it
                 // was; otherwise from what it said, and nothing else.
                 let mut going =
                     half.filter(|(of, to, g)| *of == chat && *to == model && carry.as_ref() == Some(&g.said)).map(|(.., going)| going);
                 let mut carry = carry.unwrap_or_default();
+                // What the front end was last told of a reply stopped halfway: nothing yet.
+                let mut told = (false, false);
                 loop {
                     let tool_eye = if let Sight::Tool = sight { eye.as_ref() } else { None };
                     let exa = matches!(web, Web::Exa { .. }).then_some(exa_key.as_str());
@@ -905,9 +915,11 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                         .map(|g| (carry.len() - g.half.len(), false));
                     // Tools ran since it last said anything: what it says from here on is about those.
                     out.newline = out.wrote && going.as_ref().is_some_and(|g| g.half.trim().is_empty());
-                    let aloud = knows(&THINKS_ALOUD, &model);
-                    if aloud || search {
-                        emit(&app, id, "halfway", json!({ "aloud": aloud, "search": search }));
+                    // Again whenever it changed: the search turned down, or a model seen to think
+                    // aloud in the turn that went before (`send_again` tells of that itself).
+                    let now = (knows(&THINKS_ALOUD, &model), search);
+                    if now != std::mem::replace(&mut told, now) {
+                        halfway(&app, id, &model, search);
                     }
                     let retries = ai.retries;
                     let job =
@@ -964,8 +976,11 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                                 }
                             };
                             match short {
+                                // It takes the place of what was said straight away, whether or
+                                // not the turn then gets its answer: put shorter once is enough,
+                                // the next message isn't to be put shorter all over again.
                                 Ok(Some(short)) => {
-                                    kept = kept.min(short.kept);
+                                    emit(&app, id, "short", &short);
                                     history = short.history;
                                 }
                                 Ok(None) => break Err(explain(f, &t)),
@@ -973,10 +988,6 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
                             }
                         }
                         Ok(end) => {
-                            // Only now does it take the place of what was said.
-                            if shortened > 0 {
-                                emit(&app, id, "short", Short { history, kept });
-                            }
                             // As the turn's first request went: the tools it began with (later
                             // rounds may have fewer), without the provider's search.
                             let kit = Kit { search: false, links: false, ..kit };
@@ -1257,7 +1268,7 @@ data: [DONE]
     fn a_long_chat_is_put_shorter() {
         let t = target(&small_model(100_000, too_much), "test-local", true).unwrap();
         let shorten = |texts: &[&str]| tauri::async_runtime::block_on(shorten(&t, 0, &turns(texts))).ok().flatten();
-        let texts = |short: &Short| short.history.iter().map(|h| h.text.clone()).collect::<Vec<_>>();
+        let texts = |short: &shorten::Short| short.history.iter().map(|h| h.text.clone()).collect::<Vec<_>>();
         // One message is most of it: in parts, as the whole doesn't fit either, and with what
         // was asked still there.
         let long = format!("帮我总结：{}就这些，谢谢", "很长的文章。".repeat(20_000));
@@ -1409,8 +1420,8 @@ data: [DONE]
         let long = "很长的文章。".repeat(20_000);
 
         let events = turn(app, small_model(100_000, too_much), 1, &[&long, "讲了螃蟹。", "第二段讲了什么？"]);
-        assert_eq!(kinds(&events), ["unsay", "shorten", "text", "short", "done"]);
-        let short = &events[3]["text"];
+        assert_eq!(kinds(&events), ["unsay", "shorten", "short", "text", "done"]);
+        let short = &events[2]["text"];
         assert!(short["history"][0]["text"].as_str().unwrap().contains("要点"));
         assert_eq!((&short["history"][2]["text"], &short["kept"]), (&json!("第二段讲了什么？"), &json!(3)));
 
@@ -1425,7 +1436,7 @@ data: [DONE]
             http("200 OK", &format!("data: {delta}\n\ndata: [DONE]\n\n"))
         }
         let events = turn(app, small_model(100_000, || cut("我觉".into())), 3, &[&long, "讲了螃蟹。", "第二段讲了什么？"]);
-        assert_eq!(kinds(&events), ["text", "unsay", "shorten", "text", "short", "done"]);
+        assert_eq!(kinds(&events), ["text", "unsay", "shorten", "short", "text", "done"]);
         let events = turn(app, small_model(100_000, || cut("译文。".repeat(2000))), 4, &[&long]);
         assert_eq!(kinds(&events), ["text", "error"]);
     }
@@ -1637,8 +1648,9 @@ data: [DONE]
             _ => says("在呢"),
         };
         assert_eq!(chat(18, 3, reply), of(&told, 3));
-        // Found to think aloud only after it broke off: what was kept of that goes too.
-        let told = ["text 我觉", "retry 1/3", "unsay ", "text 在呢", "done"];
+        // Found to think aloud only after it broke off: what was kept of that goes too, and a
+        // stop from then on goes by it.
+        let told = ["text 我觉", "retry 1/3", "unsay ", "text 在呢", "halfway", "done"];
         assert_eq!(chat(19, 3, |n| if n < 1 { breaks() } else { says("得是这样</think>在呢") }), of(&told, 2));
     }
 
@@ -1647,12 +1659,15 @@ data: [DONE]
     fn a_model_known_to_think_aloud_is_told_of_at_the_start() {
         let app = windowless();
         let (port, _) = answer(|_| says("得是这样</think>在呢"));
+        // Whether it was told of first thing, and what.
         let told = |id| {
             let events = turn(app.handle(), at(port, ""), id, &["在吗"]);
-            events.into_iter().find(|e| e["kind"] == "halfway").map(|e| e["text"].clone())
+            events.iter().position(|e| e["kind"] == "halfway").map(|i| (i == 0, events[i]["text"].clone()))
         };
-        assert_eq!(told(21), None);
-        assert_eq!(told(22), Some(json!({ "aloud": true, "search": false })));
+        let aloud = json!({ "aloud": true, "search": false });
+        // Seen for the first time: told of as soon as it is, later in the turn.
+        assert_eq!(told(21), Some((false, aloud.clone())));
+        assert_eq!(told(22), Some((true, aloud)));
     }
 
     #[cfg(windows)]
