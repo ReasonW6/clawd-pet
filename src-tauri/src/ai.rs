@@ -1299,7 +1299,7 @@ data: [DONE]
     #[test]
     fn what_a_chat_put_shorter_used_can_be_had_again() {
         let _alone = ONE_AT_A_TIME.locked();
-        let (chat, some) = (72, "平常的一句话。".repeat(100));
+        let (chat, some) = (172, "平常的一句话。".repeat(100));
         exa::seen_open(chat);
         exa::number_for_test(chat, "https://a.com/1", "第一页");
         exa::number_for_test(chat, "https://b.com/2", "第二页");
