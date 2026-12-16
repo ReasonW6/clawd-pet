@@ -197,9 +197,9 @@ fn remember(set: &Mutex<BTreeSet<String>>, key: String) -> bool {
     set.lock().is_ok_and(|mut m| m.insert(key))
 }
 
-/// What the front end was last told of the latest answers by number ("halfway"): whether the
-/// model thinks aloud, and whether the provider's search is on. One it has heard nothing of goes
-/// by neither.
+/// What the front end was last told of the answers under way by number ("halfway"): whether
+/// the model thinks aloud, and whether the provider's search is on. One it has heard nothing of
+/// goes by neither. Forgotten as an answer starts and ends (`start`).
 static TOLD: Mutex<BTreeMap<u64, (bool, bool)>> = Mutex::new(BTreeMap::new());
 
 /// Tells the front end what a reply the user stops may be ("halfway"), with `model` (`Target::key`)
@@ -864,6 +864,9 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
     // First: a turn still going that breaks off after this is stopped, and leaves no `HALF`.
     CURRENT.store(id, Ordering::SeqCst);
     let half = HALF.locked().take();
+    // The page counts its answers from 1 again once it is reloaded: what one of those was told
+    // (ended, or stopped before it could be forgotten) is nothing to this one.
+    TOLD.locked().remove(&id);
     seen_open(chat);
     files::open(chat);
     // The links of one put shorter were taken when it was sent; the model may have added some.
@@ -1036,6 +1039,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
             }
             Err(e) => Err(e),
         };
+        TOLD.locked().remove(&id);
         match result {
             Ok(refused) => emit(&app, id, "done", if refused { "refused" } else { "" }),
             Err(e) if !e.is_empty() => {
