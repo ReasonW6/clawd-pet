@@ -199,7 +199,8 @@ fn remember(set: &Mutex<BTreeSet<String>>, key: String) -> bool {
 
 /// What the front end was last told of the answers under way by number ("halfway"): whether
 /// the model thinks aloud, and whether the provider's search is on. One it has heard nothing of
-/// goes by neither. Forgotten as an answer starts and ends (`start`).
+/// goes by neither. All of it is forgotten as an answer starts, as only one answers at a time
+/// (`start`; those stopped or let go of never got to the end), and the answer's own as it ends.
 static TOLD: Mutex<BTreeMap<u64, (bool, bool)>> = Mutex::new(BTreeMap::new());
 
 /// Tells the front end what a reply the user stops may be ("halfway"), with `model` (`Target::key`)
@@ -207,20 +208,15 @@ static TOLD: Mutex<BTreeMap<u64, (bool, bool)>> = Mutex::new(BTreeMap::new());
 /// was last told of answer `id`, from wherever in the answer that was.
 fn halfway(app: &AppHandle, id: u64, model: &str, search: bool) {
     let now = (knows(&THINKS_ALOUD, model), search);
-    if news(id, now) {
+    if news(&mut TOLD.locked(), id, now) {
         emit(app, id, "halfway", json!({ "aloud": now.0, "search": now.1 }));
     }
 }
 
-/// Whether `now` isn't what the front end was last told of answer `id` (`TOLD`), which it is from
-/// here on.
-fn news(id: u64, now: (bool, bool)) -> bool {
-    let mut told = TOLD.locked();
-    let was = told.insert(id, now).unwrap_or_default();
-    while told.len() > 16 {
-        told.pop_first();
-    }
-    was != now
+/// Whether `now` isn't what the front end was last told of answer `id` (`told`, as `TOLD`), which
+/// it is from here on.
+fn news(told: &mut BTreeMap<u64, (bool, bool)>, id: u64, now: (bool, bool)) -> bool {
+    told.insert(id, now).unwrap_or_default() != now
 }
 
 fn stopped(id: u64) -> bool {
@@ -864,9 +860,9 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
     // First: a turn still going that breaks off after this is stopped, and leaves no `HALF`.
     CURRENT.store(id, Ordering::SeqCst);
     let half = HALF.locked().take();
-    // The page counts its answers from 1 again once it is reloaded: what one of those was told
-    // (ended, or stopped before it could be forgotten) is nothing to this one.
-    TOLD.locked().remove(&id);
+    // The page counts its answers from 1 again once it is reloaded: what earlier ones were told
+    // (ended, or stopped before they could forget it) is nothing to this one.
+    TOLD.locked().clear();
     seen_open(chat);
     files::open(chat);
     // The links of one put shorter were taken when it was sent; the model may have added some.
@@ -1317,16 +1313,17 @@ data: [DONE]
 
     #[test]
     fn a_stop_is_told_of_what_changed_wherever_that_was() {
+        let mut told = BTreeMap::new();
         // Neither, to start with: nothing to tell.
-        assert!(!news(9001, (false, false)));
-        assert!(news(9001, (false, true)));
+        assert!(!news(&mut told, 1, (false, false)));
+        assert!(news(&mut told, 1, (false, true)));
         // Turned off in one place and on again in another: told both times.
-        assert!(news(9001, (false, false)));
-        assert!(news(9001, (false, true)));
-        assert!(!news(9001, (false, true)));
+        assert!(news(&mut told, 1, (false, false)));
+        assert!(news(&mut told, 1, (false, true)));
+        assert!(!news(&mut told, 1, (false, true)));
         // Another answer goes by what it was told itself.
-        assert!(news(9002, (true, false)));
-        assert!(!news(9001, (false, true)));
+        assert!(news(&mut told, 2, (true, false)));
+        assert!(!news(&mut told, 1, (false, true)));
     }
 
     #[test]
