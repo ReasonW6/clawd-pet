@@ -52,6 +52,8 @@ pub fn save_all(app: &AppHandle) {
     crate::recap::settle();
     crate::collection::settle();
     crate::ai::usage::settle();
+    crate::tokens::settle();
+    crate::secrets::settle();
     crate::log::flush();
 }
 

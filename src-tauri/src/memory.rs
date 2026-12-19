@@ -222,8 +222,11 @@ pub fn flush() {
 /// As the pet quits: a write under way is waited for (`store::Saver::settle`), then whatever
 /// is still to be written is.
 pub fn settle() {
+    // Waits again after: the saving thread may have taken the data between the first wait
+    // and the flush, which then finds nothing to write.
     SAVER.settle();
     flush();
+    SAVER.settle();
 }
 
 /// Tells the settings page to show the memory again.

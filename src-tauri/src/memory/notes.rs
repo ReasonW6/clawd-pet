@@ -504,7 +504,7 @@ impl Store {
             for (i, n) in first.iter().chain(&others).enumerate() {
                 let room = if i < first.len() { left.min(WHOLE_HARD_MAX / 3) } else { left };
                 let Some(text) = latest_within(n, room) else { break };
-                left -= text.chars().count();
+                left = left.saturating_sub(text.chars().count());
                 out.push(text);
                 told += 1;
             }
@@ -888,7 +888,8 @@ fn latest_within(n: &Note, room: usize) -> Option<String> {
         kept += 1;
     }
     let earlier = n.lines.len() - kept;
-    (kept > 0 || n.lines.is_empty()).then(|| format!("{}{}", head(earlier), dated(&n.lines[earlier..])))
+    // A note with no lines (only 以前 left) is its head alone, which has to fit as well.
+    (kept > 0 || (n.lines.is_empty() && size <= room)).then(|| format!("{}{}", head(earlier), dated(&n.lines[earlier..])))
 }
 
 /// What a note is about, after its name: "（…）", or nothing.
@@ -1020,6 +1021,26 @@ mod tests {
             let note = &whole[whole.find(path).unwrap()..];
             assert!(note.split_once('：').unwrap().0.contains("行更早的") && note.contains("- 199长"), "{whole}");
         }
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn a_note_with_only_what_was_before_has_to_fit_too() {
+        let empty = Note { path: "在忙/搬家".into(), before: vec![Line::new("在找房子", TODAY)], ..Note::default() };
+        let head = latest_within(&empty, usize::MAX).unwrap();
+        assert_eq!(head, "在忙/搬家：\n");
+        assert_eq!(latest_within(&empty, head.chars().count()), Some(head.clone()));
+        assert_eq!(latest_within(&empty, head.chars().count() - 1), None);
+        // Near the limit, after a note that took almost all the room: no more is told than fits.
+        let mut s = store_in("toldempty");
+        let lines: Vec<String> = (0..400).map(|i| format!("加 习惯/杂：{i}{}", "长".repeat(40))).collect();
+        look_back(&mut s, &lines.join("\n"), TODAY);
+        for i in 0..20 {
+            s.state.notes.push(Note { path: format!("在忙/旧事{i}"), ..empty.clone() });
+        }
+        let whole = s.told(true).0;
+        assert!(whole.chars().count() <= WHOLE_HARD_MAX + 100, "{}", whole.chars().count());
+        assert!(whole.ends_with("条笔记，太长没有列出）"), "{whole}");
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 

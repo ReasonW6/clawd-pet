@@ -134,8 +134,11 @@ pub fn flush(all: bool) {
 
 /// As the pet quits: a write under way is waited for, then whatever is still to be written is.
 pub fn settle() {
+    // Waits again after: the saving thread may have taken the data between the first wait
+    // and the flush, which then finds nothing to write.
     SAVER.settle();
     flush(true);
+    SAVER.settle();
 }
 
 /// From the pet, as it starts: the animations there are. Gives the milestone still to

@@ -63,6 +63,11 @@ struct Store {
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
 static SAVER: crate::store::Saver = crate::store::Saver::new();
 
+/// As the pet quits: waits for a write under way.
+pub fn settle() {
+    SAVER.settle();
+}
+
 pub fn load(path: PathBuf) {
     let kept = crate::store::load(&path);
     *STORE.locked() = Some(Store { path, kept });

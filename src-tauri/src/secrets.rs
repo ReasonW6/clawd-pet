@@ -90,9 +90,15 @@ pub fn unbind(which: &str) {
     });
 }
 
+static SAVER: crate::store::Saver = crate::store::Saver::new();
+
+/// As the pet quits: waits for a write under way.
+pub fn settle() {
+    SAVER.settle();
+}
+
 /// Written out of `BOUND`'s lock, which every request with a key waits for.
 fn change_bindings(f: impl FnOnce(&mut Map<String, Value>)) {
-    static SAVER: crate::store::Saver = crate::store::Saver::new();
     let job = {
         let mut bound = BOUND.locked();
         let Some((path, map)) = bound.as_mut() else { return };
