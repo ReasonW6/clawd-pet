@@ -101,7 +101,7 @@ pub(super) fn understood(text: &str) -> bool {
 }
 
 /// Line numbers as a model wrote them: "3 5", "3、5"; none for anything else.
-pub(super) fn numbers(s: &str) -> Option<Vec<usize>> {
+fn numbers(s: &str) -> Option<Vec<usize>> {
     let ids: Option<Vec<usize>> = s.split([' ', ',', '，', '、', '和']).filter(|x| !x.trim().is_empty()).map(number).collect();
     ids.filter(|ids| !ids.is_empty())
 }

@@ -838,7 +838,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
     seen_add(chat, history.iter().filter(|h| h.role == "user" && !h.short).flat_map(|h| links_in(&h.text)).collect(), true);
     let task = tauri::async_runtime::spawn(async move {
         let result = match target(&ai, &ai.provider, true) {
-            Ok(t) => answer(&app, &t, &ai, id, talk, history, eye, looked, carry, half).await,
+            Ok(t) => answer(&app, &t, &ai, id, &talk, history, eye, looked, carry, half).await,
             Err(e) => Err(e),
         };
         TOLD.locked().remove(&id);
@@ -865,8 +865,8 @@ async fn answer(
     t: &Target,
     ai: &AiConfig,
     id: u64,
-    talk: Talk,
-    history: Vec<Turn>,
+    talk: &Talk,
+    mut history: Vec<Turn>,
     eye: Option<Eye>,
     looked: bool,
     carry: Option<String>,
@@ -897,7 +897,6 @@ async fn answer(
     // The tools that are always there, and the one for reading what it remembers,
     // with a model that does tools.
     let mut basic = !knows(Ability::NoTools, &model);
-    let mut history = history;
     let mut shortened = 0;
     // From where it got to, if that is this answer and the model is still the one it
     // was; otherwise from what it said, and nothing else.

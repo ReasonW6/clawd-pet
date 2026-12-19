@@ -3,6 +3,7 @@
 mod ai;
 mod autostart;
 mod claude_app;
+mod clock;
 mod collection;
 mod config;
 mod cursor;
@@ -267,21 +268,47 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    /// The commands the scripts in `files` call (`invoke("name"`, as all of them do).
-    fn called(files: &[std::path::PathBuf]) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
-        for f in files {
-            let text = std::fs::read_to_string(f).unwrap();
-            for part in text.split("invoke(").skip(1) {
+    fn ui() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui")
+    }
+
+    /// The quoted names that follow each `before` in `text`: `invoke("name"`, `src="x.js"`,
+    /// `from "./x.js"`, `import("./x.js")`.
+    fn after(text: &str, before: &str) -> Vec<String> {
+        text.split(before)
+            .skip(1)
+            .filter_map(|part| {
                 let part = part.trim_start();
-                let Some(quote) = part.chars().next().filter(|c| matches!(c, '"' | '\'' | '`')) else { continue };
-                let name: String = part[1..].chars().take_while(|c| *c != quote).collect();
-                out.insert(name);
+                let quote = part.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
+                Some(part[1..].chars().take_while(|c| *c != quote).collect())
+            })
+            .collect()
+    }
+
+    /// The scripts a page runs: those it loads, and every module they import, also later on
+    /// (`import(...)`).
+    fn scripts_of(page: &str) -> BTreeSet<String> {
+        let html = std::fs::read_to_string(ui().join(page)).unwrap();
+        let mut todo = after(&html, "src=");
+        let mut seen = BTreeSet::new();
+        while let Some(script) = todo.pop() {
+            let script = script.trim_start_matches("./").to_string();
+            if !script.ends_with(".js") || !seen.insert(script.clone()) {
+                continue;
             }
+            let text = std::fs::read_to_string(ui().join(&script)).unwrap();
+            todo.extend(after(&text, "from "));
+            todo.extend(after(&text, "import("));
         }
-        out
+        seen
+    }
+
+    /// The commands a page's scripts call (`invoke("name"`, as all of them do: none passes a
+    /// name it worked out).
+    fn called(page: &str) -> BTreeSet<String> {
+        scripts_of(page).iter().flat_map(|s| after(&std::fs::read_to_string(ui().join(s)).unwrap(), "invoke(")).collect()
     }
 
     /// The app commands a window's capability lets it call, as command names.
@@ -299,13 +326,10 @@ mod tests {
 
     #[test]
     fn each_window_may_call_what_its_pages_call_and_no_more() {
-        let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui");
-        let scripts: Vec<_> =
-            std::fs::read_dir(&ui).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "js")).collect();
-        // settings.html loads settings.js (and markdown.js, which calls nothing); every other
-        // script is the pet's window's.
-        let (settings, main): (Vec<_>, Vec<_>) = scripts.into_iter().partition(|p| p.ends_with("settings.js"));
-        assert_eq!(called(&main), allowed("main.json"));
-        assert_eq!(called(&settings), allowed("settings.json"));
+        let pet = scripts_of("index.html");
+        assert!(["pet.js", "chat.js", "sessions.js", "markdown.js"].iter().all(|s| pet.contains(*s)), "{pet:?}");
+        assert!(scripts_of("settings.html").contains("levels.js"));
+        assert_eq!(called("index.html"), allowed("main.json"));
+        assert_eq!(called("settings.html"), allowed("settings.json"));
     }
 }

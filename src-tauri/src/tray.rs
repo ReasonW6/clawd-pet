@@ -1,6 +1,7 @@
 //! The menus: the tray's and the pet's own (which the page draws), what their items do,
 //! and the hour of quiet one of them starts.
 
+use crate::clock::epoch_ms;
 use crate::lock::Locked;
 use crate::log::OrLog;
 use crate::settings_window::show_settings;
@@ -17,10 +18,6 @@ use tauri::{AppHandle, Emitter, Manager, Wry};
 /// reactions of its own, no words over its head; requests from Claude still show.
 static QUIET_UNTIL: AtomicU64 = AtomicU64::new(0);
 const QUIET_MS: u64 = 60 * 60 * 1000;
-
-pub fn epoch_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
 
 /// Starts or ends an hour of quiet, tells the page, and puts the menu right again when
 /// the hour is up.

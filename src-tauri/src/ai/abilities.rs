@@ -57,12 +57,12 @@ static SEEN: Mutex<BTreeMap<String, Seen>> = Mutex::new(BTreeMap::new());
 
 /// Whether model `key` was seen to do `which`.
 pub fn knows(which: Ability, key: &str) -> bool {
-    SEEN.lock().is_ok_and(|mut m| m.get_mut(key).is_some_and(|s| *s.flag(which)))
+    SEEN.locked().get_mut(key).is_some_and(|s| *s.flag(which))
 }
 
 /// Notes that model `key` did `which`; whether that is new.
 pub fn remember(which: Ability, key: String) -> bool {
-    SEEN.lock().is_ok_and(|mut m| !std::mem::replace(m.entry(key).or_default().flag(which), true))
+    !std::mem::replace(SEEN.locked().entry(key).or_default().flag(which), true)
 }
 
 /// Whether model `key` takes being asked for the usage, if it was asked once.
@@ -70,6 +70,7 @@ pub fn counts(key: &str) -> Option<bool> {
     SEEN.locked().get(key).and_then(|s| s.counts)
 }
 
+/// Notes whether model `key` takes being asked for the usage, over what was noted before.
 pub fn set_counts(key: String, takes: bool) {
     SEEN.locked().entry(key).or_default().counts = Some(takes);
 }
@@ -78,17 +79,33 @@ pub fn set_counts(key: String, takes: bool) {
 mod tests {
     use super::*;
 
+    const ALL: [Ability; 6] =
+        [Ability::NoTools, Ability::NoImages, Ability::NoSearch, Ability::Searched, Ability::ThinksAloud, Ability::GivesThinking];
+
     #[test]
-    fn each_model_and_each_thing_on_its_own() {
-        let (a, b) = ("http://a.test m1".to_string(), "http://a.test m2".to_string());
-        assert!(!knows(Ability::NoTools, &a));
-        assert!(remember(Ability::NoTools, a.clone()));
-        assert!(!remember(Ability::NoTools, a.clone()));
-        assert!(knows(Ability::NoTools, &a));
-        assert!(!knows(Ability::NoImages, &a) && !knows(Ability::NoTools, &b));
+    fn each_thing_is_noted_on_its_own() {
+        for (i, which) in ALL.into_iter().enumerate() {
+            let key = format!("http://abilities.test m{i}");
+            assert!(remember(which, key.clone()), "{i}");
+            assert!(!remember(which, key.clone()), "{i}");
+            for (j, other) in ALL.into_iter().enumerate() {
+                assert_eq!(knows(other, &key), i == j, "{i} {j}");
+            }
+            assert_eq!(counts(&key), None);
+        }
+    }
+
+    #[test]
+    fn each_model_on_its_own_and_counts_noted_over() {
+        let (a, b) = ("http://counts.test m1".to_string(), "http://counts.test m2".to_string());
+        remember(Ability::NoTools, a.clone());
+        assert!(!knows(Ability::NoTools, &b));
         assert_eq!(counts(&a), None);
         set_counts(a.clone(), false);
         assert_eq!((counts(&a), counts(&b)), (Some(false), None));
+        set_counts(a.clone(), true);
+        assert_eq!(counts(&a), Some(true));
+        // Noting the counts leaves what else was noted.
         assert!(knows(Ability::NoTools, &a));
     }
 }

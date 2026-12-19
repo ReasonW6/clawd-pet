@@ -1,5 +1,11 @@
 # 系统联动、日志、更新、配置
 
+## 模块之间谁用谁
+
+- 底层的 `lock.rs`、`log.rs`、`store.rs`、`clock.rs`、`config.rs` 不用别的模块（`config.rs` 只用 `store` 和 `edges::Side`，config-dump 里垫着这两样），谁都可以用它们。
+- `state.rs`（`AppState`、`apply_config`）是窗口那几块的汇合处：`apply_config` 改完配置要调 `layout`（改大小）、`tray`（刷新菜单）、`shown`（全屏让开），这几个模块又要读 `AppState`，所以它们和 `state.rs` 互相引用，这是有意的。别的模块要改配置只走 `apply_config` / `change_setting`，不自己改 `AppState.config` 再存。
+- 有子目录的模块（`server/`、`memory/`、`ai/`）：子模块可以用父模块的东西（`server/permissions.rs` 用 `server.rs` 的 `emit_hook`、`EVENT_FIELDS`），外面的模块只用父模块 `pub use` 出来的那些，不直接点进子模块；例外是要注册的命令（`server::permissions::resolve_permission`、`ai::commands::…`）。
+
 ## 系统联动（`sysmon.rs`、`git.rs`）
 
 原则是事件驱动，尽量不轮询；之前每 3 秒调一次 `SHQueryRecycleBinW` 就是 CPU 占用的大头。

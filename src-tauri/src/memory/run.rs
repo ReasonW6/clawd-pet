@@ -22,7 +22,7 @@ pub struct ChatLog {
 }
 
 /// What a look back is told about private things, as the user set it.
-pub(super) fn private_rule(cfg: &Config) -> &'static str {
+fn private_rule(cfg: &Config) -> &'static str {
     if cfg.memory.sensitive {
         "健康、信仰这类私事，用户说了就记。"
     } else {
@@ -30,7 +30,7 @@ pub(super) fn private_rule(cfg: &Config) -> &'static str {
     }
 }
 
-pub(super) const REFUSED_LOOK_BACK: &str = "模型不肯回顾这次聊天";
+const REFUSED_LOOK_BACK: &str = "模型不肯回顾这次聊天";
 
 /// Chat number `chat` closed on `day`: it is gone over once for what to remember. Where it
 /// left off, as `last` (its latest turn) went out, with `history` (the chat as it was sent
@@ -163,7 +163,7 @@ pub fn unchange(app: &AppHandle) -> bool {
     done
 }
 
-pub(super) fn fail(app: &AppHandle, e: String) {
+fn fail(app: &AppHandle, e: String) {
     crate::log::error(format_args!("memory: {}", crate::log::outside(&e)));
     with(|s| {
         s.state.last_error = e;
@@ -181,7 +181,7 @@ pub(super) const SAID_TAIL: usize = 300;
 pub(super) const CHAT_CHARS: usize = 12_000;
 
 /// `text`, its middle left out if it is long.
-pub(super) fn ends_of(text: &str) -> String {
+fn ends_of(text: &str) -> String {
     let n = text.chars().count();
     if n <= SAID_HEAD + SAID_TAIL {
         return text.to_owned();
@@ -321,7 +321,7 @@ pub(super) async fn tidy(config: &Config, day: &str) -> Result<(), String> {
         s.tidy(&text, &seen, day)?;
         let st = &mut s.state;
         st.last_dream = day.to_owned();
-        st.last_tidied = crate::tray::epoch_ms();
+        st.last_tidied = crate::clock::epoch_ms();
         st.last_error.clear();
         s.save();
         Ok(())

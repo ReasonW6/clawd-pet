@@ -9,21 +9,21 @@ use tauri::{AppHandle, State};
 // ---------- AI chat ----------
 
 #[tauri::command]
-pub fn ai_providers() -> &'static [crate::ai::Provider] {
-    crate::ai::PROVIDERS
+pub fn ai_providers() -> &'static [super::Provider] {
+    super::PROVIDERS
 }
 
 #[tauri::command]
-pub fn ai_personas() -> &'static [crate::ai::Persona] {
-    crate::ai::PERSONAS
+pub fn ai_personas() -> &'static [super::Persona] {
+    super::PERSONAS
 }
 
 /// The chat's prompt besides the user's instructions and the persona's own words, part by
 /// part with the defaults, in the order they go out; the user's rewrites are in the config
 /// (`ai.prompts`).
 #[tauri::command]
-pub fn ai_prompts() -> &'static [crate::ai::PromptPart] {
-    crate::ai::prompts()
+pub fn ai_prompts() -> &'static [super::PromptPart] {
+    super::prompts()
 }
 
 /// Answers the chat `history` (ending with the user's message) as answer `id`, in `ai`
@@ -37,7 +37,7 @@ pub fn ai_prompts() -> &'static [crate::ai::PromptPart] {
 pub fn ai_chat(
     id: u64,
     chat: u64,
-    mut history: Vec<crate::ai::Turn>,
+    mut history: Vec<super::Turn>,
     now: String,
     day: String,
     clock: Option<String>,
@@ -56,18 +56,18 @@ pub fn ai_chat(
         #[cfg(not(windows))]
         let hwnd = 0;
         let (x, y) = on_pet(Layout::of(&cfg), p.x, p.y, s.width as i32, w.scale_factor().ok()?);
-        Some(crate::ai::Eye { hwnd, x, y })
+        Some(super::Eye { hwnd, x, y })
     });
     let memory = crate::memory::for_chat(chat, &day);
     // Going on with an answer, the message stays as it went out.
     let tail = match history.last() {
         Some(last) if carry.is_some() => last.tail.clone(),
-        _ => crate::ai::reminder(&cfg.ai, chat, &history, &clock.unwrap_or_default(), looked),
+        _ => super::reminder(&cfg.ai, chat, &history, &clock.unwrap_or_default(), looked),
     };
     if let Some(last) = history.last_mut() {
         last.tail = tail.clone();
     }
-    let talk = crate::ai::Talk {
+    let talk = super::Talk {
         chat,
         nickname: cfg.nickname,
         birthday: cfg.birthday,
@@ -79,16 +79,16 @@ pub fn ai_chat(
         known: memory.known,
         today: memory.today,
     };
-    crate::ai::start(app, cfg.ai, id, talk, history, eye, looked, carry);
+    super::start(app, cfg.ai, id, talk, history, eye, looked, carry);
     tail
 }
 
 /// Takes the files the user gives chat number `chat`: `paths`, dropped on the pet, and those
 /// written out in `text`, the message they are sending. Only names and sizes come back.
 #[tauri::command(async)]
-pub fn ai_files(chat: u64, paths: Vec<PathBuf>, text: String) -> Vec<crate::ai::files::Shown> {
-    let mut files: Vec<_> = paths.iter().map(|path| crate::ai::files::attach(chat, path)).collect();
-    files.extend(crate::ai::files::attach_said(chat, &text));
+pub fn ai_files(chat: u64, paths: Vec<PathBuf>, text: String) -> Vec<super::files::Shown> {
+    let mut files: Vec<_> = paths.iter().map(|path| super::files::attach(chat, path)).collect();
+    files.extend(super::files::attach_said(chat, &text));
     files
 }
 
@@ -101,38 +101,38 @@ pub fn copied_files() -> Vec<PathBuf> {
 /// Takes a picture pasted into chat number `chat` (a header, the picture itself being what is
 /// sent), one that is in no file: a screenshot, or copied from a web page.
 #[tauri::command(async)]
-pub fn ai_picture(request: tauri::ipc::Request) -> Result<crate::ai::files::Shown, String> {
+pub fn ai_picture(request: tauri::ipc::Request) -> Result<super::files::Shown, String> {
     let chat = request.headers().get("chat").and_then(|v| v.to_str().ok()?.parse().ok()).ok_or("no chat")?;
     let tauri::ipc::InvokeBody::Raw(picture) = request.body() else { return Err("no picture".into()) };
-    if picture.len() > crate::ai::files::MAX_PASTED {
+    if picture.len() > super::files::MAX_PASTED {
         return Err("这张图太大了".into());
     }
-    Ok(crate::ai::files::paste(chat, picture.clone()))
+    Ok(super::files::paste(chat, picture.clone()))
 }
 
 /// Picture `id` of chat number `chat`, for the page to show: one the user gave it, or a
 /// screenshot it looked at. None once it is gone.
 #[tauri::command(async)]
 pub fn ai_picture_get(chat: u64, id: u64) -> Option<String> {
-    crate::ai::files::picture_of(chat, id)
+    super::files::picture_of(chat, id)
 }
 
 /// The icon of the site that page `url` is on, which a search of chat number `chat` found or
 /// which it read; none for any other page.
 #[tauri::command]
 pub async fn site_icon(chat: u64, url: String) -> Option<String> {
-    crate::ai::icons::icon_of(chat, &url).await
+    super::icons::icon_of(chat, &url).await
 }
 
 /// Chat number `chat` is over: its files are let go of.
 #[tauri::command]
 pub fn ai_files_gone(chat: u64) {
-    crate::ai::files::close(chat);
+    super::files::close(chat);
 }
 
 #[tauri::command]
 pub fn ai_cancel() {
-    crate::ai::stop();
+    super::stop();
 }
 
 /// The models a provider offers, going by the saved settings: a key only ever goes to the
@@ -140,25 +140,25 @@ pub fn ai_cancel() {
 #[tauri::command]
 pub async fn ai_models(provider: String, state: State<'_, AppState>) -> Result<Vec<String>, String> {
     let ai = state.config.locked().ai.clone();
-    crate::ai::models(ai, provider).await
+    super::models(ai, provider).await
 }
 
 /// The settings page's "试一下": a hello with the saved provider, key and model.
 #[tauri::command]
 pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
     let ai = state.config.locked().ai.clone();
-    crate::ai::test(&ai).await
+    super::test(&ai).await
 }
 
 /// The tokens used this month, for the settings page.
 #[tauri::command]
-pub fn ai_usage() -> crate::ai::usage::Month {
-    crate::ai::usage::this()
+pub fn ai_usage() -> super::usage::Month {
+    super::usage::this()
 }
 
 #[tauri::command]
 pub fn ai_key_page(provider: String) {
-    crate::ai::open_key_page(&provider);
+    super::open_key_page(&provider);
 }
 
 /// Which API keys there are, for the settings page (`secrets::status`).
@@ -174,7 +174,7 @@ pub fn ai_key_set(which: String, key: String, state: State<'_, AppState>) -> Res
     let cfg = state.config.locked();
     // The key goes only to the address set when it was filled in (the Exa key has no
     // address to set). Without one there's nothing to tie it to.
-    let address = (which != crate::secrets::EXA).then(|| crate::ai::key_address(&cfg.ai, &which));
+    let address = (which != crate::secrets::EXA).then(|| super::key_address(&cfg.ai, &which));
     if !key.trim().is_empty() && address == Some(None) {
         return Err("先填上 API 地址，再存密钥吧～".into());
     }

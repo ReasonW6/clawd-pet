@@ -58,7 +58,7 @@ pub struct Line {
     pub(super) became: String,
 }
 
-pub(super) fn is_false(b: &bool) -> bool {
+fn is_false(b: &bool) -> bool {
     !*b
 }
 
@@ -127,7 +127,7 @@ pub(super) struct Asked {
 impl Asked {
     /// Whether it may ask again on `day`, `every` so many days: less often when nobody
     /// answers.
-    pub(super) fn rested(&self, day: &str, every: i64) -> bool {
+    fn rested(&self, day: &str, every: i64) -> bool {
         let wait = match self.ignored {
             0 | 1 => every,
             2 => every * 2,
@@ -243,7 +243,7 @@ pub struct Made {
 }
 
 impl Made {
-    pub(super) fn total(&self) -> u32 {
+    fn total(&self) -> u32 {
         self.added + self.changed + self.dropped + self.about
     }
 
@@ -322,7 +322,7 @@ impl Store {
 
     /// Adds `line` to the note at `path`, starting the note if there is none, unless it says
     /// what a line there says already. Gives back whether it did.
-    pub(super) fn add_line(&mut self, path: &str, line: Line) -> bool {
+    fn add_line(&mut self, path: &str, line: Line) -> bool {
         if line.text.is_empty() {
             return false;
         }
@@ -346,7 +346,7 @@ impl Store {
     /// 以前. Not if that line has changed meanwhile. Only what the user said in a chat changes
     /// a line: one they wrote in the settings stays theirs once changed. `mine`: the user
     /// asked for it in the settings, so it is theirs now.
-    pub(super) fn change_line(&mut self, path: &str, old: &str, new: &str, day: &str, mine: bool) -> bool {
+    fn change_line(&mut self, path: &str, old: &str, new: &str, day: &str, mine: bool) -> bool {
         let Some(note) = self.note_mut(path) else { return false };
         let Some(i) = note.lines.iter().position(|l| l.text == old) else { return false };
         if new.is_empty() || plain(new) == plain(old) {
@@ -362,7 +362,7 @@ impl Store {
 
     /// Takes the line of `path` that says `old` out, or out of its 以前, with all of it that is
     /// kept (`forget_line`).
-    pub(super) fn drop_line(&mut self, path: &str, old: &str, day: &str) -> bool {
+    fn drop_line(&mut self, path: &str, old: &str, day: &str) -> bool {
         let Some(note) = self.note_mut(path) else { return false };
         let n = note.lines.len() + note.before.len();
         note.lines.retain(|l| l.text != old);
@@ -395,7 +395,7 @@ impl Store {
         self.dirty = true;
     }
 
-    pub(super) fn set_about(&mut self, path: &str, about: &str) -> bool {
+    fn set_about(&mut self, path: &str, about: &str) -> bool {
         match self.note_mut(path) {
             Some(note) if !about.is_empty() && note.about != about => {
                 note.about = about.to_owned();
@@ -502,7 +502,7 @@ impl Store {
     }
 
     /// `apply`, giving back what it made by kind.
-    pub(super) fn apply_made(&mut self, text: &str, seen: &[(String, String)], day: &str, mine: bool) -> Made {
+    fn apply_made(&mut self, text: &str, seen: &[(String, String)], day: &str, mine: bool) -> Made {
         let ops = ops(text);
         let at = |i: usize| seen.get(i.wrapping_sub(1));
         let mut made = Made::default();
@@ -591,7 +591,7 @@ impl Store {
     }
 
     /// How many things it knows about the user and their habits.
-    pub(super) fn known_things(&self) -> usize {
+    fn known_things(&self) -> usize {
         let counts = |n: &&Note| n.path == "关于用户" || n.path.starts_with("习惯/");
         self.state.notes.iter().filter(counts).map(|n| n.lines.len()).sum()
     }
@@ -727,7 +727,7 @@ impl Store {
     /// Puts the lines `which` (path, text) together into `new`, in the place of the first, as
     /// noted on the latest of their days. Not if any of them changed meanwhile, or they are in
     /// different notes.
-    pub(super) fn merge_lines(&mut self, which: &[&(String, String)], new: &str, day: &str) {
+    fn merge_lines(&mut self, which: &[&(String, String)], new: &str, day: &str) {
         let path = &which[0].0;
         if new.is_empty() || which.iter().any(|(p, _)| p != path) {
             return;
@@ -772,7 +772,7 @@ impl Store {
 
     /// Takes the line of `path` that says `old` to the note at `to`, which may be new, keeping
     /// its day.
-    pub(super) fn move_line(&mut self, path: &str, old: &str, to: &str, day: &str) {
+    fn move_line(&mut self, path: &str, old: &str, to: &str, day: &str) {
         if path == to {
             return;
         }
@@ -829,7 +829,7 @@ pub(super) fn default_about(path: &str) -> &'static str {
 /// Takes out of the notes' 以前 what the line saying `text` said before it changed, and what
 /// that said before, and so on, wherever the line was moved since. Gives back all it said,
 /// `text` first.
-pub(super) fn forget_before(notes: &mut [Note], text: &str) -> Vec<String> {
+fn forget_before(notes: &mut [Note], text: &str) -> Vec<String> {
     let mut said = vec![text.to_owned()];
     let mut next = 0;
     while let Some(text) = said.get(next).cloned() {

@@ -212,7 +212,7 @@ impl Store {
     }
 
     /// Puts a deleted note back.
-    pub(super) fn bring_back(&mut self, note: Note) {
+    fn bring_back(&mut self, note: Note) {
         let Some(now) = self.note_mut(&note.path) else { return self.state.notes.push(note) };
         // Started again meanwhile: what it had goes back into it, before what is new, and as
         // much of 以前 as is kept.

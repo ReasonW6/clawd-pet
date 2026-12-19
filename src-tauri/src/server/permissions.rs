@@ -621,8 +621,20 @@ mod tests {
         assert_eq!(hold(&shared, 2, None, "Bash", json!({ "command": "ls" })).1.as_deref(), Some("c2"));
         // A hook changed the input on the way: the only one of that tool left.
         assert_eq!(hold(&shared, 3, None, "Bash", json!({ "command": "changed" })).1.as_deref(), Some("c3"));
-        // None left, nor of a subagent's thread.
-        assert_eq!(hold(&shared, 4, Some("a1"), "Bash", json!({ "command": "ls" })).1, None);
+        // None left.
+        assert_eq!(hold(&shared, 4, None, "Bash", json!({ "command": "ls" })).1, None);
+    }
+
+    #[test]
+    fn a_subagent_claims_none_of_the_main_threads_calls() {
+        let shared = Shared::default();
+        shared.observe(&event("PreToolUse", None, Some("c1"), "Bash", json!({ "command": "ls" })));
+        // The same tool and input, asked by a subagent: not that call, and not the only one of
+        // its thread either.
+        assert_eq!(hold(&shared, 1, Some("a1"), "Bash", json!({ "command": "ls" })).1, None);
+        assert_eq!(hold(&shared, 2, Some("a1"), "Bash", json!({ "command": "changed" })).1, None);
+        // Still there for the main thread.
+        assert_eq!(hold(&shared, 3, None, "Bash", json!({ "command": "ls" })).1.as_deref(), Some("c1"));
     }
 
     #[test]
@@ -651,13 +663,19 @@ mod tests {
         let shared = Shared::default();
         let (main, _) = hold(&shared, 1, None, "Edit", json!({}));
         let (sub, _) = hold(&shared, 2, Some("a1"), "Edit", json!({}));
-        // The subagent stopped: the main thread still waits.
+        // A call of each thread that no request claims.
+        shared.observe(&event("PreToolUse", None, Some("m1"), "Read", json!({ "file_path": "a" })));
+        shared.observe(&event("PreToolUse", Some("a1"), Some("s1"), "Read", json!({ "file_path": "b" })));
+        let calls = |shared: &Shared| shared.calls.locked().iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        // The subagent stopped: the main thread still waits, and its call is still under way.
         shared.observe(&event("SubagentStop", Some("a1"), None, "", Value::Null));
         assert_eq!(ended(&sub), Some(None));
         assert_eq!(ended(&main), None);
+        assert_eq!(calls(&shared), ["m1"]);
         shared.observe(&event("Stop", None, None, "", Value::Null));
         assert_eq!(ended(&main), Some(None));
         assert!(shared.pending.locked().is_empty());
+        assert!(calls(&shared).is_empty());
     }
 
     #[test]
@@ -665,6 +683,9 @@ mod tests {
         let shared = Shared::default();
         let (main, _) = hold(&shared, 1, None, "Edit", json!({}));
         let (sub, _) = hold(&shared, 2, Some("a1"), "Edit", json!({}));
+        shared.observe(&event("PreToolUse", None, Some("m1"), "Read", json!({ "file_path": "a" })));
+        shared.observe(&event("PreToolUse", Some("a1"), Some("s1"), "Read", json!({ "file_path": "b" })));
+        assert_eq!(shared.calls.locked().len(), 2);
         shared.observe(&event("SessionEnd", None, None, "", Value::Null));
         assert_eq!((ended(&main), ended(&sub)), (Some(None), Some(None)));
         assert!(shared.calls.locked().is_empty());

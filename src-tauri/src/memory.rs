@@ -210,9 +210,9 @@ pub fn memory_event(kind: String, detail: serde_json::Value, day: String, app: A
 /// A chat closed: gone over once for what to remember (`reflect`). `history` is the
 /// chat as it was sent along, ending with a reply; `log`, all of it.
 #[tauri::command]
-pub fn memory_reflect(chat: u64, history: Vec<crate::ai::Turn>, log: ChatLog, day: String, app: AppHandle) {
+pub fn memory_reflect(chat: u64, history: Vec<ai::Turn>, log: ChatLog, day: String, app: AppHandle) {
     // Now, before another chat's turns come in.
-    let last = crate::ai::last_of(chat);
+    let last = ai::last_of(chat);
     tauri::async_runtime::spawn(reflect(app, chat, history, log, day, last));
 }
 
