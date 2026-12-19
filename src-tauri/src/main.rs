@@ -159,9 +159,22 @@ fn main() {
         ])
         .setup(|app| {
             // The port doubles as a single-instance lock.
-            let Ok(listener) = server::bind() else {
-                eprintln!("clawd-pet: port {} busy, another instance is probably running", server::PORT);
-                std::process::exit(0);
+            let listener = match server::bind() {
+                Ok(listener) => listener,
+                Err(e) => {
+                    // Most likely another pet. If not (another program on the port), the log
+                    // says why this one never showed. Not written while that other pet logs
+                    // to the same file: only when it isn't answering as one.
+                    if !server::pet_answers() {
+                        if let Some(dir) = std::env::home_dir().map(|h| h.join(".clawd-pet")) {
+                            log::init(&dir);
+                            log::error(format_args!("port {} is taken, and not by another pet: {e}", server::PORT));
+                            log::flush();
+                        }
+                    }
+                    eprintln!("clawd-pet: port {} busy, another instance is probably running", server::PORT);
+                    std::process::exit(0);
+                }
             };
             let handle = app.handle().clone();
             // Our files live under the user profile, not AppData: Claude Desktop runs Claude

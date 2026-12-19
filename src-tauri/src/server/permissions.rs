@@ -4,6 +4,7 @@
 
 use super::http::{client_alive, respond};
 use super::{emit_hook, EVENT_FIELDS};
+use crate::desktop_sessions::is_session_id;
 use crate::lock::Locked;
 use crate::log::OrLog;
 use crate::state::AppState;
@@ -395,12 +396,6 @@ impl ShellRuns {
         }
         ours
     }
-}
-
-/// A session id as Claude Code makes them (a UUID, 8-4-4-4-12 hex digits), not just
-/// anything an event says.
-fn is_session_id(s: &str) -> bool {
-    s.len() == 36 && s.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
 }
 
 /// The arguments the bubble shows for a tool: the first of these the call has, in this
