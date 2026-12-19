@@ -1,4 +1,4 @@
-// The heat map in the settings page's recap (settings.js): half a year of days, a column for each
+// The heat map in the settings page's recap (settings-recap.js): half a year of days, a column for each
 // week from Monday down to Sunday, this week last. Which day goes where, where the months start,
 // the line round the days on show, and from how much on a day takes the next shade. No page state
 // in here.

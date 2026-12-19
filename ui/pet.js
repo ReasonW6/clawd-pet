@@ -39,6 +39,10 @@ import {
   END_NAMES,
 } from "./chat.js";
 import { pickedWords, placePick } from "./quote.js";
+import { hotkeyFor } from "./hotkeys.js";
+import { NAP_MAX_MINUTES, windowAt } from "./sleep.js";
+import { memDay, cardWeek as cardWeekOf, weekCard } from "./days.js";
+import { summarize, toolName, suggestionText, decisionBody, isTyped, askable, blankAnswers, askAnswer, askAnswers, answersBody } from "./ask.js";
 import {
   QUOTA_STALE_MS,
   QUOTA_HIDE_MS,
@@ -70,8 +74,6 @@ const LONG_TASK_BREAK_MS = 4 * MIN;
 const AWAKE_AFTER_POKE_MS = 1 * MIN;
 /** Waiting about this long on an unanswered question / plan / form, it turns impatient. */
 const PATIENT_MS = 45 * 1000;
-/** A sleep window up to this long is a nap rather than a night's sleep. */
-const NAP_MAX_MINUTES = 180;
 /** Seconds it rests between scenes of its idle life, by liveliness (at 0 it only rests). */
 const REST_SECONDS = [[120, 240], [30, 70], [10, 25], [3, 8]];
 /** Seconds the looped steps of one scene last together. */
@@ -97,12 +99,6 @@ const nick = () => (config.nickname ? `，${config.nickname}` : "");
 
 const memOn = () => config.ai.enabled && config.memory.enabled;
 const todayText = () => new Date().toLocaleDateString("zh-CN", { dateStyle: "full" });
-
-/** The day as memory counts it, "YYYY-MM-DD": days start at 05:00, so a night's work belongs to the day before. */
-function memDay() {
-  const d = new Date(Date.now() - 5 * 60 * MIN);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 /** Milestones reached, as what to say, until a quiet moment to celebrate them. */
 const celebrations = [];
@@ -178,57 +174,29 @@ function recapSession(s) {
 
 // The weekly card: from Sunday 19:00 on, the first quiet moment the user is around, the
 // week's (Monday to Sunday, days from 05:00) in a card; past that Sunday, last week's.
-const CARD_FROM_HOUR = 19;
 const CARD_SHOW_MS = 20 * 1000;
 let nextCardTry = now() + 2 * MIN;
 /** The week the card was dealt with for, so as not to ask again. */
 let cardDone = null;
 
-/** "YYYY-MM-DD" of the day `n` days after `day`. */
-function addDays(day, n) {
-  const [y, m, d] = day.split("-").map(Number);
-  const x = new Date(y, m - 1, d + n);
-  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
-}
-
-/** The Monday of the week the card is due for now. */
-function cardWeek(d) {
-  const day = memDay();
-  const [y, m, dd] = day.split("-").map(Number);
-  const weekday = (new Date(y, m - 1, dd).getDay() + 6) % 7; // Monday 0
-  const monday = addDays(day, -weekday);
-  // Sunday evening, or its small hours, which still count as Sunday.
-  const sundayNight = weekday === 6 && (d.getHours() >= CARD_FROM_HOUR || d.getHours() < 5);
-  return sundayNight ? monday : addDays(monday, -7);
-}
+/** The Monday of the week the card is due for now (days.js). */
+const cardWeek = (d) => cardWeekOf(memDay(), d);
 
 async function weeklyCard(d) {
   const week = cardWeek(d);
   const { days, cardWeek: shown } = await invoke("recap_get");
   if (shown === week) cardDone = week;
   if (cardDone === week || toastText || anyBusy() || asleep || chat || leftAlone) return;
-  const week7 = [...Array(7)].map((_, i) => days[addDays(week, i)] || null);
-  const sum = (a) => a.reduce((x, y) => x + y, 0);
-  const tasks = week7.map((x) => (x ? sum(x.done) : 0));
-  const total = sum(tasks);
+  const card = weekCard(days, week, memDay());
   cardDone = week;
   invoke("recap_card", { week });
   // Nothing done that week: no card for it, now or later.
-  if (!total) return;
-  const lateKey = (hm) => (parseHM(hm) + 1440 - 300) % 1440;
-  const last = week7.map((x) => x?.last).filter(Boolean).sort((a, b) => lateKey(b) - lateKey(a))[0] || "";
-  const when = addDays(week, 6) === memDay() ? "这周" : "上周";
-  // Past midnight it was a long one; it says so, gently.
-  const sub = last ? `最晚忙到 ${last.replace(/^0/, "")}${lateKey(last) >= 19 * 60 ? "，辛苦啦" : "～"}` : "";
-  // As dates are written everywhere: "2026年12月7日–13日", "…–1月4日" into another month
-  // (the next year's too, which would not fit on one line of the card with its year).
-  const [a, b] = [week, addDays(week, 6)].map((x) => x.split("-").map(Number));
-  const range = `${a[0]}年${a[1]}月${a[2]}日–${a[1] !== b[1] ? `${b[1]}月` : ""}${b[2]}日`;
+  if (!card) return;
   // It points at its chart for as long as the card is up.
   playOnce(pick(ANIMS.weeklyCard), { minMs: CARD_SHOW_MS });
-  toast(`${when}一起搞定了 ${total} 个任务。${sub}`, {
+  toast(`${card.when}一起搞定了 ${card.total} 个任务。${card.sub}`, {
     ms: CARD_SHOW_MS,
-    card: { when, range, total, sub, tasks, seen: week7.map(Boolean) },
+    card,
     onClick: () => invoke("recap_open", { week }),
   });
 }
@@ -570,13 +538,7 @@ const restPool = () => MOODS[mood()]?.rest || ANIMS.idle;
 
 /** The sleep window covering `date`, with its length in minutes, or null. */
 function sleepWindowAt(date) {
-  if (!config.sleepEnabled) return null;
-  const t = minutesOf(date);
-  for (const w of config.sleepWindows) {
-    const [from, to] = [parseHM(w.start), parseHM(w.end)];
-    if (inRange(t, from, to)) return { key: `${w.start}-${w.end}`, start: w.start, minutes: (to - from + 1440) % 1440 };
-  }
-  return null;
+  return config.sleepEnabled ? windowAt(config.sleepWindows, minutesOf(date)) : null;
 }
 
 function fallAsleep(win) {
@@ -1268,54 +1230,6 @@ function clearToast() {
   queueHitRects();
 }
 
-/** The line the permission bubble shows for a call's arguments. server.rs (`SHOWN_ARGS`,
- *  `CONTENT_ARGS`) sends only the one picked here, or the rest cut short. */
-function summarize(input = {}) {
-  if (input.command) return String(input.command);
-  if (input.file_path) return String(input.file_path);
-  if (input.notebook_path) return String(input.notebook_path);
-  if (input.url) return String(input.url);
-  if (input.query) return String(input.query);
-  if (input.pattern) return String(input.pattern);
-  // Anything else (MCP tools mostly): one "key: value" line per argument.
-  const text = Object.entries(input)
-    .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
-    .join("\n");
-  return text.length > 400 ? text.slice(0, 400) + "…" : text;
-}
-
-/** "mcp__github__create_pull_request" reads as "github · create_pull_request", without the
- *  prefixes claude.ai's and plugins' servers get; a server named by an id (a claude.ai
- *  connector's) leaves just the tool. The full name stays in the tooltip. */
-function toolName(name = "") {
-  const m = /^mcp__(.+?)__(.+)$/.exec(name);
-  if (!m) return name;
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(m[1])) return m[2];
-  return `${serverName(m[1])} · ${m[2]}`;
-}
-
-/** A plugin's server is "plugin_<plugin>_<server>". Plugin names are kebab-case, as Claude
- *  Code asks, so the plugin's ends at the first "_"; one with a "_" in it is allowed (with
- *  a warning), and leaves the rest of it in front of the server's, unless the server is
- *  named as the plugin is ("plugin_my_tool_my_tool"). */
-function serverName(server) {
-  server = server.replace(/^claude_ai_/, "");
-  const plugin = /^plugin_(.+)$/.exec(server);
-  if (!plugin) return server;
-  const twice = /^(.+)_\1$/.exec(plugin[1]);
-  return twice ? twice[1] : plugin[1].replace(/^[^_]+_/, "");
-}
-
-function suggestionText(sug) {
-  if (sug.type === "addRules") {
-    const r = (sug.rules || []).map((x) => (x.ruleContent ? `${x.toolName}(${x.ruleContent})` : x.toolName));
-    return `以后自动允许：${r.join(", ")}`;
-  }
-  if (sug.type === "setMode") return `切换权限模式为 ${sug.mode}`;
-  if (sug.type === "addDirectories") return `添加目录：${(sug.directories || []).join(", ")}`;
-  return sug.type;
-}
-
 function renderBubble() {
   drawBubble();
   syncHotkeys();
@@ -1348,31 +1262,8 @@ function onPermHotkey(action) {
   setTimeout(() => perms.includes(req) && decide(req, action, sug), 140);
 }
 
-/** A combo written the one way (`ctrl+shift+Y`) as hotkeys.rs `parse` takes it, or null for
- *  one it can't hold: no Ctrl, Alt or Win, a modifier it doesn't know or twice, or a key
- *  that isn't a letter, a digit or F1–F24. */
-function comboOf(text) {
-  const parts = text.split("+").map((x) => x.trim().toLowerCase());
-  const key = parts.pop().toUpperCase();
-  const mods = ["ctrl", "alt", "shift", "win"];
-  if (parts.some((m, i) => !mods.includes(m) || parts.indexOf(m) !== i)) return null;
-  if (!["ctrl", "alt", "win"].some((m) => parts.includes(m))) return null;
-  if (!/^(?:[A-Z0-9]|F(?:[1-9]|1\d|2[0-4]))$/.test(key)) return null;
-  return [...mods.filter((m) => parts.includes(m)), key].join("+");
-}
-
-/** The hotkey for `action` (config.hotkeys), as the backend holds it: none while they are
- *  off, for a combo it can't hold, nor for one an action before it already has (hotkeys.rs,
- *  `combos`). */
-function hotkeyOf(action) {
-  const keys = config.hotkeys;
-  if (!keys?.enabled || !keys[action]) return "";
-  const combo = comboOf(keys[action]);
-  if (!combo) return "";
-  const order = ["allow", "deny", "always"];
-  const twin = order.slice(0, order.indexOf(action)).some((a) => keys[a] && comboOf(keys[a]) === combo);
-  return twin ? "" : keys[action];
-}
+/** The hotkey for `action`, as the backend holds it (hotkeys.js). */
+const hotkeyOf = (action) => hotkeyFor(config.hotkeys, action);
 
 /** The first few requests show their hotkeys on the buttons, as little key caps; after
  *  that only the buttons' tooltips do. Counted across restarts. */
@@ -1625,14 +1516,7 @@ function removePerm(id) {
 }
 
 async function decide(req, kind, suggestion) {
-  let body = "";
-  if (kind !== "pass") {
-    const decision =
-      kind === "deny"
-        ? { behavior: "deny", message: "The user denied this from the Clawd desktop pet." }
-        : { behavior: "allow", ...(kind === "always" && suggestion ? { updatedPermissions: [suggestion] } : {}) };
-    body = JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision } });
-  }
+  const body = decisionBody(kind, suggestion);
   removePerm(req.id);
   if (kind !== "pass") recap("approval");
   const s = sessions.get(req.payload.session_id);
@@ -1646,48 +1530,13 @@ async function decide(req, kind, suggestion) {
 
 // ---------------------------------------------------------------- questions
 
-// AskUserQuestion, answered in the bubble: one page per question. A choice question has
-// its options plus a box to write one's own answer; with `kind` "text" or "number" there
-// is only the box. The public AskUserQuestion docs have only question / header / options /
-// multiSelect: `kind`, `title`, `unit`, `placeholder`, `min` / `max` / `step` and
-// `defaultValue` are read in case a newer Claude Code sends such forms, and haven't been
-// checked against one.
-
-const ASK_KINDS = [undefined, "choice", "text", "number"];
+// AskUserQuestion, answered in the bubble: one page per question (ask.js).
 
 /** What has been answered so far, for a request the bubble can show; null otherwise. */
 function askState(p) {
   const qs = p.tool_input?.questions;
-  const fits = (q) => q && typeof q.question === "string" && ASK_KINDS.includes(q.kind) && (Array.isArray(q.options) || isTyped(q));
-  if (!Array.isArray(qs) || !qs.length || !qs.every(fits)) return null;
-  return {
-    page: 0,
-    anim: pick(ANIMS.asking),
-    picks: qs.map(() => new Set()), // indexes of the options picked
-    // Only a default the question gives is filled in: the smallest number allowed would
-    // count as answered without the user having looked.
-    text: qs.map((q) => (q.kind === "number" ? String(q.defaultValue ?? "") : "")),
-    // Whether one's own answer counts, for a choice question.
-    own: qs.map(() => false),
-  };
-}
-
-const isTyped = (q) => q.kind === "text" || q.kind === "number";
-
-/** The answer to question `i` as Claude Code takes it (a label, the text written, or
- *  for multi-select the labels joined with commas, which every version reads), or null
- *  while there is none. */
-function askAnswer(q, a, i) {
-  const text = a.text[i].trim();
-  if (q.kind === "number") {
-    const n = Number(text);
-    return text && Number.isFinite(n) && !(n < q.min) && !(n > q.max) ? text : null;
-  }
-  if (q.kind === "text") return text || null;
-  const picked = q.options.filter((_, j) => a.picks[i].has(j)).map((o) => String(o.label));
-  if (a.own[i] && text) picked.push(text);
-  if (!picked.length) return null;
-  return q.multiSelect ? picked.join(", ") : picked[0];
+  if (!askable(qs)) return null;
+  return { page: 0, anim: pick(ANIMS.asking), ...blankAnswers(qs) };
 }
 
 function drawAsk(req) {
@@ -1851,14 +1700,9 @@ function askGo(req, page) {
 async function askSubmit(req) {
   const a = req.ask;
   const qs = req.payload.tool_input.questions;
-  const answers = {};
-  for (let i = 0; i < qs.length; i++) {
-    const answer = askAnswer(qs[i], a, i);
-    if (answer === null) return askGo(req, i);
-    answers[qs[i].question] = answer;
-  }
-  const decision = { behavior: "allow", updatedInput: { ...req.payload.tool_input, answers } };
-  const body = JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision } });
+  const { answers, missing } = askAnswers(qs, a);
+  if (answers === undefined) return askGo(req, missing);
+  const body = answersBody(req.payload.tool_input, answers);
   removePerm(req.id);
   const s = sessions.get(req.payload.session_id);
   if (s && s.state === "waiting") s.state = "working";

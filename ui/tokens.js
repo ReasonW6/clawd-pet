@@ -1,5 +1,5 @@
 // The tokens Claude Code used, for the heat map of them in the settings page's recap
-// (settings.js): the backend counts them by quarters of an hour (tokens.rs), here they go into
+// (settings-recap.js): the backend counts them by quarters of an hour (tokens.rs), here they go into
 // the user's own days and into words. No page state in here.
 
 /** A day starts at this hour, as everywhere in the recap. */

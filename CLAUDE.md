@@ -46,9 +46,9 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
 | 改什么 | 看 |
 |---|---|
-| hook、权限请求和问题卡、口令、会话状态、快捷键审批、桌面版的分支会话、把活交给 Claude、Claude 额度：`server.rs` `hooks.rs` `token.rs` `transcript.rs` `hotkeys.rs` `desktop_sessions.rs` `claude_app.rs` `handoff.rs` `quota.rs`，`ui/sessions.js` `ui/quota.js` | [claude-code.md](docs/dev/claude-code.md) |
-| AI 聊天、提示词、读用户给的文件、看屏幕、推理档位、记忆、API 密钥：`ai.rs` `ai/` `screen.rs` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/files.js` `ui/quote.js` `ui/thread.js` `ui/steps.js` `ui/cites.js` `ui/trouble.js` `ui/peek.js` `ui/icons.js` `ui/boxes.js` `ui/markdown.js` `ui/levels.js` `ui/blaze.js` | [ai.md](docs/dev/ai.md) |
-| 动画和状态机、前后端的事件、回顾、图鉴：`ui/pet.js` `ui/anims.js` `ui/slug.js` `ui/util.js` `ui/tokens.js` `ui/heat.js`，`recap.rs` `tokens.rs` `collection.rs` | [pet.md](docs/dev/pet.md) |
+| hook、权限请求和问题卡、口令、会话状态、快捷键审批、桌面版的分支会话、把活交给 Claude、Claude 额度：`server.rs` `hooks.rs` `token.rs` `transcript.rs` `hotkeys.rs` `desktop_sessions.rs` `claude_app.rs` `handoff.rs` `quota.rs`，`ui/sessions.js` `ui/quota.js` `ui/ask.js` `ui/hotkeys.js` | [claude-code.md](docs/dev/claude-code.md) |
+| AI 聊天、提示词、读用户给的文件、看屏幕、推理档位、记忆、API 密钥：`ai.rs` `ai/` `screen.rs` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/files.js` `ui/quote.js` `ui/thread.js` `ui/steps.js` `ui/cites.js` `ui/trouble.js` `ui/peek.js` `ui/icons.js` `ui/boxes.js` `ui/markdown.js` `ui/levels.js` `ui/blaze.js` `ui/notes.js` `ui/prompt-parts.js` | [ai.md](docs/dev/ai.md) |
+| 动画和状态机、前后端的事件、回顾、图鉴：`ui/pet.js` `ui/anims.js` `ui/slug.js` `ui/util.js` `ui/tokens.js` `ui/heat.js` `ui/days.js` `ui/sleep.js`，设置页 `ui/settings.js` `ui/settings-*.js`，`recap.rs` `tokens.rs` `collection.rs` | [pet.md](docs/dev/pet.md) |
 | 窗口、鼠标穿透、靠边和躲边、全屏让开、接住拖来的文件：`main.rs` `edges.rs` `gaze.rs` `drops.rs` | [window.md](docs/dev/window.md) |
 | 系统联动、日志和锁、文件读写、卸载、更新、配置：`sysmon.rs` `git.rs` `log.rs` `lock.rs` `store.rs` `update.rs` `config.rs` | [system.md](docs/dev/system.md) |
 | CI、发布、预览、动画素材、开机自启（`autostart.rs`） | [tooling.md](docs/dev/tooling.md) |
@@ -74,7 +74,7 @@ Rust：
 
 前端：
 
-- `anims.js`、`markdown.js` 必须保持为普通脚本，不能改成 ES module（`gen-triggers.mjs` 和测试直接执行 `anims.js`）。
+- `anims.js`、`markdown.js` 必须保持为普通脚本，不能改成 ES module（`gen-triggers.mjs` 和测试直接执行 `anims.js`）。`pet.js`、`settings.js` 和它们引的都是 ES module（严格模式）。
 - 算法和页面分开：不碰页面的计算放进单独的 ES module（`quota.js`、`thread.js`、`boxes.js` 这类），`tests/` 直接 `import` 来测。
 - CSP 只许 `ui/` 里的脚本：不写内联 `<script>`、`onclick=` 这类属性；加外部资源先改 `tauri.conf.json` 的 CSP。模型写的东西不能当 HTML 放进页面，页面能调后端命令。
 - 显示素材的 `<img>` 写固定宽高和 `image-rendering: pixelated`（40×40 的像素画）。
