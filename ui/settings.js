@@ -1,8 +1,17 @@
+import { el } from "./util.js";
+import { $, icon } from "./settings-kit.js";
+import { initRecap } from "./settings-recap.js";
+import { initGallery } from "./settings-gallery.js";
+import { sameCombo } from "./hotkeys.js";
+import { windowName, overlap } from "./sleep.js";
+import { ymd, memDay, longDay } from "./days.js";
+import { PORTRAIT, NOTE_KINDS, NOTE_GROUPS, LINE_MAX, PORTRAIT_MINE_MAX, kindOf, noteName, whereName, aboutOf, newNotePath, longLine, updatedAgo as updatedAgoOn } from "./notes.js";
+import { promptHash, keptPart, stalePart, syncBases } from "./prompt-parts.js";
+
 const { invoke } = window.__TAURI__.core;
-const { emitTo, listen } = window.__TAURI__.event;
+const { listen } = window.__TAURI__.event;
 const { getCurrentWindow } = window.__TAURI__.window;
 
-const $ = (id) => document.getElementById(id);
 let config;
 
 const get = (path) => path.split(".").reduce((o, k) => o[k], config);
@@ -85,51 +94,9 @@ async function saveNow() {
 
 // ---------------------------------------------------------------- helpers
 
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
-}
-
-// Little icons, drawn on a pixel grid like the pet.
-const ICONS = {
-  // The pages', in the sidebar (and, for a chat, sessions below).
-  general: ["..X....", "XXXXXXX", "..X....", ".......", "....X..", "XXXXXXX", "....X.."],
-  character: [".XX.XX.", "X..X..X", "X.....X", "X.....X", ".X...X.", "..X.X..", "...X..."],
-  claude: ["...X...", ".X.X.X.", "..XXX..", "XXXXXXX", "..XXX..", ".X.X.X.", "...X..."],
-  recap: [".X...X.", "XXXXXXX", "X.....X", "X.X.X.X", "X.....X", "X.X.X.X", "XXXXXXX"],
-  system: ["XXXXXXX", "X.....X", "X.....X", "X.....X", "XXXXXXX", "...X...", ".XXXXX."],
-  gallery: ["XXX.XXX", "X.X.X.X", "XXX.XXX", ".......", "XXX.XXX", "X.X.X.X", "XXX.XXX"],
-  // The way back to the page before.
-  back: ["...X...", "..X....", ".X.....", "XXXXXXX", ".X.....", "..X....", "...X..."],
-  // The recap's numbers.
-  done: ["......X", ".....XX", "X...XX.", "XX.XX..", ".XXX...", "..X....", "......."],
-  busy: ["XXXXXXX", ".X...X.", "..X.X..", "...X...", "..XXX..", ".XXXXX.", "XXXXXXX"],
-  last: ["..XXX..", ".X...X.", "X..X..X", "X..XX.X", "X.....X", ".X...X.", "..XXX.."],
-  late: ["..XXX..", ".XX....", "XX.....", "XX...X.", "XX.....", ".XX....", "..XXX.."],
-  sessions: ["XXXXXXX", "X.....X", "X.X.X.X", "X.....X", "XXXXXXX", ".XX....", ".X....."],
-  approvals: ["XXXXXXX", "X.....X", "X....XX", "XX..X.X", "X.XX..X", ".X...X.", "..XXX.."],
-  errors: ["....XX.", "...XXXX", "..XX.XX", ".XX.XX.", "XX.XX..", "XXXX...", ".XX...."],
-  peak: ["...XXX.", "..XXX..", ".XXX...", "XXXXXX.", "...XXX.", "..XX...", ".XX...."],
-  tokens: ["..XXX..", ".X...X.", "X.XXX.X", "X..X..X", "X..X..X", ".X...X.", "..XXX.."],
-  // The memory pages': to edit a note, to delete it, to write in an empty one; and in the bar
-  // over the box for what to change, done (above), not done, undone.
-  pencil: ["....XX.", "...X..X", "..X..X.", ".X..X..", "X..X...", "X.X....", "XX....."],
-  trash: ["..XXX..", "XXXXXXX", ".......", ".XXXXX.", ".X.X.X.", ".X.X.X.", ".XXXXX."],
-  plus: ["...X...", "...X...", "...X...", "XXXXXXX", "...X...", "...X...", "...X..."],
-  info: ["..XXX..", ".X...X.", "X..X..X", "X.....X", "X..X..X", ".X.X.X.", "..XXX.."],
-  undo: ["..X....", ".XX....", "XXXXXX.", ".XX...X", "..X...X", "......X", "..XXXX."],
-};
 
 /** On the button that sends: the chat's (`SEND_ICON` in chat.js), the one drawn in lines. */
 const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14.5 2v7.25H1.25M5.75 5.25l-4.5 4 4.5 4"/></svg>';
-
-function icon(name) {
-  const rows = ICONS[name];
-  const rects = rows.flatMap((row, y) => [...row].map((c, x) => (c === "X" ? `<rect x="${x}" y="${y}" width="1" height="1"/>` : "")));
-  return `<svg class="pix" viewBox="0 0 ${rows[0].length} ${rows.length}" aria-hidden="true">${rects.join("")}</svg>`;
-}
 
 /** Asks before something that can't be brought back: true once the user says go ahead. */
 function askFirst({ title, text, ok }) {
@@ -696,28 +663,6 @@ function onConfig(c) {
 
 // ---------------------------------------------------------------- sleep windows
 
-/** "23:30" as minutes into the day. */
-const minutesOf = (hm) => {
-  const [h, m] = hm.split(":").map(Number);
-  return h * 60 + m;
-};
-
-/** As pet.js takes a window: up to three hours is a nap (NAP_MAX_MINUTES), longer the night. */
-const windowName = (w) => ((minutesOf(w.end) - minutesOf(w.start) + 1440) % 1440 <= 180 ? "午睡" : "夜里");
-
-/** Whether two windows share a minute; each runs from its start up to its end, past midnight
- *  if the end comes first (inRange in util.js). */
-function overlap(a, b) {
-  const minutes = (w) => {
-    const [from, to] = [minutesOf(w.start), minutesOf(w.end)];
-    const set = new Set();
-    for (let t = from; t !== to; t = (t + 1) % 1440) set.add(t);
-    return set;
-  };
-  const inA = minutes(a);
-  return [...minutes(b)].some((t) => inA.has(t));
-}
-
 /** Two windows that overlap: the pet goes by the first one listed meanwhile (sleepWindowAt). */
 function showOverlap() {
   const list = config.sleepEnabled ? config.sleepWindows : [];
@@ -942,16 +887,6 @@ const MODIFIERS = ["Control", "Alt", "Shift", "Meta"];
 const hotkeyRows = {};
 /** The key capture going on: { action, mods }. */
 let capturing = null;
-
-/** A combo written the one way, so that "shift+Ctrl+y" and "Ctrl+Shift+Y" compare the same. */
-function sameCombo(a, b) {
-  const norm = (c) => {
-    const parts = c.split("+").map((x) => x.trim().toLowerCase());
-    const key = parts.pop();
-    return [...["ctrl", "alt", "shift", "win"].filter((m) => parts.includes(m)), key].join("+");
-  };
-  return Boolean(a && b) && norm(a) === norm(b);
-}
 
 /** The action before `action` with the same combo: the pet holds it for that one only. */
 const twinOf = (action, combo) => HOTKEYS.slice(0, HOTKEYS.findIndex(([a]) => a === action)).find(([other]) => sameCombo(config.hotkeys[other], combo));
@@ -2192,39 +2127,12 @@ const RETIRED_NAMES = {
   hintAnswer: "问事时的提醒",
 };
 
-/** A part that goes out either way, so that emptied is its default again. */
-const keptPart = (p) => p.group === "工具说明" || p.key === "instructions";
-
-/** A short hash of a default text (FNV-1a, 32 bits), to tell when it changed. */
-function promptHash(text) {
-  let h = 0x811c9dc5;
-  for (const c of text) {
-    h ^= c.codePointAt(0);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h.toString(16).padStart(8, "0");
-}
-
 async function initPrompts() {
   promptParts = await invoke("ai_prompts");
   config.ai.promptBases ??= {};
-  const { prompts, promptBases: bases } = config.ai;
-  let dirty = false;
   // A rewrite from before bases were kept was made against the default of the time, as far
   // as anyone knows. Rewrites of parts no longer sent stay until the user has seen them.
-  for (const key of Object.keys(bases)) {
-    if (!(key in prompts)) {
-      delete bases[key];
-      dirty = true;
-    }
-  }
-  for (const p of promptParts) {
-    if (p.key in prompts && !(p.key in bases)) {
-      bases[p.key] = promptHash(p.text);
-      dirty = true;
-    }
-  }
-  if (dirty) save();
+  if (syncBases(config.ai.prompts, config.ai.promptBases, promptParts)) save();
   renderPrompts();
   // Folded away: most never need them. Open by itself when a default changed under a
   // rewrite, or a rewritten part is no longer sent, which asks the user to choose.
@@ -2335,10 +2243,7 @@ function showRetired() {
 let promptParts = [];
 
 /** A rewrite made against a default that has changed since. */
-function stalePrompt(p) {
-  const { prompts, promptBases: bases } = config.ai;
-  return p.key in prompts && bases[p.key] !== promptHash(p.text);
-}
+const stalePrompt = (p) => stalePart(config.ai.prompts, config.ai.promptBases, p);
 
 function foldPrompts(open) {
   $("prompts-box").hidden = !open;
@@ -2535,19 +2440,12 @@ async function deletePersona() {
 
 // ---------------------------------------------------------------- memory
 
-/** The day as memory counts it (as in pet.js): days start at 05:00. */
-function memDay() {
-  const d = new Date(Date.now() - 5 * 3600 * 1000);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 let memory = null;
 /** The button's dream is under way (its call comes back when it is over). */
 let dreaming = false;
-/** The note (its path) the note page shows; `PORTRAIT` for what the pet makes of the user,
- *  which these pages treat as a note (memory.rs calls it the same). */
+/** The note (its path) the note page shows; `PORTRAIT` for what the pet makes of the user. */
 let notePath = null;
-const PORTRAIT = "#portrait";
 /** The note page was opened on one of a kind with nothing in it yet, to write it: shown
  *  empty until it is there. */
 let noteBlank = false;
@@ -2563,45 +2461,6 @@ let noticeId = 0;
 /** The note's lines as they were when the user began to rewrite it. */
 let writingFrom = [];
 
-/** The kinds of note, as memory.rs keeps them: one note each, or many under a name
- *  ("习惯/作息"); the group the list puts them in, as Claude's memory has You, Topics and
- *  Areas; and what one might write in it. Those that are one note each: what they are about,
- *  said to the user, for the model's words they start with (`default_about` in memory.rs).
- *  And what the pet makes of the user, a paragraph rather than lines. */
-const NOTE_KINDS = [
-  { path: "关于用户", name: "关于你", about: "你是谁、做什么", model: "用户是谁、做什么", group: "you", example: "在杭州做前端开发\n养了一只猫，叫豆豆" },
-  { path: "偏好", name: "偏好", about: "你希望它怎么说话、怎么做事", model: "用户希望你怎么说话、怎么做事", group: "you", example: "回答短一点，先说结论\n别用太多感叹号" },
-  { path: PORTRAIT, name: "它眼里的你", about: "下次整理笔记时它会写，也可以自己写", group: "you" },
-  { path: "习惯", name: "习惯和喜好", many: true, group: "topics", example: "常熬夜，一点后才睡\n爱喝无糖冰美式", sample: "作息" },
-  { path: "人", name: "身边的人", many: true, group: "topics", example: "大学室友，在上海工作\n下个月结婚", sample: "小林" },
-  { path: "我们", name: "我们之间", about: "你和它之间的事、共同的梗", model: "你们之间的事、共同的梗", group: "topics", example: "约好每天一起散步\n“摸鱼”是我们的暗号" },
-  { path: "在忙", name: "在忙的事", many: true, group: "areas", example: "在准备十二月的考试\n每周三交周报", sample: "考研" },
-];
-const NOTE_GROUPS = [
-  { id: "you", name: "你" },
-  { id: "topics", name: "主题" },
-  { id: "areas", name: "在忙的事" },
-];
-
-/** As long as a line can be, and a note's name (`LINE_MAX`, `NAME_MAX` in memory.rs). */
-const LINE_MAX = 100;
-/** As long as what the user writes of themselves can be (`PORTRAIT_MINE_MAX` in memory.rs). */
-const PORTRAIT_MINE_MAX = 2000;
-const NAME_MAX = 12;
-
-const kindOf = (path) => NOTE_KINDS.find((k) => (k.many ? path.startsWith(`${k.path}/`) : path === k.path));
-/** A note's name: what is after the slash, or its kind's. "其他" says of what: there is
- *  one under 习惯 and one under 人, both listed under 主题. */
-function noteName(path) {
-  if (!path.includes("/")) return kindOf(path)?.name ?? path;
-  const name = path.slice(path.indexOf("/") + 1);
-  return name === "其他" ? `其他${kindOf(path)?.name ?? ""}` : name;
-}
-/** Where a note is listed: "主题 › 作息". */
-function whereName(path) {
-  const group = NOTE_GROUPS.find((g) => g.id === kindOf(path)?.group);
-  return group ? `${group.name} › ${noteName(path)}` : noteName(path);
-}
 const memoryOn = () => config.ai.enabled && config.memory.enabled;
 const findNote = (path) => (path === PORTRAIT ? portraitNote() : memory?.notes.find((n) => n.path === path));
 /** What the pet makes of the user, as a note. */
@@ -2610,27 +2469,8 @@ function portraitNote() {
   const lines = memory.portrait.split("\n").map((text) => ({ text }));
   return { path: PORTRAIT, about: memory.portrait, lines, before: [], updated: memory.portraitDay };
 }
-/** What a note is about, as the user is told it. */
-function aboutOf(note) {
-  const kind = kindOf(note.path);
-  return note.about && note.about === kind?.model ? kind.about : note.about;
-}
-
-/** "2026-12-05" as "2026年12月5日", as every date on these pages is written. */
-function longDay(day) {
-  const [y, m, d] = day.split("-").map(Number);
-  return `${y}年${m}月${d}日`;
-}
-
-/** When a note changed, as the list says it: lately, how long ago; else the day. */
-function updatedAgo(day) {
-  const days = Math.round((Date.parse(memDay()) - Date.parse(day)) / 864e5);
-  if (Number.isNaN(days)) return "";
-  if (days <= 0) return "更新于 今天";
-  if (days === 1) return "更新于 昨天";
-  if (days < 7) return `更新于 ${days} 天前`;
-  return `更新于 ${longDay(day)}`;
-}
+/** When a note changed, as the list says it (notes.js). */
+const updatedAgo = (day) => updatedAgoOn(day, memDay());
 
 async function showMemory() {
   memory = await invoke("memory_get", { day: memDay() });
@@ -2910,7 +2750,7 @@ function sayDone(next) {
 
 /** Lines that don't fit are cut when kept: said while writing, not found out after. */
 function sayLines(text, note) {
-  const long = text.value.split("\n").findIndex((l) => [...l.trim()].length > LINE_MAX);
+  const long = longLine(text.value);
   note.textContent = long < 0 ? `一行一件事，每行最多 ${LINE_MAX} 字` : `第 ${long + 1} 行超过 ${LINE_MAX} 字，多出来的存不下`;
   note.classList.toggle("bad", long >= 0);
 }
@@ -3146,23 +2986,8 @@ function openNew() {
   $("memory-new-name").focus();
 }
 
-/** The note the new one is, as memory.rs keeps its path ("" without a name): in the order
- *  `note_path` cleans it, so that the two agree. Without slashes or colons, as a model writes
- *  "<path>：…" about it; and without control characters. */
-function newPath() {
-  const kind = document.querySelector('input[name="memory-new-kind"]:checked').value;
-  const name = [
-    ...$("memory-new-name")
-      .value.trim()
-      .replace(/[<>「」`*]+$/, "")
-      .replace(/[/／\\:：\u0000-\u001f\u007f-\u009f]/g, "")
-      .trim(),
-  ]
-    .slice(0, NAME_MAX)
-    .join("")
-    .trim();
-  return name ? `${kind}/${name}` : "";
-}
+/** The note the new one is, as memory.rs keeps its path ("" without a name; notes.js). */
+const newPath = () => newNotePath(document.querySelector('input[name="memory-new-kind"]:checked').value, $("memory-new-name").value);
 
 function showNew() {
   const kind = NOTE_KINDS.find((k) => k.path === document.querySelector('input[name="memory-new-kind"]:checked').value);
@@ -3280,496 +3105,6 @@ function dreamDone() {
 }
 
 
-// ---------------------------------------------------------------- recap
-
-// What got done with Claude (recap.rs), a day, a week (Monday to Sunday) or a month at a
-// time, under a heat map of half a year of days, on which those on show are marked (heat.js).
-// Days start at 05:00. A day missing is no data (the pet wasn't running), shown apart from a zero.
-
-/** The hours of a day in the order they come: 05 … 23, 00 … 04. */
-const RECAP_HOURS = [...Array(24)].map((_, i) => (i + 5) % 24);
-const WEEKDAYS = "一二三四五六日";
-let recap = { days: {} };
-let recapView = "week";
-/** What the heat map is of: time at work ("busy"), or the tokens used ("tokens"). */
-let recapBy = "busy";
-/** tokens.js and heat.js, once the page has them. */
-let tokenKit = null;
-let heatKit = null;
-/** The tokens used by day, as tokens.js has them; null until they have been counted. */
-let tokens = null;
-/** The days on the heat map, up to `today`: { today, cells: [{ day, el }] }, and the one the
- *  cursor is on. */
-let heat = null;
-let heatDay = null;
-/** The first day of the period shown, "YYYY-MM-DD". */
-let recapStart = null;
-
-const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const parseDay = (day) => {
-  const [y, m, d] = day.split("-").map(Number);
-  return new Date(y, m - 1, d);
-};
-const addDays = (day, n) => {
-  const d = parseDay(day);
-  d.setDate(d.getDate() + n);
-  return ymd(d);
-};
-const weekday = (day) => (parseDay(day).getDay() + 6) % 7;
-/** Minutes after 05:00: the order times of day come in within one day. */
-const dayMinute = (hm) => {
-  const [h, m] = hm.split(":").map(Number);
-  return (h * 60 + m + 1440 - 300) % 1440;
-};
-
-/** The first day of the period `view` that `day` is in. */
-function periodStart(view, day) {
-  if (view === "week") return addDays(day, -weekday(day));
-  if (view === "month") return `${day.slice(0, 8)}01`;
-  return day;
-}
-
-function periodDays(view, start) {
-  if (view === "day") return [start];
-  const n = view === "week" ? 7 : new Date(parseDay(start).getFullYear(), parseDay(start).getMonth() + 1, 0).getDate();
-  return [...Array(n)].map((_, i) => addDays(start, i));
-}
-
-function shiftPeriod(view, start, by) {
-  if (view === "day") return addDays(start, by);
-  if (view === "week") return addDays(start, 7 * by);
-  const d = parseDay(start);
-  return ymd(new Date(d.getFullYear(), d.getMonth() + by, 1));
-}
-
-/** [number, unit], the number possibly with a unit of its own inside: "3 小时 5 分". */
-function durationText(secs) {
-  const m = Math.round(secs / 60);
-  if (m < 60) return [m, "分钟"];
-  // Past ten hours the minutes no longer matter, and would not fit; past a hundred, nor do the
-  // tenths of one.
-  if (m >= 6000) return [Math.round(m / 60), "小时"];
-  if (m >= 600) return [Math.round(m / 6) / 10, "小时"];
-  const h = Math.floor(m / 60);
-  return m % 60 ? [`${h}<small>小时</small>${m % 60}`, "分"] : [h, "小时"];
-}
-
-async function showRecap() {
-  [tokenKit, heatKit] = await Promise.all([import("./tokens.js"), import("./heat.js")]);
-  recap = await invoke("recap_get");
-  // Without the hooks there is nothing to count.
-  $("recap-nohooks").hidden = await invoke("hooks_installed");
-  if (recap.open != null) openRecapWeek(recap.open);
-  drawRecap();
-  if (recapBy === "tokens") countTokens();
-}
-
-/** Has the backend count the tokens used up to now, which takes a while the first time, and
- *  shows them. */
-async function countTokens() {
-  try {
-    tokens = tokenKit.daysOf((await invoke("tokens_get")).slots);
-  } catch (e) {
-    if (!tokens && recapBy === "tokens") {
-      $("heat-map").classList.remove("counting");
-      [$("heat-total").textContent, $("heat-since").textContent] = ["没能数出来", String(e)];
-      $("heat-since").classList.add("bad");
-    }
-    return;
-  }
-  if (recapBy === "tokens") drawRecap();
-}
-
-/** `week`: its Monday, or "" for this week (the menu's "回顾…"). */
-function openRecapWeek(week) {
-  setPeriod("week", week || memDay());
-  showTab("recap");
-}
-
-/** The day, week or month (`view`) that `day` is in. */
-function setPeriod(view, day) {
-  recapView = view;
-  recapStart = periodStart(view, day);
-  document.querySelector(`input[name=recap-view][value="${view}"]`).checked = true;
-}
-
-function drawRecap() {
-  if (!heatKit) return;
-  const today = memDay();
-  recapStart ??= periodStart(recapView, today);
-  const days = periodDays(recapView, recapStart);
-  const data = days.map((d) => recap.days[d] || null);
-  const end = days.at(-1);
-  const known = [Object.keys(recap.days).sort()[0], recapBy === "tokens" && tokens?.first];
-  const earliest = known.filter(Boolean).sort()[0] || today;
-  $("recap-prev").disabled = recapStart <= earliest;
-  $("recap-next").disabled = end >= today;
-  $("recap-range").textContent = rangeText(days, today);
-  drawHeat(days, today);
-  drawStats(days, data);
-  drawProjects(data);
-}
-
-function rangeText(days, today) {
-  const [a, b] = [parseDay(days[0]), parseDay(days.at(-1))];
-  if (recapView === "day") {
-    const name = days[0] === today ? "今天" : days[0] === addDays(today, -1) ? "昨天" : `周${WEEKDAYS[weekday(days[0])]}`;
-    return `${longDay(days[0])} · ${name}`;
-  }
-  if (recapView === "week") {
-    const name = days[0] === periodStart("week", today) ? "本周" : days[0] === periodStart("week", addDays(today, -7)) ? "上周" : "";
-    // What the end has that the start doesn't say: "2026年12月7日–13日", "–1月4日" in another month.
-    const end =
-      a.getFullYear() !== b.getFullYear() ? longDay(days.at(-1)) : a.getMonth() !== b.getMonth() ? `${b.getMonth() + 1}月${b.getDate()}日` : `${b.getDate()}日`;
-    const span = `${longDay(days[0])}–${end}`;
-    return name ? `${span} · ${name}` : span;
-  }
-  return `${a.getFullYear()}年${a.getMonth() + 1}月`;
-}
-
-const sum = (list) => list.reduce((a, b) => a + b, 0);
-
-function drawStats(days, data) {
-  const box = $("recap-stats");
-  box.innerHTML = "";
-  const seen = data.filter(Boolean);
-  const tasks = sum(seen.map((d) => sum(d.done)));
-  const busy = sum(seen.map((d) => sum(d.busy)));
-  // The latest finish, and on which day when there is more than one.
-  let last = null;
-  data.forEach((d, i) => {
-    if (d?.last && (!last || dayMinute(d.last) > dayMinute(last.at))) last = { at: d.last, day: days[i] };
-  });
-  // Finished between 23:00 and 05:00.
-  const late = sum(seen.map((d) => d.done[23] + d.done[0] + d.done[1] + d.done[2] + d.done[3] + d.done[4]));
-  const hours = RECAP_HOURS.map((h) => sum(seen.map((d) => d.busy[h])));
-  const peak = Math.max(...hours);
-  const peakHour = RECAP_HOURS[hours.indexOf(peak)];
-  const none = !seen.length;
-  const tiles = [
-    ["done", "搞定的任务", tasks, "个"],
-    ["busy", "一起忙了", ...durationText(busy)],
-    ["last", "最晚收工", last ? last.at.replace(/^0/, "") : "", last && recapView !== "day" ? `周${WEEKDAYS[weekday(last.day)]}` : ""],
-    ["late", "深夜收工", late, "次"],
-    ["sessions", "会话", sum(seen.map((d) => d.sessions)), "个"],
-    ["approvals", "批过的权限", sum(seen.map((d) => d.approvals)), "次"],
-    ["errors", "出错", sum(seen.map((d) => d.errors)), "次"],
-    ["peak", "最忙的钟点", peak ? `${peakHour}–${(peakHour + 1) % 24}` : "", peak ? "点" : ""],
-  ];
-  for (const [name, title, value, unit] of tiles) {
-    const tile = el("div", "stat");
-    tile.innerHTML = `<span class="name">${icon(name)}${title}</span><span class="value"></span>`;
-    const v = tile.querySelector(".value");
-    // No data is a dash; nothing done is a zero.
-    if (none || value === "") {
-      v.textContent = "—";
-      v.classList.add("empty");
-    } else {
-      v.innerHTML = `${value}<small>${unit}</small>`;
-    }
-    box.append(tile);
-  }
-  const counted = recapBy === "tokens" && tokens;
-  $("recap-tokens-note").hidden = !counted;
-  if (counted) box.append(tokenTile(tokenKit.sumOf(days.map((day) => tokens.days.get(day)))));
-}
-
-/** Under the others, as wide as all of them: the tokens used, and what they were. */
-function tokenTile(t) {
-  const tile = el("div", "stat all");
-  tile.innerHTML = `<span class="name">${icon("tokens")}Token</span>`;
-  const value = el("span", "value", tokenKit.countText(t.all));
-  const parts = el("span", "parts");
-  parts.append(...tokenParts(t).map(([name, n]) => partOf(name, n)));
-  tile.append(value, parts);
-  return tile;
-}
-
-/** What `t` tokens were, each with how many. */
-const tokenParts = (t) => [["输出", t.back], ["新输入", t.sent], ["写缓存", t.written], ["读缓存", t.read]];
-
-function partOf(name, n) {
-  const part = el("span", "", `${name} `);
-  part.append(el("b", "", tokenKit.countText(n)));
-  return part;
-}
-
-/** "12月3日", for a day of this half year. */
-const shortDay = (day) => longDay(day).split("年")[1];
-
-/** What the heat map is of: each day's `amount` (null with nothing known of it), from how much on
- *  it takes the next shade, what is said of them all, and of one of them with the cursor on it. */
-function heatOf(cells) {
-  const { MINUTES, TOKENS, stepsOf, minutesText } = heatKit;
-  if (recapBy === "tokens") {
-    const on = (day) => tokens?.days.get(day);
-    const all = tokenKit.sumOf(cells.map(({ day }) => on(day))).all;
-    return {
-      amount: (day) => (!tokens?.first || day < tokens.first ? null : (on(day)?.all ?? 0)),
-      steps: stepsOf([...(tokens?.days.values() ?? [])].map((t) => t.all), TOKENS),
-      stepText: tokenKit.countText,
-      unknown: "没有记录",
-      zero: "没用",
-      total: tokens ? `${tokenKit.countText(all)} token` : "正在数…",
-      since: tokens ? (first, n) => `${first}以来，有 ${n} 天用过` : () => "在翻 Claude Code 的对话记录，第一次要等几秒",
-      tell: (day) => [`${tokenKit.countText(on(day).all)} token`, ...tokenParts(on(day)).map(([name, n]) => partOf(name, n))],
-    };
-  }
-  const minutes = (day) => Math.round(sum(recap.days[day].busy) / 60);
-  return {
-    amount: (day) => (recap.days[day] ? minutes(day) : null),
-    steps: stepsOf(Object.keys(recap.days).map(minutes), MINUTES),
-    stepText: minutesText,
-    unknown: "没开着",
-    zero: "没在忙",
-    total: plain(durationText(sum(cells.map(({ day }) => (recap.days[day] ? sum(recap.days[day].busy) : 0))))),
-    since: (first, n) => `${first}以来，有 ${n} 天在忙`,
-    tell: (day) => {
-      const { done, last } = recap.days[day];
-      const n = sum(done);
-      return [plain(durationText(sum(recap.days[day].busy))), ...(n ? [el("span", "", `搞定 ${n} 个任务`)] : []), ...(last ? [el("span", "", `${last.replace(/^0/, "")} 收工`)] : [])];
-    },
-  };
-}
-
-/** What `durationText` gives, as words alone: "3 小时 5 分". */
-const plain = ([n, unit]) => `${String(n).replace(/<.?small>/g, " ")} ${unit}`;
-
-/** Half a year of days, a shade each, with a line round `days`, those on show. */
-function drawHeat(days, today) {
-  if (heat?.today !== today) buildHeat(today);
-  const of = heatOf(heat.cells);
-  const amounts = heat.cells.map(({ day }) => of.amount(day));
-  heat.cells.forEach(({ day, el: cell }, i) => {
-    cell.className = `cell ${amounts[i] === null ? "none" : `l${heatKit.shadeOf(amounts[i], of.steps)}`}`;
-    cell.ariaLabel = `${shortDay(day)} 周${WEEKDAYS[weekday(day)]}，${dayWords(of, day, amounts[i])}`;
-  });
-  const path = heatKit.outlineOf(days[0], days.at(-1), today);
-  heat.line.style.opacity = path ? 1 : 0;
-  if (path) {
-    const d = `M${path.map((at) => at.join(" ")).join("L")}Z`;
-    heat.line.setAttribute("d", d);
-    // As a style too, for it to slide from one week to the next.
-    heat.line.style.d = `path("${d}")`;
-  }
-  const known = heat.cells[amounts.findIndex((n) => n !== null)]?.day;
-  const counting = recapBy === "tokens" && !tokens;
-  $("heat-map").classList.toggle("counting", counting);
-  $("heat-total").textContent = of.total;
-  $("heat-since").classList.remove("bad");
-  $("heat-since").textContent = known || counting ? of.since(known && shortDay(known), amounts.filter(Boolean).length) : "还没有记录";
-  drawLegend(of, amounts);
-  if (heatDay) showDayTip();
-}
-
-/** The map for `today`, its days still without their shades: those only change after that, so that
- *  they fade from one to the other. */
-function buildHeat(today) {
-  const box = $("heat-map");
-  box.replaceChildren();
-  box.role = "group";
-  box.ariaLabel = "半年里的每一天：方向键换一天，回车看那天";
-  for (const { first, month, col } of heatKit.monthsTo(today)) {
-    // Two columns' room, but none past the last one: a column more would push the cells along.
-    const last = col === heatKit.WEEKS - 1;
-    const name = el("button", last ? "month last" : "month", `${month}月`);
-    name.style.gridColumn = `${col + 2} / span ${last ? 1 : 2}`;
-    name.onclick = () => {
-      setPeriod("month", first);
-      drawRecap();
-    };
-    box.append(name);
-  }
-  for (const row of [0, 2, 4, 6]) {
-    const name = el("span", "weekday", WEEKDAYS[row]);
-    name.style.gridRow = row + 2;
-    box.append(name);
-  }
-  // Each day a button with what it was as its name (drawHeat); one of them at a time is reached
-  // with Tab, the others from it with the arrow keys.
-  const cells = heatKit.cellsTo(today).map(({ day, col, row }) => {
-    const cell = el("i");
-    cell.dataset.day = day;
-    cell.role = "button";
-    cell.tabIndex = day === today ? 0 : -1;
-    cell.style.gridArea = `${row + 2} / ${col + 2}`;
-    return { day, el: cell };
-  });
-  box.append(...cells.map((c) => c.el));
-  box.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 ${heatKit.WEEKS} 7" preserveAspectRatio="none" aria-hidden="true"><path /></svg>`);
-  heat = { today, cells, line: box.querySelector("path") };
-}
-
-/** Under the map: what its shades stand for, from how much on each starts where two of them meet,
- *  and the days without one, if there are any. */
-function drawLegend(of, amounts) {
-  const item = (cls, text) => {
-    const box = el("span");
-    box.append(el("i", `cell ${cls}`), text);
-    return box;
-  };
-  const items = [];
-  if (amounts.includes(null)) items.push(item("none", of.unknown));
-  if (amounts.includes(0)) items.push(item("l0", of.zero));
-  const ramp = el("span", "ramp");
-  ramp.append(...[1, 2, 3, 4].map((n) => el("i", `cell l${n}`)), ...of.steps.map((n) => el("small", "", of.stepText(n))));
-  $("heat-legend").replaceChildren(...items, ramp);
-  // With no shades on the map, there is nothing to tell of them; the room for it stays.
-  $("heat-legend").classList.toggle("hush", !amounts.some(Boolean));
-}
-
-/** What `day`, with `amount`, was: first what the map's shade is of, then the rest. */
-const dayParts = (of, day, amount) => (amount ? of.tell(day) : [amount === null ? of.unknown : of.zero]);
-
-/** The same as words, for a screen reader: "2 小时 5 分，搞定 3 个任务". */
-const dayWords = (of, day, amount) => dayParts(of, day, amount).map((part) => (typeof part === "string" ? part : part.textContent)).join("，");
-
-/** What the day under the cursor, or with the focus on it, was: over it, or under it when there
- *  is no room above. */
-function showDayTip() {
-  const tip = $("heat-tip");
-  const cell = heat.cells.find(({ day }) => day === heatDay);
-  tip.hidden = !cell || !cell.el.offsetWidth;
-  if (tip.hidden) return;
-  const of = heatOf(heat.cells);
-  const [said, ...more] = dayParts(of, heatDay, of.amount(heatDay));
-  const parts = el("div", "parts");
-  parts.append(...more);
-  tip.replaceChildren(el("small", "", `${shortDay(heatDay)} 周${WEEKDAYS[weekday(heatDay)]}`), el("b", "", said), ...(more.length ? [parts] : []));
-  const at = cell.el.getBoundingClientRect();
-  const mid = at.left + at.width / 2;
-  const left = Math.max(8, Math.min(mid - tip.offsetWidth / 2, innerWidth - 8 - tip.offsetWidth));
-  // Not over the title bar either: the page scrolls under it.
-  const above = at.top - tip.offsetHeight - 7;
-  const under = above < document.querySelector("main").getBoundingClientRect().top + 4 && at.bottom + 7 + tip.offsetHeight <= innerHeight - 8;
-  tip.classList.toggle("under", under);
-  tip.style.left = `${left}px`;
-  tip.style.top = `${under ? at.bottom + 7 : above}px`;
-  tip.style.setProperty("--at", `${mid - left}px`);
-}
-
-function drawProjects(data) {
-  const box = $("recap-projects");
-  box.innerHTML = "";
-  const totals = new Map();
-  for (const d of data) for (const [name, [n, m]] of Object.entries(d?.projects || {})) {
-    const t = totals.get(name) || [0, 0];
-    totals.set(name, [t[0] + n, t[1] + m]);
-  }
-  const top = [...totals].sort((a, b) => b[1][0] - a[1][0] || b[1][1] - a[1][1]).slice(0, 6);
-  if (!top.length) {
-    const empty = el("div", "recap-empty");
-    const seen = data.some(Boolean);
-    // Sessions started without a folder count as tasks, under no project.
-    const tasks = data.some((d) => d?.done.some(Boolean));
-    empty.innerHTML = `<img src="assets/clawd/${seen ? "read_doze" : "life_bed_sleep"}.gif" alt="" /><span></span>`;
-    empty.querySelector("span").textContent = tasks
-      ? "这段时间的任务都在临时会话里，没有项目文件夹"
-      : seen
-        ? "这段时间还没一起完成任务，歇着也挺好～"
-        : "这段时间我没开着，没有记录";
-    box.append(empty);
-    return;
-  }
-  const most = top[0][1][0];
-  for (const [name, [n, m]] of top) {
-    const row = el("div", "row project");
-    const label = el("span", "text");
-    label.append(el("b", "", name));
-    const bar = el("span", "track");
-    const fill = el("i");
-    fill.style.width = `${Math.max(4, (n / most) * 100)}%`;
-    bar.append(fill);
-    const [v, unit] = m ? durationText(m * 60) : ["不到 1 ", "分钟"];
-    const count = el("span", "count");
-    count.innerHTML = `${n} 个<small> · ${v}${unit}</small>`;
-    row.append(label, bar, count);
-    row.title = name;
-    box.append(row);
-  }
-}
-
-function initRecap() {
-  for (const radio of document.querySelectorAll("input[name=recap-view]")) {
-    radio.onchange = () => {
-      // To the period around today if the one shown has it, else around its first day.
-      const today = memDay();
-      const days = periodDays(recapView, recapStart || today);
-      setPeriod(radio.value, days.includes(today) ? today : days[0]);
-      drawRecap();
-    };
-  }
-  for (const radio of document.querySelectorAll("input[name=recap-by]")) {
-    radio.onchange = () => {
-      recapBy = radio.value;
-      drawRecap();
-      if (recapBy === "tokens") countTokens();
-    };
-  }
-  $("recap-prev").onclick = () => {
-    recapStart = shiftPeriod(recapView, recapStart, -1);
-    drawRecap();
-  };
-  $("recap-next").onclick = () => {
-    recapStart = shiftPeriod(recapView, recapStart, 1);
-    drawRecap();
-  };
-  // On the map, a click on a day shows that day.
-  const map = $("heat-map");
-  map.onclick = (e) => {
-    const { day } = e.target.dataset;
-    if (!day) return;
-    setPeriod("day", day);
-    drawRecap();
-  };
-  const tipOf = (day) => {
-    heatDay = day;
-    if (day) showDayTip();
-    else $("heat-tip").hidden = true;
-  };
-  map.onpointerover = (e) => tipOf(e.target.dataset.day);
-  map.onpointerleave = () => tipOf(null);
-  // From the keyboard: the day with the focus shows as the one under the cursor does, Enter or
-  // Space opens it, and the arrows go a day up or down and a week left or right.
-  // The day with the focus is the one Tab comes back to, whether it got there by the keys or a click.
-  map.addEventListener("focusin", (e) => {
-    const { day } = e.target.dataset;
-    if (!day) return;
-    for (const c of heat.cells) c.el.tabIndex = c.el === e.target ? 0 : -1;
-    tipOf(day);
-  });
-  map.addEventListener("focusout", (e) => !map.contains(e.relatedTarget) && tipOf(null));
-  map.addEventListener("keydown", (e) => {
-    const { day } = e.target.dataset;
-    if (!day) return;
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      e.target.click();
-      return;
-    }
-    const step = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 }[e.key];
-    if (!step || e.altKey) return;
-    e.preventDefault();
-    const to = heat.cells.find((c) => c.day === addDays(day, step));
-    if (!to) return;
-    to.el.focus();
-  });
-  // The map scrolls away from under it; the card of the day with the keyboard's focus goes along,
-  // as a day only half in sight is scrolled to when the arrows get to it.
-  document.querySelector("main").addEventListener("scroll", () => {
-    const at = document.activeElement;
-    tipOf(map.contains(at) && at.matches(":focus-visible") ? at.dataset.day : null);
-  });
-  document.querySelector('nav button[data-tab="recap"]').addEventListener("click", showRecap);
-  listen("recap-open", (e) => {
-    openRecapWeek(e.payload);
-    showRecap();
-  });
-  // New numbers come in as Claude works: once a minute while the page shows them.
-  setInterval(() => $("tab-recap").classList.contains("active") && showRecap(), 60 * 1000);
-  showRecap();
-}
-
 // ---------------------------------------------------------------- autostart
 
 async function initAutostart() {
@@ -3871,208 +3206,6 @@ function showUpdate(s) {
   draw();
 }
 
-// ---------------------------------------------------------------- gallery
-
-// A collection of what the pet has played on the desktop (collection.rs): those show in
-// color and move under the mouse; the rest stay silhouettes named "???" until it plays them.
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-/** Animations per milestone, as collection.rs cheers them. */
-const COLLECT_STEP = 50;
-/** slug -> a promise of a frame from the middle of the animation, or null. */
-const keyFrames = new Map();
-
-function keyFrame(slug) {
-  if (!keyFrames.has(slug)) {
-    const load = async () => {
-      const data = await fetch(`assets/clawd/${slug}.gif`).then((r) => r.arrayBuffer());
-      if (!window.ImageDecoder) return createImageBitmap(new Blob([data], { type: "image/gif" }));
-      const decoder = new ImageDecoder({ data, type: "image/gif" });
-      try {
-        await decoder.tracks.ready;
-        await decoder.completed;
-        const { image } = await decoder.decode({ frameIndex: Math.floor(decoder.tracks.selectedTrack.frameCount / 2) });
-        try {
-          return await createImageBitmap(image);
-        } finally {
-          image.close();
-        }
-      } finally {
-        decoder.close();
-      }
-    };
-    keyFrames.set(slug, load().catch(() => null));
-  }
-  return keyFrames.get(slug);
-}
-
-/** Draws `slug`'s key frame on a canvas, or just its outline in the shadow color; false if
- *  there was none to draw. */
-async function drawFrame(canvas, slug, shadow) {
-  const frame = await keyFrame(slug);
-  if (!frame) return false;
-  const g = canvas.getContext("2d");
-  g.globalCompositeOperation = "copy";
-  g.drawImage(frame, 0, 0, canvas.width, canvas.height);
-  if (!shadow) return true;
-  g.globalCompositeOperation = "source-in";
-  g.fillStyle = getComputedStyle(canvas).getPropertyValue("--shadow").trim() || "#d6ccbd";
-  g.fillRect(0, 0, canvas.width, canvas.height);
-  return true;
-}
-
-const longDate = (ms) => new Date(ms).toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric" });
-
-async function initGallery() {
-  const list = await fetch("assets/clawd/manifest.json").then((r) => r.json());
-  const record = await invoke("collection_get");
-  const seen = record?.seen || {};
-  // New: collected since the gallery was last opened (on a first visit, in the last day).
-  const newSince = record?.visited || Date.now() - DAY_MS;
-  const isNew = (m) => seen[m.slug]?.first > newSince;
-  let theme = "";
-  let filter = "all";
-  let picked = null;
-
-  if (record?.since) $("gallery-count").textContent = `${longDate(record.since)}开始收集`;
-  $("total").textContent = list.length;
-  $("progress-fill").parentElement.style.setProperty("--tick", `${(COLLECT_STEP / list.length) * 100}%`);
-
-  // Tiles get their picture once scrolled near.
-  const lazy = new IntersectionObserver(
-    (entries) => {
-      for (const e of entries) {
-        if (!e.isIntersecting) continue;
-        lazy.unobserve(e.target);
-        const t = e.target;
-        drawFrame(t.querySelector("canvas"), t.dataset.slug, t.classList.contains("unseen")).then((drawn) => drawn && t.classList.add("drawn"));
-      }
-    },
-    { root: document.querySelector("main"), rootMargin: "300px 0px" },
-  );
-
-  /** Shows `m` up top; a click on its tile (`tile`) also has the pet play it, if collected. */
-  const choose = (m, tile) => {
-    const have = seen[m.slug];
-    $("preview").hidden = !have;
-    $("preview-shadow").hidden = Boolean(have);
-    if (!tile) {
-      // Before any click: the latest one collected.
-      $("preview").src = `assets/clawd/${m.slug}.gif`;
-      $("preview-name").textContent = `最近收集：${m.zh}`;
-      $("preview-meta").textContent = `${longDate(have.first)}第一次见 · 点卡片让它在桌面上演一遍`;
-      return;
-    }
-    picked = m.slug;
-    $("grid").querySelectorAll(".picked").forEach((t) => t.classList.remove("picked"));
-    tile.classList.add("picked");
-    if (have) {
-      $("preview").src = `assets/clawd/${m.slug}.gif`;
-      $("preview-name").textContent = m.zh;
-      $("preview-meta").textContent = `${longDate(have.first)}第一次见 · 在桌面上演过 ${have.count} 次`;
-      emitTo("main", "play", m.slug);
-    } else {
-      drawFrame($("preview-shadow"), m.slug, true);
-      $("preview-name").textContent = "???";
-      $("preview-meta").textContent = `${m.themeZh} · 还没见它演过，多陪它待一会儿吧`;
-    }
-  };
-
-  const tile = (m) => {
-    const have = seen[m.slug];
-    const t = el("button", `tile ${have ? "seen" : "unseen"}${m.slug === picked ? " picked" : ""}`);
-    t.dataset.slug = m.slug;
-    const canvas = el("canvas");
-    canvas.width = canvas.height = 40;
-    t.append(canvas, el("span", "", have ? m.zh : "???"));
-    if (isNew(m)) t.append(el("i", "badge", "NEW"));
-    t.title = have ? `${m.zh}\n${longDate(have.first)}第一次见` : "还没见它演过";
-    if (have) {
-      // Moves while the mouse is on it.
-      t.onmouseenter = () => {
-        const gif = el("img");
-        gif.src = `assets/clawd/${m.slug}.gif`;
-        t.append(gif);
-      };
-      t.onmouseleave = () => t.querySelector("img")?.remove();
-    }
-    t.onclick = () => choose(m, t);
-    lazy.observe(t);
-    return t;
-  };
-
-  const render = () => {
-    const owned = list.filter((m) => seen[m.slug]);
-    const fresh = owned.filter(isNew).length;
-    $("have").textContent = owned.length;
-    $("gallery-pct").textContent = owned.length === list.length ? "全部收集齐啦" : `${Math.floor((owned.length / list.length) * 100)}%`;
-    $("progress-fill").style.width = `${(owned.length / list.length) * 100}%`;
-    $("new-filter").hidden = !fresh;
-    $("new-count").textContent = fresh;
-    if (!fresh && filter === "new") {
-      filter = "all";
-      document.querySelector('[name="collect"][value="all"]').checked = true;
-    }
-
-    // A chip per category (import-assets.mjs), each with how much of it is collected.
-    $("themes").innerHTML = "";
-    // "所有分类", not "全部": that is the filter's, beside it.
-    for (const [id, name] of [["", "所有分类"], ...new Map(list.map((m) => [m.theme, m.themeZh]))]) {
-      const of = list.filter((m) => !id || m.theme === id);
-      const got = of.filter((m) => seen[m.slug]).length;
-      const chip = el("button", `${id === theme ? "active" : ""}${id && got === of.length ? " done" : ""}`, name);
-      if (id) chip.append(el("small", "", `${got}/${of.length}`));
-      chip.onclick = () => {
-        theme = id;
-        render();
-      };
-      $("themes").append(chip);
-    }
-
-    // Names of the ones not seen yet stay a secret, from the search too.
-    const q = $("search").value.trim().toLowerCase();
-    lazy.disconnect();
-    $("grid").innerHTML = "";
-    for (const m of list) {
-      const have = seen[m.slug];
-      if (theme && m.theme !== theme) continue;
-      if ((filter === "have" && !have) || (filter === "missing" && have) || (filter === "new" && !isNew(m))) continue;
-      if (q && !(have && `${m.zh} ${m.en} ${m.slug}`.toLowerCase().includes(q))) continue;
-      $("grid").append(tile(m));
-    }
-    const empty = !$("grid").childElementCount;
-    $("grid-empty").hidden = !empty;
-    if (empty) {
-      $("grid-empty").textContent = q ? "没找到。没见过的动画，名字还是秘密哦" : filter === "missing" ? "这些都收集齐啦" : "还没有收集到，多陪它待一会儿吧～";
-    }
-  };
-
-  for (const radio of document.querySelectorAll('[name="collect"]')) {
-    radio.onchange = () => {
-      filter = radio.value;
-      render();
-    };
-  }
-  $("search").oninput = render;
-  // What shows as new stays new until the gallery is opened the next time.
-  document.querySelector('nav button[data-tab="gallery"]').addEventListener("click", () => invoke("collection_visit"), { once: true });
-  // Every play on the pet, with its count; a new one is collected.
-  listen("collected", (e) => {
-    const { slug, first, count } = e.payload;
-    const fresh = !seen[slug];
-    seen[slug] = { first, count };
-    // The grid is built anew only for a new one: the pet plays something every few
-    // seconds, and rebuilding the cards would drop the one hovered or being clicked.
-    if (fresh) return render();
-    if (picked === slug) {
-      $("preview-meta").textContent = `${longDate(first)}第一次见 · 在桌面上演过 ${count} 次`;
-    }
-  });
-  render();
-  const latest = list.filter((m) => seen[m.slug]).sort((a, b) => seen[b.slug].first - seen[a.slug].first)[0];
-  if (latest) choose(latest);
-}
-
 // ---------------------------------------------------------------- boot
 
 async function boot() {
@@ -4097,7 +3230,7 @@ async function boot() {
   initAi();
   initMemory();
   initGallery();
-  initRecap();
+  initRecap(showTab);
 }
 
 boot();

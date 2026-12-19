@@ -319,8 +319,8 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 | [`ui/pet.js`](ui/pet.js) | 桌宠自己：场景调度、情绪、睡眠、互动、气泡、额度 |
 | [`ui/sessions.js`](ui/sessions.js) | Claude Code 的会话，和每个 hook 事件让桌宠做什么 |
 | [`ui/chat.js`](ui/chat.js) · [`thread.js`](ui/thread.js) · [`files.js`](ui/files.js) · [`quote.js`](ui/quote.js) · [`steps.js`](ui/steps.js) · [`cites.js`](ui/cites.js) · [`trouble.js`](ui/trouble.js) · [`peek.js`](ui/peek.js) · [`icons.js`](ui/icons.js) · [`boxes.js`](ui/boxes.js) · [`markdown.js`](ui/markdown.js) | AI 聊天的气泡、往回翻和编辑，给它的文件，引用选中的话，回复路上每一步的文字和小图标，引用来源的标签，出错的说明，悬停时的小卡片，回复框的三档大小，把回复的 Markdown 和公式画成 HTML |
-| [`ui/settings.html`](ui/settings.html) | 设置窗口 |
-| [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) · [`tokens.js`](ui/tokens.js) · [`heat.js`](ui/heat.js) · [`levels.js`](ui/levels.js) · [`blaze.js`](ui/blaze.js) | 时间等小工具、挑动画、额度计算、每天的 token、回顾的热力图怎么排、模型有哪几档推理、推理滑块上的火 |
+| [`ui/settings.html`](ui/settings.html) · [`settings.js`](ui/settings.js) · [`settings-recap.js`](ui/settings-recap.js) · [`settings-gallery.js`](ui/settings-gallery.js) · [`settings-kit.js`](ui/settings-kit.js) | 设置窗口，回顾和动画图鉴两页各一个模块 |
+| [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) · [`tokens.js`](ui/tokens.js) · [`heat.js`](ui/heat.js) · [`levels.js`](ui/levels.js) · [`blaze.js`](ui/blaze.js) · [`days.js`](ui/days.js) · [`sleep.js`](ui/sleep.js) · [`hotkeys.js`](ui/hotkeys.js) · [`ask.js`](ui/ask.js) · [`notes.js`](ui/notes.js) · [`prompt-parts.js`](ui/prompt-parts.js) | 时间等小工具、挑动画、额度计算、每天的 token、回顾的热力图怎么排、模型有哪几档推理、推理滑块上的火、日子和周月、睡眠时段、审批快捷键、权限气泡和问题卡的答案、记忆笔记的名字和路径、提示词改没改 |
 | [`src-tauri/src/main.rs`](src-tauri/src/main.rs) | 窗口、托盘、鼠标穿透、配置 |
 | [`src-tauri/src/server.rs`](src-tauri/src/server.rs) | 接收 hook 的本地 HTTP 服务，挂起权限请求 |
 | [`src-tauri/src/hooks.rs`](src-tauri/src/hooks.rs) · [`transcript.rs`](src-tauri/src/transcript.rs) · [`hotkeys.rs`](src-tauri/src/hotkeys.rs) | 安装 hook、读会话记录、审批快捷键 |
