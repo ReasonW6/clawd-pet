@@ -1,6 +1,9 @@
 //! Days, and what happened on them (`event`), as counts.
 
-use super::*;
+use super::notes::{Bond, Day};
+use super::{cfg, on, with, MILESTONES};
+use serde::Serialize;
+use serde_json::Value;
 
 // ---------------------------------------------------------------- dates
 
@@ -166,4 +169,18 @@ pub(super) fn describe(d: &Day) -> String {
         parts.push(format!("你们的里程碑：{}", d.milestones.join("、")));
     }
     parts.join("；")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::testing::TODAY;
+
+    #[test]
+    fn days_are_counted() {
+        assert_eq!(day_number("1970-01-01"), Some(0));
+        assert_eq!(day_number("2026-12-04").zip(day_number("2026-11-30")).map(|(a, b)| a - b), Some(4));
+        let bond = Bond { first_met: "2026-12-01".into(), ..Bond::default() };
+        assert_eq!((known(&bond, "2026-12-01"), known(&bond, TODAY)), (1, 4));
+    }
 }

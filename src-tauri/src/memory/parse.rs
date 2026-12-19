@@ -1,6 +1,6 @@
 //! Reading what the model says: the changes it makes, by line number.
 
-use super::*;
+use super::{LINE_MAX, MANY, NAME_MAX, SINGLE};
 
 // ---------------------------------------------------------------- reading what the model says
 
@@ -161,4 +161,65 @@ pub(super) fn dream_steps(text: &str) -> (Vec<Step>, Option<String>) {
     }
     let portrait = portrait.map(|p| p.join("\n")).filter(|p| !p.is_empty() && !["无", "没有"].contains(&p.as_str()));
     (steps, portrait)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_one_of_the_kinds() {
+        let path = |s: &str| note_path(s);
+        assert_eq!(path("关于用户").as_deref(), Some("关于用户"));
+        assert_eq!(path(" 关于你 ").as_deref(), Some("关于用户"));
+        assert_eq!(path("偏好/说话").as_deref(), Some("偏好"));
+        assert_eq!(path("习惯/作息").as_deref(), Some("习惯/作息"));
+        assert_eq!(path("<在忙／搬家>").as_deref(), Some("在忙/搬家"));
+        assert_eq!(path("人").as_deref(), Some("人/其他"));
+        assert_eq!(path("习惯/一个非常非常非常非常长的名字").as_deref(), Some("习惯/一个非常非常非常非常长的"));
+        assert_eq!(path("别的"), None);
+        assert_eq!(path("规"), None);
+    }
+
+    #[test]
+    fn ops_are_read_however_written() {
+        assert_eq!(ops("删 3 5"), [Op::Drop(vec![3, 5])]);
+        assert_eq!(ops("删 #3、第4条"), [Op::Drop(vec![3, 4])]);
+        assert_eq!(ops("删除 7"), [Op::Drop(vec![7])]);
+        assert_eq!(ops("改 3. : 新的"), [Op::Change(3, "新的".into())]);
+        assert_eq!(ops("加习惯/吃:不吃香菜"), [Op::Add("习惯/吃".into(), "不吃香菜".into())]);
+        assert_eq!(ops(&format!("加 我们：{}", "长".repeat(150))), [Op::Add("我们".into(), "长".repeat(LINE_MAX))]);
+        assert!(ops("无").is_empty() && ops("删 一些").is_empty() && ops("改 3").is_empty() && ops("说明 我们：").is_empty());
+    }
+
+    #[test]
+    fn dream_steps_are_read_however_written() {
+        use Step::*;
+        let text = "并 1 2：在用 Godot 做独立游戏\n- 旧 3（已经过去）\n移 4 → 习惯/吃\n说明 在忙/搬家：月底搬家\n\n== 画像 ==\n在做独立游戏的人。\n常熬夜。\n问 5：搬家准备得怎么样啦？\n并 6：\n问 7：\n问题是什么呢";
+        let (steps, portrait) = dream_steps(text);
+        let want = [
+            Merge(vec![1, 2], "在用 Godot 做独立游戏".into()),
+            Old(3),
+            Move(4, "习惯/吃".into()),
+            About("在忙/搬家".into(), "月底搬家".into()),
+            Ask(5, "搬家准备得怎么样啦？".into()),
+        ];
+        assert_eq!(steps, want);
+        // What is no step after the heading is the portrait.
+        assert_eq!(portrait.as_deref(), Some("在做独立游戏的人。\n常熬夜。\n问题是什么呢"));
+        assert_eq!(dream_steps("无"), (vec![], None));
+        assert_eq!(dream_steps("旧 3 5").0, [Old(3), Old(5)]);
+        assert_eq!(dream_steps("移 2 -> 人/妈妈\n## 画像\n无").0, [Move(2, "人/妈妈".into())]);
+        assert_eq!(dream_steps("## 画像\n无").1, None);
+    }
+
+    #[test]
+    fn a_look_back_in_another_form_is_told_apart() {
+        assert!(understood("无") && understood("无～") && understood("None.") && understood("- 加 我们：一起熬过夜"));
+        assert!(
+            understood("无，这次没什么要记的") && understood("无需记录") && understood("没有需要记的") && understood("Nothing to note.")
+        );
+        assert!(!understood("无法回顾这段聊天") && !understood("没法按这个格式写"));
+        assert!(!understood("Add 习惯/作息: stays up late") && !understood("好的，我都记住啦！") && !understood(""));
+    }
 }

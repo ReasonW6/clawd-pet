@@ -1,7 +1,17 @@
 //! Asking the model: going over a chat (`reflect`), a change in the user's words (`change`),
 //! and dreaming (`dream`).
 
-use super::*;
+use super::events::known;
+use super::notes::Made;
+use super::parse::understood;
+use super::{cfg, changed, on, with, Manual, Running, FORGETS, MANUAL, OPEN};
+use crate::ai;
+use crate::config::Config;
+use crate::lock::Locked;
+use crate::log::OrLog;
+use serde::Deserialize;
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter};
 
 // ---------------------------------------------------------------- going over a chat
 
@@ -327,4 +337,29 @@ pub(super) async fn tidy(config: &Config, day: &str) -> Result<(), String> {
         Ok(())
     })
     .unwrap_or(Err(String::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_text_is_gone_over_by_its_ends() {
+        let turn = |role: &str, text: String| ai::Turn { role: role.into(), text, ..Default::default() };
+        let log = |turns| ChatLog { turns, private: false, opener: "在忙啥？".into(), today: String::new() };
+        let long = format!("帮我看看这段日志：{}最后报错了", "行".repeat(50_000));
+        let text = chat_text(&log(vec![turn("user", long), turn("assistant", "屏幕上写着密码".into()), turn("user", "谢谢".into())]));
+        assert!(
+            text.starts_with("你（先开的口）：在忙啥？\n用户：帮我看看这段日志")
+                && text.contains("最后报错了")
+                && text.ends_with("用户：谢谢")
+        );
+        // Only what the user said.
+        assert!(!text.contains("密码"));
+        assert!(text.chars().count() < SAID_HEAD + SAID_TAIL + 100);
+        // A long chat: its latest part.
+        let text = chat_text(&log((0..60).map(|i| turn("user", format!("{i}{}", "话".repeat(1000)))).collect()));
+        assert!(text.chars().count() <= CHAT_CHARS);
+        assert!(text.lines().last().unwrap().starts_with("用户：59话") && !text.contains("用户：0话"));
+    }
 }
