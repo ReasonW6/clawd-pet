@@ -21,7 +21,7 @@ const NEAR_MARGIN: f64 = 200.0;
 /// Watches the cursor and toggles click-through so only the pet and its bubbles
 /// catch the mouse. Also notices the end of a drag.
 pub fn spawn_background_loop(app: AppHandle) {
-    std::thread::spawn(move || {
+    let looping = std::thread::spawn(move || {
         let Some(w) = main_window(&app) else { return };
         // Where the cursor is relative to the window, and the window's size, in
         // logical pixels; None while the window is hidden.
@@ -49,7 +49,8 @@ pub fn spawn_background_loop(app: AppHandle) {
         let mut gazed: Option<crate::gaze::Gaze> = None;
         let mut nap = POLL_NEAR;
         loop {
-            std::thread::sleep(nap);
+            // Woken early as the pet is shown again (`wake`).
+            std::thread::park_timeout(nap);
             // The system's move loop ending says so first (edges.rs, WM_EXITSIZEMOVE); this is
             // for a drag the page started that the move loop never took up.
             let dragging = st.dragging.load(Ordering::SeqCst);
@@ -58,6 +59,8 @@ pub fn spawn_background_loop(app: AppHandle) {
             }
             let Some((x, y, width, height)) = pointer() else {
                 nap = POLL_HIDDEN;
+                // Shown again, click-through is set afresh at once, wherever the cursor is.
+                through = None;
                 gazed = None;
                 continue;
             };
@@ -99,6 +102,7 @@ pub fn spawn_background_loop(app: AppHandle) {
             nap = if near || dragging { POLL_NEAR } else { POLL_FAR };
         }
     });
+    LOOP.set(looping.thread().clone()).ok();
 }
 
 /// The pet was let go: the page hears so once, however the drag ended (the button let go,
@@ -112,6 +116,16 @@ pub fn drag_ended(app: &AppHandle) {
     // It may have been dropped on a monitor that something full-screen has.
     if let Some(w) = main_window(app) {
         step_aside(app, &st, &w);
+    }
+}
+
+/// The cursor loop's thread, to wake.
+static LOOP: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+
+/// Wakes the cursor loop from its nap.
+pub fn wake() {
+    if let Some(t) = LOOP.get() {
+        t.unpark();
     }
 }
 

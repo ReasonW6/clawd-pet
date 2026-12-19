@@ -230,12 +230,14 @@ mod imp {
     }
 
     unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+        // The window is going: the subclass comes off first, then the message goes on (as the
+        // documentation for subclassing does it).
+        if msg == WM_NCDESTROY {
+            RemoveWindowSubclass(h, Some(subclass), 1);
+            return DefSubclassProc(h, msg, wp, lp);
+        }
         let result = DefSubclassProc(h, msg, wp, lp);
         match msg {
-            // The window is going: a subclass has to be taken off before it is gone.
-            WM_NCDESTROY => {
-                RemoveWindowSubclass(h, Some(subclass), 1);
-            }
             WM_ENTERSIZEMOVE => *DRAGGED.locked() = None,
             // Let go, or called off with Esc: the drag is over, whichever button the user
             // drags with. Off this thread, in the middle of the window's own messages.

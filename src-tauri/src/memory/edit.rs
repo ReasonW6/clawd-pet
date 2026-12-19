@@ -3,7 +3,7 @@
 use super::events::known;
 use super::notes::{default_about, put_before, Dropped, Line, Note, Portrait, Store};
 use super::parse::{note_path, one_line, plain};
-use super::{cfg, changed, on, with, FORGETS, MANUAL, MILESTONES, OPEN, PORTRAIT_MINE_MAX};
+use super::{cfg, changed, on, with, DREAMING, FORGETS, MANUAL, MILESTONES, OPEN, PORTRAIT_MINE_MAX};
 use crate::lock::Locked;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -52,7 +52,8 @@ pub fn snapshot(day: &str) -> Value {
             "portrait": st.portrait.text,
             "portraitDay": st.portrait.day,
             "portraitMine": st.portrait.mine,
-            "dreaming": MANUAL.load(Ordering::SeqCst),
+            // The night's too: a click meanwhile is turned away, and the page shows it under way.
+            "dreaming": MANUAL.load(Ordering::SeqCst) || DREAMING.load(Ordering::SeqCst),
             // What was deleted in the settings that "undo" brings back.
             "undo": s.dropped.as_ref().map(Dropped::path),
             // The last change asked for in words can still be undone.

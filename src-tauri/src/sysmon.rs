@@ -94,8 +94,9 @@ pub fn watch(events: &Events, cfg: &Config, downloads: Option<PathBuf>, git_trac
 
 /// The user's recycle bin folder on each drive: the ones under `X:\$Recycle.Bin`
 /// that can be read (the others belong to other users). Only on the computer's own disks and
-/// those plugged into it: a network drive that's gone, or a card reader with no card, can keep
-/// a look at it waiting for seconds.
+/// those plugged into it: a network drive that's gone can keep a look at it waiting for
+/// seconds. (A card reader with no card in it still counts as plugged in; it answers at once
+/// that there is nothing there.)
 fn recycle_bins() -> Vec<PathBuf> {
     ('C'..='Z')
         .filter(|&drive| local_drive(drive))

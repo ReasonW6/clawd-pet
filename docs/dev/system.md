@@ -13,7 +13,7 @@
 | 什么 | 怎么来的 |
 |---|---|
 | 前台窗口切换、进出全屏 | `SetWinEventHook`，再把一个隐形窗口注册成 appbar，接收 `ABN_FULLSCREENAPP`；150 ms 去抖 |
-| 文件夹、回收站 | `notify` 文件监听；回收站看各盘 `$Recycle.Bin\<SID>` 里 `$I*` 文件的增减（只看本机硬盘和插着的移动盘，`GetDriveTypeW`：断开的网络盘、没插卡的读卡器能让这一步等上好几秒；启动时在单独的线程里建监听） |
+| 文件夹、回收站 | `notify` 文件监听；回收站看各盘 `$Recycle.Bin\<SID>` 里 `$I*` 文件的增减（只看本机硬盘和插着的移动盘，`GetDriveTypeW`：断开的网络盘能让这一步等上好几秒；没插卡的读卡器照样算移动盘，它会马上答「没有」；启动时在单独的线程里建监听） |
 | Git | 设置里的开关在**全局 git 配置**里写入 `trace2.eventTarget` 等 4 项，git 把每条命令写成一个文件放进 `%USERPROFILE%\.clawd-pet\git-trace`（不放在 AppData 里，见 `tooling.md` 的 MSIX 容器那条）；`git::read` 读完即删，只认用户直接执行且成功的命令。用户自己已经设了别的 `trace2.*` 值时不装（会改掉他们的追踪）；装到一半失败时把这次写进去的拿掉。trace 文件里有 git 命令的完整参数（包括 commit 信息），所以读完马上删，也不进日志 |
 | 键鼠空闲、剪贴板序号、网络、电量 | 1 秒一次的轮询线程（网络每 5 秒、电量每 20 秒看一次），只做读一个数的廉价调用 |
 | Claude 桌面版启动、退出 | 启动时用进程快照找已经开着的主进程（不算启动）；之后前台窗口属于一个没在跟踪的桌面版主进程（路径在 `WindowsApps\Claude_` 或 `AnthropicClaude` 下，不是 Claude Code 的 `claude.exe`）就是 `claude-open`。跟踪靠一个线程 `WaitForSingleObject` 等进程结束，结束发 `claude-quit`，前端顺带清掉 `claude-desktop` 的会话。会话的 `SessionStart` / `SessionEnd` 本身不播动画（桌面版会自己随时启停会话进程） |

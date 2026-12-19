@@ -201,6 +201,9 @@ pub fn load(dir: PathBuf, config: Arc<Mutex<Config>>) {
     let _ = CONFIG.set(config);
     let mut s = Store { state: store::load(&dir.join("state.json")), dir, dirty: false, dropped: None, forgot: 0, unchange: None };
     s.migrate();
+    // What migrate saved is written by the next round of saving, not by whichever `with` comes
+    // first (a command on the main thread, likely).
+    SAVE_NOW.store(false, Ordering::SeqCst);
     *STORE.locked() = Some(s);
 }
 

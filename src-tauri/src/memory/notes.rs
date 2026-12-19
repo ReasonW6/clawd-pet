@@ -496,20 +496,20 @@ impl Store {
         let all: Vec<String> = first.iter().chain(&others).map(|n| in_full(n)).collect();
         let fits = whole || all.iter().map(|n| n.chars().count()).sum::<usize>() <= WHOLE_MAX;
         if whole {
-            // Who the user is and how they want things done first, and as many of the rest as
-            // fit, the request going out with all of them every time.
-            let mut size = 0;
-            let told = all
-                .iter()
-                .take_while(|n| {
-                    size += n.chars().count();
-                    size <= WHOLE_HARD_MAX
-                })
-                .count()
-                .max(1.min(all.len()));
-            out.extend_from_slice(&all[..told]);
-            if told < all.len() {
-                out.push(format!("（另有 {} 条笔记，太长没有列出）", all.len() - told));
+            // The request goes out with all of it every time: up to `WHOLE_HARD_MAX`. Who the
+            // user is and how they want things done first, each with room of its own (a third),
+            // then the rest in order; a note that doesn't fit is told by its latest lines.
+            let mut left = WHOLE_HARD_MAX;
+            let mut told = 0;
+            for (i, n) in first.iter().chain(&others).enumerate() {
+                let room = if i < first.len() { left.min(WHOLE_HARD_MAX / 3) } else { left };
+                let Some(text) = latest_within(n, room) else { break };
+                left -= text.chars().count();
+                out.push(text);
+                told += 1;
+            }
+            if told < first.len() + others.len() {
+                out.push(format!("（另有 {} 条笔记，太长没有列出）", first.len() + others.len() - told));
             }
         } else if fits {
             out.extend(all);
@@ -869,6 +869,28 @@ impl Store {
     }
 }
 
+/// A note in full, as the chat is told it, or as many of its latest lines as come to no more
+/// than `room` characters, saying how many earlier ones there are. None if not even one fits.
+fn latest_within(n: &Note, room: usize) -> Option<String> {
+    let head = |earlier: usize| {
+        let more = if earlier > 0 { format!("，另有 {earlier} 行更早的") } else { String::new() };
+        format!("{}{}{more}：\n", n.path, about(n))
+    };
+    // From the latest back, each line with its line break.
+    let mut size = head(n.lines.len()).chars().count();
+    let mut kept = 0;
+    for line in n.lines.iter().rev() {
+        let one = dated(std::slice::from_ref(line)).chars().count() + 1;
+        if size + one > room {
+            break;
+        }
+        size += one;
+        kept += 1;
+    }
+    let earlier = n.lines.len() - kept;
+    (kept > 0 || n.lines.is_empty()).then(|| format!("{}{}", head(earlier), dated(&n.lines[earlier..])))
+}
+
 /// What a note is about, after its name: "（…）", or nothing.
 pub(super) fn about(n: &Note) -> String {
     if n.about.is_empty() {
@@ -988,6 +1010,16 @@ mod tests {
         let whole = s.told(true).0;
         assert!(whole.chars().count() <= WHOLE_HARD_MAX + 100 && whole.starts_with("关于用户"), "{}", whole.chars().count());
         assert!(whole.ends_with("条笔记，太长没有列出）"), "{whole}");
+        // Who they are and their wishes, however long, both get told by their latest lines.
+        let long = |path: &str| (0..200).map(|i| format!("加 {path}：{i}{}", "长".repeat(90))).collect::<Vec<_>>().join("\n");
+        look_back(&mut s, &long("关于用户"), TODAY);
+        look_back(&mut s, &long("偏好"), TODAY);
+        let whole = s.told(true).0;
+        assert!(whole.chars().count() <= WHOLE_HARD_MAX + 100, "{}", whole.chars().count());
+        for path in ["关于用户（", "偏好（"] {
+            let note = &whole[whole.find(path).unwrap()..];
+            assert!(note.split_once('：').unwrap().0.contains("行更早的") && note.contains("- 199长"), "{whole}");
+        }
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 

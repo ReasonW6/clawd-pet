@@ -73,6 +73,10 @@ pub(super) enum Stale {
 /// being `on`. `lines`: what it brings is more than changes to lines by number, which a line
 /// forgotten since leaves alone in any case (`Store::apply`): what it makes of the user, and
 /// what to ask about (`tidy`).
+///
+/// Known gap: a look back also adds lines, by their text, not by number. A line the user
+/// deleted on the settings page while one was on its way may come back with it, as it could
+/// before.
 pub(super) fn may_write(on: bool, sent: Forgot, now: Forgot, lines: bool) -> Result<(), Stale> {
     if !on {
         Err(Stale::Off)
