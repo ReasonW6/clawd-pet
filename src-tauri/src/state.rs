@@ -46,9 +46,14 @@ impl AppState {
         }
     }
 
+    /// One at a time, each reading the config as it is by then: the first runs on a thread of
+    /// its own as the pet starts, and the settings may change meanwhile.
     pub fn rewatch(&self) {
+        static REWATCHING: Mutex<()> = Mutex::new(());
+        let _one = REWATCHING.locked();
         let cfg = self.config.locked().clone();
-        *self.watcher.locked() = crate::sysmon::watch(&self.events, &cfg, self.downloads.clone(), &self.git_trace);
+        let watcher = crate::sysmon::watch(&self.events, &cfg, self.downloads.clone(), &self.git_trace);
+        *self.watcher.locked() = watcher;
     }
 }
 

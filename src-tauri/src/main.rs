@@ -210,7 +210,10 @@ fn main() {
                 dirty: AtomicBool::new(false),
                 stepped_aside: AtomicBool::new(false),
             });
-            app.state::<AppState>().rewatch();
+            // Off the main thread: looking for the recycle bins may wait on a slow disk, and
+            // nothing shows of the pet until setup is over.
+            let watching = handle.clone();
+            std::thread::spawn(move || watching.state::<AppState>().rewatch());
             autostart::refresh();
             update::init(&data_dir, quit::save_all);
             update::spawn(handle.clone(), {

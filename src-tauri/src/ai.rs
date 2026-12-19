@@ -1101,22 +1101,12 @@ pub async fn models(ai: AiConfig, provider: String) -> Result<Vec<String>, Strin
     Ok(ids)
 }
 
-/// Opens the page where the provider (or "exa") hands out API keys.
-pub fn open_key_page(provider: &str) {
-    let url = match PROVIDERS.iter().find(|p| p.id == provider) {
-        _ if provider == "exa" => EXA_KEY_URL,
-        Some(p) if !p.key_url.is_empty() => p.key_url,
-        _ => return,
-    };
-    #[cfg(not(windows))]
-    let _ = url;
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let (verb, url) = (wide("open"), wide(url));
-        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+/// The page where the provider (or "exa") hands out API keys, if it has one.
+pub fn key_page(provider: &str) -> Option<&'static str> {
+    match PROVIDERS.iter().find(|p| p.id == provider) {
+        _ if provider == "exa" => Some(EXA_KEY_URL),
+        Some(p) if !p.key_url.is_empty() => Some(p.key_url),
+        _ => None,
     }
 }
 

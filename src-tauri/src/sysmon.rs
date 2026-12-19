@@ -93,16 +93,34 @@ pub fn watch(events: &Events, cfg: &Config, downloads: Option<PathBuf>, git_trac
 }
 
 /// The user's recycle bin folder on each drive: the ones under `X:\$Recycle.Bin`
-/// that can be read (the others belong to other users).
+/// that can be read (the others belong to other users). Only on the computer's own disks and
+/// those plugged into it: a network drive that's gone, or a card reader with no card, can keep
+/// a look at it waiting for seconds.
 fn recycle_bins() -> Vec<PathBuf> {
-    if !cfg!(windows) {
-        return Vec::new();
-    }
     ('C'..='Z')
+        .filter(|&drive| local_drive(drive))
         .filter_map(|drive| std::fs::read_dir(format!("{drive}:\\$Recycle.Bin")).ok())
         .flat_map(|dirs| dirs.flatten().map(|d| d.path()))
         .filter(|dir| std::fs::read_dir(dir).is_ok())
         .collect()
+}
+
+/// Whether drive `letter` is one of the computer's own disks, or a disk plugged into it.
+fn local_drive(letter: char) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        // DRIVE_REMOVABLE and DRIVE_FIXED (in a part of windows-sys this needs nothing else of).
+        const REMOVABLE: u32 = 2;
+        const FIXED: u32 = 3;
+        let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain(Some(0)).collect();
+        matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, REMOVABLE | FIXED)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = letter;
+        false
+    }
 }
 
 /// Every item in a recycle bin comes with an "$I…" file that describes it: a new

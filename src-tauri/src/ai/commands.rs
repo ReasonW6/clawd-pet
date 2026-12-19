@@ -158,7 +158,10 @@ pub fn ai_usage() -> super::usage::Month {
 
 #[tauri::command]
 pub fn ai_key_page(provider: String) {
-    super::open_key_page(&provider);
+    // Off the main thread, as every link is opened: starting a browser can take a moment.
+    if let Some(url) = super::key_page(&provider) {
+        crate::shell::shell_open(url.to_owned());
+    }
 }
 
 /// Which API keys there are, for the settings page (`secrets::status`).
