@@ -587,4 +587,127 @@ mod tests {
         let grep = json!({ "tool_name": "Grep", "tool_input": { "command": "", "pattern": "todo", "path": "src" } });
         assert_eq!(for_bubble(&grep)["tool_input"], json!({ "pattern": "todo" }));
     }
+
+    const S: &str = "0b5c7e4e-1d2a-4f3b-9c8d-7e6f5a4b3c2d";
+
+    fn event(name: &str, agent: Option<&str>, call: Option<&str>, tool: &str, input: Value) -> Value {
+        json!({ "hook_event_name": name, "session_id": S, "agent_id": agent, "tool_use_id": call, "tool_name": tool, "tool_input": input })
+    }
+
+    /// Holds a request as `permission` does, claiming its call; gives back how it ends.
+    fn hold(shared: &Shared, id: u64, agent: Option<&str>, tool: &str, input: Value) -> (mpsc::Receiver<Answer>, Option<String>) {
+        let (tx, rx) = mpsc::channel();
+        let call = shared.claim(&event("PermissionRequest", agent, None, tool, input)).map(|(call, _)| call);
+        let held = Pending { tx, session: S.into(), agent: agent.map(str::to_string), tool: tool.into(), call: call.clone() };
+        shared.pending.locked().insert(id, held);
+        (rx, call)
+    }
+
+    fn ended(rx: &mpsc::Receiver<Answer>) -> Option<Option<&'static str>> {
+        match rx.try_recv() {
+            Ok(Answer::Elsewhere(outcome)) => Some(outcome),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_request_claims_the_earliest_call_like_it() {
+        let shared = Shared::default();
+        for (call, input) in [("c1", json!({ "command": "ls" })), ("c2", json!({ "command": "ls" })), ("c3", json!({ "command": "pwd" }))] {
+            shared.observe(&event("PreToolUse", None, Some(call), "Bash", input));
+        }
+        // Identical calls in parallel ask in the order they were made.
+        assert_eq!(hold(&shared, 1, None, "Bash", json!({ "command": "ls" })).1.as_deref(), Some("c1"));
+        assert_eq!(hold(&shared, 2, None, "Bash", json!({ "command": "ls" })).1.as_deref(), Some("c2"));
+        // A hook changed the input on the way: the only one of that tool left.
+        assert_eq!(hold(&shared, 3, None, "Bash", json!({ "command": "changed" })).1.as_deref(), Some("c3"));
+        // None left, nor of a subagent's thread.
+        assert_eq!(hold(&shared, 4, Some("a1"), "Bash", json!({ "command": "ls" })).1, None);
+    }
+
+    #[test]
+    fn a_changed_input_with_two_alike_claims_neither() {
+        let shared = Shared::default();
+        shared.observe(&event("PreToolUse", None, Some("c1"), "Edit", json!({ "file_path": "a" })));
+        shared.observe(&event("PreToolUse", None, Some("c2"), "Edit", json!({ "file_path": "b" })));
+        assert_eq!(hold(&shared, 1, None, "Edit", json!({ "file_path": "c" })).1, None);
+    }
+
+    #[test]
+    fn the_call_running_lets_its_request_go_as_allowed() {
+        let shared = Shared::default();
+        shared.observe(&event("PreToolUse", None, Some("c1"), "Edit", json!({ "file_path": "a" })));
+        shared.observe(&event("PreToolUse", None, Some("c2"), "Edit", json!({ "file_path": "b" })));
+        let (first, _) = hold(&shared, 1, None, "Edit", json!({ "file_path": "a" }));
+        let (second, _) = hold(&shared, 2, None, "Edit", json!({ "file_path": "b" }));
+        shared.observe(&event("PostToolUse", None, Some("c1"), "Edit", json!({})));
+        assert_eq!(ended(&first), Some(ALLOWED));
+        assert_eq!(ended(&second), None);
+        assert!(shared.pending.locked().contains_key(&2) && !shared.pending.locked().contains_key(&1));
+    }
+
+    #[test]
+    fn a_threads_turn_ending_lets_go_only_of_its_own() {
+        let shared = Shared::default();
+        let (main, _) = hold(&shared, 1, None, "Edit", json!({}));
+        let (sub, _) = hold(&shared, 2, Some("a1"), "Edit", json!({}));
+        // The subagent stopped: the main thread still waits.
+        shared.observe(&event("SubagentStop", Some("a1"), None, "", Value::Null));
+        assert_eq!(ended(&sub), Some(None));
+        assert_eq!(ended(&main), None);
+        shared.observe(&event("Stop", None, None, "", Value::Null));
+        assert_eq!(ended(&main), Some(None));
+        assert!(shared.pending.locked().is_empty());
+    }
+
+    #[test]
+    fn the_session_ending_lets_go_of_all_of_it() {
+        let shared = Shared::default();
+        let (main, _) = hold(&shared, 1, None, "Edit", json!({}));
+        let (sub, _) = hold(&shared, 2, Some("a1"), "Edit", json!({}));
+        shared.observe(&event("SessionEnd", None, None, "", Value::Null));
+        assert_eq!((ended(&main), ended(&sub)), (Some(None), Some(None)));
+        assert!(shared.calls.locked().is_empty());
+    }
+
+    #[test]
+    fn a_shell_request_let_go_keeps_another_from_being_alone() {
+        let shared = Shared::default();
+        shared.observe(&event("PreToolUse", None, Some("c1"), "Bash", json!({ "command": "a" })));
+        shared.observe(&event("PreToolUse", None, Some("c2"), "Bash", json!({ "command": "b" })));
+        // Kept: the bubble's answer goes to it.
+        let _first = hold(&shared, 1, None, "Bash", json!({ "command": "a" }));
+        let _second = hold(&shared, 2, None, "Bash", json!({ "command": "b" }));
+        // Two held shell requests: a new output file could be either's.
+        assert!(!shared.alone(1) && !shared.alone(2));
+        // The first allowed in the bubble: its call may run from now on, so the second
+        // still isn't alone until that call ends.
+        assert!(shared.resolve(1, String::new()));
+        assert!(!shared.alone(2));
+        shared.observe(&event("PostToolUse", None, Some("c1"), "Bash", json!({})));
+        assert!(shared.alone(2));
+        // Answering it again does nothing.
+        assert!(!shared.resolve(1, String::new()));
+    }
+
+    #[test]
+    fn a_denied_request_is_not_kept_as_running() {
+        let shared = Shared::default();
+        shared.observe(&event("PreToolUse", None, Some("c1"), "Bash", json!({ "command": "a" })));
+        shared.observe(&event("PreToolUse", None, Some("c2"), "Bash", json!({ "command": "b" })));
+        // Kept: the bubble's answer goes to it.
+        let _first = hold(&shared, 1, None, "Bash", json!({ "command": "a" }));
+        let _second = hold(&shared, 2, None, "Bash", json!({ "command": "b" }));
+        let deny = json!({ "hookSpecificOutput": { "decision": { "behavior": "deny" } } }).to_string();
+        assert!(shared.resolve(1, deny));
+        assert!(shared.alone(2));
+    }
+
+    #[test]
+    fn a_session_id_is_a_uuid() {
+        assert!(is_session_id(S));
+        assert!(!is_session_id("default"));
+        assert!(!is_session_id("..\\..\\windows\\system32\\x-xxxx-xxxx-xxxx-xxxxxxxxxxxx"));
+        assert!(!is_session_id(&S.replace('-', "_")));
+    }
 }
