@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 const { art, drawings, headWords, rowWords, detailOf, aboutAll, foundOf, took, triedLast, stateOf, countOf } = await import("../ui/steps.js");
+const { passSteps, addStepTo, outOn, shortening, dropShortening, endSteps, failLooks, retryGoesOn, retried, settleClaude } = await import("../ui/steps.js");
 
 const STEPS = ["search", "link", "read", "look", "recall", "setting", "file", "claude", "open", "shorten", "retry"];
 
@@ -75,4 +76,80 @@ test("steps taken together stand as one", () => {
   assert.deepEqual(countOf(of("done", "fail", "done")), ["3 次", "，1 次没成"]);
   assert.deepEqual(countOf(of("done", "done")), ["2 次", ""]);
   assert.deepEqual(countOf(of("fail", "fail")), ["2 次", ""]);
+});
+
+const states = (steps) => steps.map((s) => `${s.how}:${s.state}`);
+
+test("a step begins busy, and ends those that don't say when they're over", () => {
+  const steps = [];
+  addStepTo(steps, "look");
+  addStepTo(steps, "search", ["猫"], 12, 1);
+  assert.deepEqual(steps[1], { how: "search", what: ["猫"], at: 12, trip: 1, state: "busy" });
+  addStepTo(steps, "read", [], 12, 2);
+  // A look says nothing when it's over; a search does.
+  assert.deepEqual(states(steps), ["look:done", "search:busy", "read:busy"]);
+  // A round is done as it comes, and ends nothing.
+  addStepTo(steps, "recall");
+  addStepTo(steps, "round");
+  assert.deepEqual(states(steps).slice(3), ["recall:busy", "round:done"]);
+  passSteps(steps);
+  assert.deepEqual(states(steps), ["look:done", "search:busy", "read:busy", "recall:done", "round:done"]);
+  assert.equal(outOn(steps, "search", 1), steps[1]);
+  assert.equal(outOn(steps, "search", 2), undefined);
+  assert.equal(outOn(steps, "read", 2), steps[2]);
+});
+
+test("a reply over: what was under way came to nothing, and an unkept shortening goes", () => {
+  const steps = [];
+  addStepTo(steps, "shorten");
+  addStepTo(steps, "file");
+  addStepTo(steps, "search", [], 0, 1);
+  endSteps(steps);
+  assert.deepEqual(states(steps), ["file:done", "search:fail"]);
+  const kept = [];
+  addStepTo(kept, "shorten");
+  shortening(kept).kept = true;
+  dropShortening(kept);
+  assert.equal(kept.length, 1);
+});
+
+test("a look comes to nothing, or every one does where the model can't see", () => {
+  const steps = [
+    { how: "look", state: "done" },
+    { how: "look", state: "busy" },
+    { how: "file", state: "busy" },
+  ];
+  failLooks(steps, false);
+  assert.deepEqual(states(steps), ["look:done", "look:fail", "file:busy"]);
+  assert.equal(steps[1].note, undefined);
+  failLooks(steps, true);
+  assert.deepEqual(states(steps), ["look:fail", "look:fail", "file:busy"]);
+  assert.equal(steps[0].note, "这个模型看不了图");
+});
+
+test("trying again goes on one step while its tries count up", () => {
+  const steps = [];
+  assert.ok(!retryGoesOn(steps, 1));
+  addStepTo(steps, "retry");
+  retried(steps[0], { n: 1, of: 3, why: "429", secs: 2 }, "太忙了");
+  assert.deepEqual(steps[0].tries, [{ n: 1, why: "429", secs: 2 }]);
+  assert.ok(retryGoesOn(steps, 2));
+  retried(steps[0], { n: 2, of: 3, why: "500", secs: 4 }, "出错了");
+  assert.deepEqual([steps[0].n, steps[0].of, steps[0].what, steps[0].tries.length, steps[0].state], [2, 3, ["出错了"], 2, "busy"]);
+  // Counting from 1 again, it is another request's: a step of its own.
+  assert.ok(!retryGoesOn(steps, 1));
+  addStepTo(steps, "round");
+  assert.ok(!retryGoesOn(steps, 3));
+});
+
+test("handing work to Claude ends as it went", () => {
+  const done = { how: "claude", state: "busy" };
+  settleClaude(done, "claude", "桌面版", undefined);
+  assert.deepEqual(done, { how: "claude", state: "done", what: ["桌面版"] });
+  const no = { how: "open", state: "busy" };
+  settleClaude(no, "claude-no", undefined, undefined);
+  assert.deepEqual(no, { how: "open", state: "fail", note: "你说先不了" });
+  const failed = { how: "claude", state: "busy" };
+  settleClaude(failed, "claude-fail", undefined, "找不到 Claude");
+  assert.equal(failed.note, "找不到 Claude");
 });

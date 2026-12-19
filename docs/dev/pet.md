@@ -7,12 +7,14 @@
 Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
 - 后端发给前端的事件：`hook-event`、`permission-request`、`permission-closed`（来自 `server.rs`），`user-event { kind, detail }`（来自 `sysmon.rs` 和 `git.rs`），`ai { id, kind, text }`（来自 `ai.rs`，AI 聊天的流式回复），以及 `config`、`drag-end`、`farewell`（菜单点了退出，见下面「登场和离场」）、`play`、`play-random`、`shown`；发给设置窗口的有 `memory`（记忆变了，重新读）、`config`（只在聊天改了设置时）、`collected`（桌面上每演一个都发，带 `slug`、`first`、`count`）和 `recap-open`（点了每周小结卡片时带那周的周一；菜单的「回顾…」带空字符串，就是这周）；只发给主窗口的还有 `dream`（做梦开始、结束）、`edges` / `peek` / `peek-push` / `peek-none`（来自 `edges.rs` 和菜单）、`gaze`（来自 `gaze.rs`）、`quota`（来自 `quota.rs`）、`perm-hotkey`（来自 `hotkeys.rs`），以及菜单发的 `quiet`（安静到什么时候，毫秒时间戳，0 是结束）、`open-chat`、`claude-pick`（要用户说在哪边打开 Claude）和 `claude-none`（没装）。
-- 前端调用的命令都在 `main.rs` 的 `generate_handler!` 里注册，写在各自的模块里；每个窗口只能调它的页面用到的那些（`build.rs` 的 `COMMANDS` 和 `capabilities/main.json`、`settings.json`，测试会核对）；`window.__TAURI__` 是全局对象（`withGlobalTauri`）。前端没有打包器：主窗口的 `pet.js` 以 `<script type="module">` 载入（模块脚本自带 defer，在页面解析完后才跑），用相对路径 `import` 同目录的模块；`anims.js`、`markdown.js` 仍是普通脚本，先于它载入，定义的全局照常可用。
+- 前端调用的命令都在 `main.rs` 的 `generate_handler!` 里注册，写在各自的模块里；每个窗口只能调它的页面用到的那些（`build.rs` 的 `COMMANDS` 和 `capabilities/main.json`、`settings.json`，测试会核对）；`window.__TAURI__` 是全局对象（`withGlobalTauri`）。前端没有打包器：主窗口的 `pet.js`、设置窗口的 `settings.js` 都以 `<script type="module">` 载入（模块脚本自带 defer，在页面解析完后才跑；模块是严格模式），用相对路径 `import` 同目录的模块；`anims.js`、`markdown.js` 仍是普通脚本，先于它载入，定义的全局照常可用。
 
 ## 前端（`ui/`）
 
 - `anims.js` 是「剧本」：全部用 `window.XXX = ...` 定义成全局（`ANIMS`、`LIFE`、`ROUTINE`、`MOODS`、`SYS_EVENTS` 等），按 slug 引用 clawd-400 的动画。`scripts/gen-triggers.mjs` 用 `node:vm` 执行这个文件来读取这些全局，所以它必须保持为普通脚本，不能改成 ES module。`gen-triggers.mjs` 里还有手写的说明表（`MOOD_INFO`、`SYS_INFO`、各个 `row({ how: ... })` 文案），写着时长、阈值这类数字，改了时长或触发条件要更新。
 - `pet.js` 管桌宠自己（动画、空闲生活、睡眠、情绪、气泡、拖动）；`sessions.js` 是 Claude Code 的会话和 `onHook`（每个 hook 事件让会话变成什么状态、桌宠做什么），`chat.js` 是 AI 聊天。这两个不 `import` `pet.js`，要它做的事都走它给的 `pet` 对象（在 `pet.js` 里 boot 之前定义），所以 `sessions.js` 不碰页面，`tests/sessions.test.mjs` 用一个只记账的 `pet` 测它；改 `onHook` 时改那里的测试。
+- 不碰页面的计算按主题放在各自的 ES module 里，`tests/` 直接 `import` 来测，页面脚本只管画和接事件：`days.js`（记忆和回顾的「一天」、周和月、每周小结卡片）、`sleep.js`（睡眠时段：落在哪段、午睡还是夜里、有没有重叠）、`hotkeys.js`（审批快捷键，和 `hotkeys.rs` 的 `parse` 一致）、`ask.js`（权限气泡上怎么写一个请求、问题卡的答案、回给 Claude Code 的正文）、`notes.js`（记忆笔记的种类、名字，新笔记的路径要和 `memory.rs` 的 `note_path` 对得上）、`prompt-parts.js`（提示词各段的哈希，看默认改没改）。聊天回复的步骤怎么变在 `steps.js`，一条回复结束后问答怎么进 `history` 和 `chat.log` 在 `thread.js` 的 `replyFate`。
+- 设置页（`settings.html`）的入口是 `settings.js`，回顾、动画图鉴两页分在 `settings-recap.js`、`settings-gallery.js`，几页共用的 `$`、像素小图标在 `settings-kit.js`。
 - 状态机：
   - 此刻该演哪个动画由 `ui/slug.js` 的纯函数 `pickSlug` 按优先级决定（离场 > 拖动 > 权限请求 > 躲边 > 强制的单次动画 > 聊天 > 会话 > 单次动画 > 睡觉 > 看鼠标 / 待机；不强制的单次动画只在没有会话忙时演），`pet.js` 的 `desiredSlug` 把当前状态交给它；改优先级时改它和 `tests/pick-slug.test.mjs`。
   - 有几个状态的动画是每次开始时挑一个、持续期间不换的，免得每次 `render` 换来换去：权限请求挑在请求上（`req.anim`），等待、压缩、子代理挑在会话上（`sessions.js` 的 `wait` 里的 `impatientAnim`，`PreCompact` 的 `compactAnim`，第一个 `SubagentStart` 的 `squadAnim`）。`pickSlug` 拿不到时退回列表第一个。
@@ -35,14 +37,14 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
 ## 回顾（`recap.rs`）
 
-和 AI、记忆的开关无关，一直在记。`~/.clawd-pet/recap.json` 按天存（一天从 05:00 算起，前端用 `memDay()` 算好，连同 `at`「HH:MM」一起传来）：
+和 AI、记忆的开关无关，一直在记。`~/.clawd-pet/recap.json` 按天存（一天从 05:00 算起，前端用 `days.js` 的 `memDay()` 算好，连同 `at`「HH:MM」一起传来）：
 
 - 每个钟点的忙碌秒数（`busy`）和完成的任务数（`done`），下标是钟点 0–23；桌宠开着的钟点（`seen` 位图）；当天最晚完成的时间（`last`，凌晨比晚上晚）；会话、批过的权限、出错次数；按项目文件夹的任务数和分钟数（每天最多 30 个文件夹；桌面版不带文件夹开的临时会话，工作目录在 `<数据目录>\scratch-workspaces\...\scratch-<日期>-<id>`，前端 `inFolder` 认出来后不报项目名，只算任务）。
 - 不在文件里的天、`seen` 里没有的钟点是「没数据」，页面上和零分开画。不记会话标题、prompt、文件内容；不打分，不连续打卡，不导出。
 - 保留 190 天，新的一天第一条事件到来时删掉更早的。和记忆一样置脏后由 2 秒的保存循环和退出时 `flush`。每分钟的 `time` 只在忙碌秒数或 `seen` 真变了时置脏。
 - 前端 `recap(kind, detail)`：任务和 `remember("task")` 在同一处（`familyDone`）。忙碌时间每 10 秒采样一次（有会话在思考、干活、压缩，等你确认不算；超过 `STALE_BUSY_MS` 没有动静的忙碌会话也不算，隐藏时 `tick` 不跑、不会把它们改回待命；两次采样隔得太久说明电脑睡过，不算），每分钟报一次，这个定时器在隐藏时也跑。会话按 `rootOf` 一家子每天记一次，后端也按根会话 id 的哈希（`counted`，只留当天的）去重，重启后不再记一次。权限在气泡里作答，或 `permission-closed` 带了 `outcome` 时记一次；问题卡不是权限，两边都不记。
-- 每周小结卡片（开关 `weeklyCard`）：`idleLife` 里每 10 分钟看一次。周日 19:00 起（含它凌晨 0–5 点）该举这周的，否则是上周的；`card_week` 记着举过的那周，那周一个任务都没有也记上，不举。卡片那一拍 `idleLife` 不再做别的（`return weeklyCard(d)`），`bringUp` 拿到话后看到气泡已被占也不举。卡片走 `toast` 的 `card` 参数（`weeklyCardEl` 画），点击调 `recap_open`：设置窗口开着就发 `recap-open`，没开就先存着，页面启动时由 `recap_get` 取走。
-- 热力图（`settings.js` 的 `drawHeat`）一格是一天，一列是一周（周一在上），最右一列是这一周，共 26 周，和保留的天数差不多。有两种，右上角切换，打开页面时总是忙碌的那种：「忙碌」用上面的 `busy`，「Token」用下面的。两种共用一套画法，各自的数、分档、文字都由 `heatOf` 给出。
+- 每周小结卡片（开关 `weeklyCard`）：`idleLife` 里每 10 分钟看一次。周日 19:00 起（含它凌晨 0–5 点）该举这周的，否则是上周的（哪一周、卡片上写什么由 `days.js` 的 `cardWeek`、`weekCard` 算）；`card_week` 记着举过的那周，那周一个任务都没有也记上，不举。卡片那一拍 `idleLife` 不再做别的（`return weeklyCard(d)`），`bringUp` 拿到话后看到气泡已被占也不举。卡片走 `toast` 的 `card` 参数（`weeklyCardEl` 画），点击调 `recap_open`：设置窗口开着就发 `recap-open`，没开就先存着，页面启动时由 `recap_get` 取走。
+- 热力图（`settings-recap.js` 的 `drawHeat`）一格是一天，一列是一周（周一在上），最右一列是这一周，共 26 周，和保留的天数差不多。有两种，右上角切换，打开页面时总是忙碌的那种：「忙碌」用上面的 `busy`，「Token」用下面的。两种共用一套画法，各自的数、分档、文字都由 `heatOf` 给出。
   - 深浅分四档，分界取所有天的四分位，再换成一个好读的数（`heat.js` 的 `stepsOf`，在 `MINUTES`、`TOKENS` 里挑最近的）：忙得多和忙得少的人都看得出深浅，切换正在看的那段时间也不会变。图例（`drawLegend`）把分界写在色条下面；没数据的天是一个小点，开着但没忙的是一块浅格子，图上有才写进图例。
   - 图在最上面，不跟着下面的「按天、按周、按月」变，只用一圈黑边标出正在看的是哪几天（`outlineOf`）。黑边的 svg 用 `grid-area` 钉在格子那一块上，不靠 `right: 0`：月份名占两列，落在最后一列的只占一列、从右边往左写（`.month.last`），不然会多撑出一条隐式列，格子整体左移、和黑边错开。点一天就看那天，点月份的名字看那个月；悬停出小卡片（`showDayTip`），上面放不下就放下面（`.under`）。
   - 每格是 `role="button"`，`aria-label` 写着日期和那天的数（`dayWords`，`drawHeat` 换颜色时一起换）。Tab 只停在一格上（起初是今天，之后是最后拿到焦点的那格，点过的也算），方向键上下换一天、左右换一周，焦点到哪格小卡片就出在哪，页面滚动时（方向键走到半露的格子会滚）它跟着那格走，不收起；Enter、空格和点一样。

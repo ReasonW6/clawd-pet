@@ -330,7 +330,11 @@ mod tests {
     fn each_window_may_call_what_its_pages_call_and_no_more() {
         let pet = scripts_of("index.html");
         assert!(["pet.js", "chat.js", "sessions.js", "markdown.js"].iter().all(|s| pet.contains(*s)), "{pet:?}");
-        assert!(scripts_of("settings.html").contains("levels.js"));
+        let settings = scripts_of("settings.html");
+        assert!(
+            ["settings.js", "settings-recap.js", "settings-gallery.js", "levels.js"].iter().all(|s| settings.contains(*s)),
+            "{settings:?}"
+        );
         assert_eq!(called("index.html"), allowed("main.json"));
         assert_eq!(called("settings.html"), allowed("settings.json"));
     }
