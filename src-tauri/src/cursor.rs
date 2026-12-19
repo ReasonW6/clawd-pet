@@ -48,12 +48,11 @@ pub fn spawn_background_loop(app: AppHandle) {
         let mut nap = POLL_NEAR;
         loop {
             std::thread::sleep(nap);
+            // The system's move loop ending says so first (edges.rs, WM_EXITSIZEMOVE); this is
+            // for a drag the page started that the move loop never took up.
             let dragging = st.dragging.load(Ordering::SeqCst);
-            if dragging && !crate::sysmon::left_button_down() {
-                st.dragging.store(false, Ordering::SeqCst);
-                app.emit("drag-end", ()).or_log("emit drag-end");
-                // It may have been dropped on a monitor that something full-screen has.
-                step_aside(&app, &st, &w);
+            if dragging && !crate::sysmon::main_button_down() {
+                drag_ended(&app);
             }
             let Some((x, y, width, height)) = pointer() else {
                 nap = POLL_FAR;
@@ -98,6 +97,20 @@ pub fn spawn_background_loop(app: AppHandle) {
             nap = if near || dragging { POLL_NEAR } else { POLL_FAR };
         }
     });
+}
+
+/// The pet was let go: the page hears so once, however the drag ended (the button let go,
+/// Esc in the system's move loop).
+pub fn drag_ended(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if !st.dragging.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    app.emit("drag-end", ()).or_log("emit drag-end");
+    // It may have been dropped on a monitor that something full-screen has.
+    if let Some(w) = main_window(app) {
+        step_aside(app, &st, &w);
+    }
 }
 
 /// Writes what changed every couple of seconds: the config (not while the pet is dragged:

@@ -232,7 +232,15 @@ mod imp {
     unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
         let result = DefSubclassProc(h, msg, wp, lp);
         match msg {
-            WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => *DRAGGED.locked() = None,
+            WM_ENTERSIZEMOVE => *DRAGGED.locked() = None,
+            // Let go, or called off with Esc: the drag is over, whichever button the user
+            // drags with. Off this thread, in the middle of the window's own messages.
+            WM_EXITSIZEMOVE => {
+                *DRAGGED.locked() = None;
+                if let Some(app) = APP.get().cloned() {
+                    std::thread::spawn(move || crate::cursor::drag_ended(&app));
+                }
+            }
             // Where the system is about to move the window to: on the monitor the
             // cursor is on, so that the pet can be dragged over to another one.
             WM_MOVING => {

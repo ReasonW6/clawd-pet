@@ -174,7 +174,7 @@ fn classify(e: &notify::Event, downloads: Option<&Path>) -> Option<&'static str>
 pub fn spawn_poller(_events: Events, _config: Arc<Mutex<Config>>) {}
 
 #[cfg(not(windows))]
-pub fn left_button_down() -> bool {
+pub fn main_button_down() -> bool {
     false
 }
 
@@ -295,10 +295,14 @@ pub fn double_click_time() -> Duration {
     Duration::from_millis(ms.into())
 }
 
+/// Whether the mouse's main button is held: the physical left one, or the right one with the
+/// buttons swapped for the left hand (which `GetAsyncKeyState` doesn't take into account).
 #[cfg(windows)]
-pub fn left_button_down() -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-    unsafe { GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000 != 0 }
+pub fn main_button_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+    unsafe { GetAsyncKeyState(button as i32) as u16 & 0x8000 != 0 }
 }
 
 #[cfg(windows)]
