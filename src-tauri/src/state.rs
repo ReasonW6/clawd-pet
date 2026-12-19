@@ -100,13 +100,17 @@ pub fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, setti
     crate::transcript::show_replies(config.replies);
     crate::hotkeys::configure(&config.hotkeys);
     // On the main thread, as every refit (layout.rs says why); whether a full-screen window
-    // covers the pet after it, going by the window's new size and place.
+    // covers the pet after it, going by the window's new size and place. Both by the config
+    // as it is when the main thread gets there: two changes close together may be queued in
+    // the other order, and the last one to run has to go by the latest.
     if let Some(w) = main_window(app) {
-        let (app, config) = (app.clone(), config.clone());
+        let app = app.clone();
         app.clone()
             .run_on_main_thread(move || {
+                let state = app.state::<AppState>();
+                let config = state.config.locked().clone();
                 crate::layout::refit(&w, &config);
-                step_aside(&app, &app.state::<AppState>(), &w);
+                step_aside(&app, &state, &w);
             })
             .or_log("resize for the new settings");
     }
