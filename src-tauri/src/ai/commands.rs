@@ -158,23 +158,39 @@ pub fn ai_usage() -> super::usage::Month {
 
 #[tauri::command]
 pub fn ai_key_page(provider: String) {
-    super::open_key_page(&provider);
+    // Off the main thread, as every link is opened: starting a browser can take a moment.
+    if let Some(url) = super::key_page(&provider) {
+        crate::shell::shell_open(url.to_owned());
+    }
 }
 
-/// Which API keys there are, for the settings page (`secrets::status`).
+/// Which API keys there are, for the settings page (`secrets::status`), each provider's with
+/// `moved` when the address set for it isn't the one it was saved for any more: it isn't sent
+/// until it is filled in again, and the page can say so before a request fails on it.
 #[tauri::command]
-pub fn ai_keys() -> serde_json::Value {
-    crate::secrets::status()
+pub fn ai_keys(state: State<'_, AppState>) -> serde_json::Value {
+    keys_status(&state)
+}
+
+fn keys_status(state: &AppState) -> serde_json::Value {
+    let mut status = crate::secrets::status();
+    let ai = state.config.locked().ai.clone();
+    for (which, key) in status["keys"].as_object_mut().into_iter().flatten() {
+        if which != crate::secrets::EXA {
+            key["moved"] = (!super::target::key_goes(&ai, which)).into();
+        }
+    }
+    status
 }
 
 /// Saves the API key for `which` (a provider id, or "exa") in the Credential Manager;
 /// an empty one removes it. Gives back the keys there are then.
 #[tauri::command(async)]
 pub fn ai_key_set(which: String, key: String, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let cfg = state.config.locked();
     // The key goes only to the address set when it was filled in (the Exa key has no
-    // address to set). Without one there's nothing to tie it to.
-    let address = (which != crate::secrets::EXA).then(|| super::key_address(&cfg.ai, &which));
+    // address to set). Without one there's nothing to tie it to. The config's lock let go at
+    // once: the vault and the disk may take a while, and moving the pet waits for that lock.
+    let address = (which != crate::secrets::EXA).then(|| super::key_address(&state.config.locked().ai, &which));
     if !key.trim().is_empty() && address == Some(None) {
         return Err("先填上 API 地址，再存密钥吧～".into());
     }
@@ -183,5 +199,5 @@ pub fn ai_key_set(which: String, key: String, state: State<'_, AppState>) -> Res
         Some(address) if !key.trim().is_empty() => crate::secrets::bind(&which, &address),
         _ => crate::secrets::unbind(&which),
     }
-    Ok(crate::secrets::status())
+    Ok(keys_status(&state))
 }

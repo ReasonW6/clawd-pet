@@ -85,6 +85,7 @@ struct Store {
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
+static SAVER: crate::store::Saver = crate::store::Saver::new();
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -106,20 +107,38 @@ pub fn load(path: PathBuf) {
 
 /// Writes the collection if it changed. Called every couple of seconds, play counts alone
 /// only once in a while; with `all`, on quitting, whatever changed.
+///
+/// Written after letting go of the lock: `collection_seen`, on the main thread at every
+/// animation, waits for it.
 pub fn flush(all: bool) {
-    with(|s| {
+    let job = with(|s| {
         let due = s.dirty || (s.counted && (all || s.last_write.elapsed() >= COUNTS_EVERY));
         if !due {
-            return;
+            return None;
         }
-        let Ok(text) = serde_json::to_string_pretty(&s.record) else { return };
-        // Kept dirty if it doesn't go through: the next flush tries again.
-        if crate::store::write(&s.path, &text).is_ok() {
-            s.dirty = false;
-            s.counted = false;
-            s.last_write = Instant::now();
-        }
+        let text = serde_json::to_string_pretty(&s.record).ok()?;
+        let was = (s.dirty, s.counted, s.last_write);
+        (s.dirty, s.counted, s.last_write) = (false, false, Instant::now());
+        Some((s.path.clone(), SAVER.number(), text, was))
     });
+    let Some((path, n, text, (dirty, counted, last_write))) = job.flatten() else { return };
+    // Kept to be written again if it doesn't go through, the counts at the next flush too.
+    SAVER.write(n, &path, &text, || {
+        with(|s| {
+            s.dirty |= dirty;
+            s.counted |= counted;
+            s.last_write = s.last_write.min(last_write);
+        });
+    });
+}
+
+/// As the pet quits: a write under way is waited for, then whatever is still to be written is.
+pub fn settle() {
+    // Waits again after: the saving thread may have taken the data between the first wait
+    // and the flush, which then finds nothing to write.
+    SAVER.settle();
+    flush(true);
+    SAVER.settle();
 }
 
 /// From the pet, as it starts: the animations there are. Gives the milestone still to

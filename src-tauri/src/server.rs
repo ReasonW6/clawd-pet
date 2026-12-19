@@ -44,10 +44,41 @@ pub fn bind() -> io::Result<TcpListener> {
     TcpListener::bind(("127.0.0.1", PORT))
 }
 
+/// Whether what holds the port answers `/clawd-pet/ping` as a pet does.
+pub fn pet_answers() -> bool {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    let Ok(mut s) = TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, PORT).into(), Duration::from_millis(500)) else {
+        return false;
+    };
+    s.set_read_timeout(Some(Duration::from_millis(1000))).ok();
+    let asked = s.write_all(format!("GET /clawd-pet/ping HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nConnection: close\r\n\r\n").as_bytes());
+    let mut got = String::new();
+    asked.is_ok() && s.take(4096).read_to_string(&mut got).is_ok() && got.contains("clawd-pet")
+}
+
 pub fn serve(listener: TcpListener, app: AppHandle, shared: Arc<Shared>) {
     permissions::share(shared.clone());
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        // In a row: accepting may fail for a moment (the system short of something), not for
+        // good. Said in the log once a run of them, and a breath taken before the next, so
+        // that a run of them doesn't keep a core busy.
+        let mut failing = 0u32;
+        for stream in listener.incoming() {
+            let stream = match stream {
+                Ok(stream) => {
+                    failing = 0;
+                    stream
+                }
+                Err(e) => {
+                    if failing == 0 {
+                        crate::log::error(format_args!("take a connection from Claude Code: {e}"));
+                    }
+                    failing = failing.saturating_add(1);
+                    std::thread::sleep(std::time::Duration::from_millis(u64::from(failing.min(50)) * 20));
+                    continue;
+                }
+            };
             let Ok(waiting) = WAITING.take(&stream, MAX_WAITING) else { continue };
             let app = app.clone();
             let shared = shared.clone();
@@ -64,8 +95,9 @@ fn handle(stream: TcpStream, waiting: Place, app: &AppHandle, shared: &Shared) -
         Err(code) => return respond(&stream, code, ""),
     };
     let entry = req.headers.get("x-clawd-entry").cloned().unwrap_or_default();
+    let parsed = || serde_json::from_slice::<Value>(&req.body).ok().filter(Value::is_object);
     let body = || {
-        let mut v = serde_json::from_slice::<Value>(&req.body).ok().filter(Value::is_object)?;
+        let mut v = parsed()?;
         // The transcript is read and watched: only one where Claude Code keeps them.
         if let Some(p) = v["transcript_path"].as_str().filter(|p| !crate::transcript::allowed(std::path::Path::new(p))) {
             // Said once: if Claude Code's CLAUDE_CONFIG_DIR isn't the one the pet sees,
@@ -103,8 +135,9 @@ fn handle(stream: TcpStream, waiting: Place, app: &AppHandle, shared: &Shared) -
             Ok(())
         }
         ("POST", "/clawd-pet/status") => {
-            // The relay doesn't wait for the answer.
-            if let Some(v) = body() {
+            // The relay doesn't wait for the answer. Only `rate_limits` is read of it, so its
+            // transcript isn't looked at (nor logged about).
+            if let Some(v) = parsed() {
                 crate::quota::reported(&v);
             }
             respond(&stream, 200, "")

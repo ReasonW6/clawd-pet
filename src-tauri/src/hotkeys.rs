@@ -7,8 +7,11 @@
 //! message loop; the others change what it should hold (`State`) and wake it with a
 //! thread message. A press goes to the main window as `perm-hotkey` with the action,
 //! and the page answers the request the bubble shows, as a click on its button does.
-//! Which combos it holds goes to the main window as `hotkeys`, so the bubble shows a
-//! key only for the ones that work.
+//! Which actions it holds goes to the main window as `hotkeys` (their names, as in
+//! `ACTIONS`) whenever that changes and after every `permission_hotkeys`, so the bubble can
+//! show a key only for the ones that work: a combo another program holds can't be registered.
+//! The bubble is shown before the answer comes: the page can leave the keys out till then. The settings page tells of one
+//! before it is saved (`hotkey_check`).
 
 use crate::config::HotkeyConfig;
 use crate::lock::Locked;
@@ -77,9 +80,12 @@ struct State {
     held: [Option<Combo>; 3],
     /// The hotkey thread, once its message queue is there.
     thread: u32,
+    /// The page is to hear what is held next time round, changed or not.
+    tell: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { combos: [None; 3], bubble: [false; 3], paused: false, held: [None; 3], thread: 0 });
+static STATE: Mutex<State> =
+    Mutex::new(State { combos: [None; 3], bubble: [false; 3], paused: false, held: [None; 3], thread: 0, tell: false });
 
 impl State {
     /// What should be held now.
@@ -112,8 +118,13 @@ pub fn configure(cfg: &HotkeyConfig) {
 }
 
 /// The bubble shows a request (`on`), with an "always allow" button on it or not.
+/// The page hears what is held after each of these, changed or not: it may have been
+/// reloaded since it last heard.
 pub fn bubble(on: bool, always: bool) {
-    update(|s| s.bubble = [on, on, on && always]);
+    let mut s = STATE.locked();
+    s.bubble = [on, on, on && always];
+    s.tell = true;
+    imp::wake(s.thread);
 }
 
 /// The settings page is taking a new combo (or done with that).
@@ -128,6 +139,12 @@ fn update(change: impl FnOnce(&mut State)) {
     if s.wanted() != before {
         imp::wake(s.thread);
     }
+}
+
+/// The actions whose combos are held, by name.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn held_actions(held: &[Option<Combo>; 3]) -> Vec<&'static str> {
+    ACTIONS.iter().zip(held).filter(|(_, c)| c.is_some()).map(|(a, _)| *a).collect()
 }
 
 /// Whether `combo` can be had: `Err` with what to tell the user when it is no combo
@@ -164,10 +181,10 @@ mod imp {
             // Makes the thread's message queue, so that messages posted to it arrive.
             PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
             STATE.locked().thread = GetCurrentThreadId();
-            reconcile();
+            reconcile(&app);
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 match msg.message {
-                    WM_RECONCILE => reconcile(),
+                    WM_RECONCILE => reconcile(&app),
                     WM_HOTKEY => {
                         let i = (msg.wParam as usize).wrapping_sub(1);
                         if STATE.locked().held.get(i).is_some_and(Option::is_some) {
@@ -187,9 +204,22 @@ mod imp {
     }
 
     /// Registers and unregisters until the thread holds what is wanted, as far as other
-    /// programs let it; one that couldn't be had is tried again on the next change.
-    fn reconcile() {
-        let mut s = STATE.locked();
+    /// programs let it; one that couldn't be had is tried again on the next change. The page
+    /// hears what is held whenever that changes.
+    fn reconcile(app: &AppHandle) {
+        let held = {
+            let mut s = STATE.locked();
+            let before = s.held;
+            hold(&mut s);
+            let tell = std::mem::take(&mut s.tell);
+            (s.held != before || tell).then(|| super::held_actions(&s.held))
+        };
+        if let Some(held) = held {
+            app.emit_to("main", "hotkeys", held).or_log("emit hotkeys");
+        }
+    }
+
+    fn hold(s: &mut super::State) {
         let wanted = s.wanted();
         let changed: Vec<usize> = (0..ACTIONS.len()).filter(|&i| s.held[i] != wanted[i]).collect();
         // All let go first: a combo may move from one action to another.
@@ -254,6 +284,13 @@ pub fn hotkey_check(combo: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_hears_the_actions_held() {
+        let c = parse("Ctrl+Shift+Y");
+        assert_eq!(held_actions(&[c, None, c]), ["allow", "always"]);
+        assert!(held_actions(&[None; 3]).is_empty());
+    }
 
     #[test]
     fn parses_combos() {

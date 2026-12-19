@@ -1,6 +1,12 @@
 //! What the chat is told of the notes, and reads of them.
 
-use super::*;
+use super::events::{describe, known};
+use super::notes::{about, dated, Open};
+use super::parse::note_path;
+use super::{cfg, on, with, FORGETS, OPEN};
+use crate::ai;
+use crate::lock::Locked;
+use std::sync::atomic::Ordering;
 
 // ---------------------------------------------------------------- the chat
 

@@ -851,7 +851,8 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
             Err(_) => {}
         }
     });
-    if let Some(old) = TASK.lock().ok().and_then(|mut t| t.replace(task)) {
+    let old = TASK.locked().replace(task);
+    if let Some(old) = old {
         old.abort();
     }
 }
@@ -1035,7 +1036,8 @@ async fn answer(
 pub fn stop() {
     CURRENT.store(0, Ordering::SeqCst);
     HALF.locked().take();
-    if let Some(old) = TASK.lock().ok().and_then(|mut t| t.take()) {
+    let old = TASK.locked().take();
+    if let Some(old) = old {
         old.abort();
     }
 }
@@ -1074,8 +1076,8 @@ pub async fn test(ai: &AiConfig) -> Result<String, String> {
     ask(&t, usage::Kind::Other, system, user, "通了，但模型这次不肯回话，换个模型试试").await.map_err(|f| explain(f, &t))
 }
 
-/// The models the provider offers, with the address in `ai` (the settings being
-/// edited, which may not be saved yet) and the provider's saved key.
+/// The models the provider offers, with the address in `ai` (the saved settings: the page
+/// saves as it goes) and the provider's saved key.
 pub async fn models(ai: AiConfig, provider: String) -> Result<Vec<String>, String> {
     let t = target(&ai, &provider, false)?;
     let url = match t.wire {
@@ -1099,22 +1101,12 @@ pub async fn models(ai: AiConfig, provider: String) -> Result<Vec<String>, Strin
     Ok(ids)
 }
 
-/// Opens the page where the provider (or "exa") hands out API keys.
-pub fn open_key_page(provider: &str) {
-    let url = match PROVIDERS.iter().find(|p| p.id == provider) {
-        _ if provider == "exa" => EXA_KEY_URL,
-        Some(p) if !p.key_url.is_empty() => p.key_url,
-        _ => return,
-    };
-    #[cfg(not(windows))]
-    let _ = url;
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let (verb, url) = (wide("open"), wide(url));
-        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+/// The page where the provider (or "exa") hands out API keys, if it has one.
+pub fn key_page(provider: &str) -> Option<&'static str> {
+    match PROVIDERS.iter().find(|p| p.id == provider) {
+        _ if provider == "exa" => Some(EXA_KEY_URL),
+        Some(p) if !p.key_url.is_empty() => Some(p.key_url),
+        _ => None,
     }
 }
 
@@ -1198,6 +1190,65 @@ mod tests {
         // Left to the model: nothing about it goes out (a gateway turned "none" down).
         assert!(!asked("").contains("reasoning_effort"));
         assert!(asked("high").contains(r#""reasoning_effort":"high""#));
+    }
+
+    #[test]
+    fn a_stream_that_just_stops_or_is_filtered_is_no_answer() {
+        let round = |body: &'static str| {
+            let (port, _rx) = answer(move |_| http("200 OK", body));
+            let t = target(&at(port, ""), "test-local", true).unwrap();
+            let mut out = Speaker::default();
+            tauri::async_runtime::block_on(send(&t, &System::plain("s"), &[], Kit::default(), false, &mut out))
+        };
+        // Neither [DONE] nor why it ended, as a relay whose upstream failed may leave it.
+        let cut = "data: {\"choices\":[{\"delta\":{\"content\":\"写到一半\"}}]}\n\n";
+        assert!(matches!(round(cut), Err(Fail::Midway(m)) if m == wire::UNENDED));
+        // Why it ended is enough, and a null error in every piece is none.
+        let done = "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"好\"},\"finish_reason\":\"stop\"}]}\n\n";
+        assert!(round(done).is_ok_and(|r| !r.refused));
+        // The provider's moderation: as a refusal, with nothing of it kept as said.
+        let filtered = "data: {\"choices\":[{\"delta\":{\"content\":\"一半\"},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n";
+        assert!(round(filtered).is_ok_and(|r| r.refused && r.assistant["content"].is_null()));
+        // Zhipu's names for the two.
+        let sensitive = "data: {\"choices\":[{\"delta\":{\"content\":\"一半\"},\"finish_reason\":\"sensitive\"}]}\n\n";
+        assert!(round(sensitive).is_ok_and(|r| r.refused));
+        let broke = "data: {\"choices\":[{\"delta\":{\"content\":\"一半\"},\"finish_reason\":\"network_error\"}]}\n\n";
+        assert!(matches!(round(broke), Err(Fail::Midway(_))));
+        // [DONE] with no line break after it still ends it.
+        let last = "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\ndata: [DONE]";
+        assert!(round(last).is_ok());
+    }
+
+    #[test]
+    fn an_anthropic_stream_ends_by_its_stop_reason() {
+        let round = |body: String| {
+            let (port, _rx) = answer(move |_| http("200 OK", &body));
+            let mut ai = at(port, "");
+            ai.custom_providers[0].kind = "custom-anthropic".into();
+            let t = target(&ai, "test-local", true).unwrap();
+            let mut out = Speaker::default();
+            tauri::async_runtime::block_on(send(&t, &System::plain("s"), &[], Kit::default(), false, &mut out))
+        };
+        let event = |v: Value| format!("data: {v}\n\n");
+        let start = event(json!({ "type": "message_start", "message": { "usage": { "input_tokens": 3 } } }));
+        let text = event(json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }))
+            + &event(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "好" } }))
+            + &event(json!({ "type": "content_block_stop", "index": 0 }));
+        let stopped = event(json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 1 } }));
+        let done = event(json!({ "type": "message_stop" }));
+        assert!(round(format!("{start}{text}{stopped}{done}")).is_ok());
+        // A relay that leaves out message_stop: why it stopped is enough.
+        assert!(round(format!("{start}{text}{stopped}")).is_ok());
+        // Neither: cut off midway.
+        assert!(matches!(round(format!("{start}{text}")), Err(Fail::Midway(_))));
+        // A tool call whose block never ended has only part of its input.
+        let call = event(
+            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "t", "name": "x", "input": {} } }),
+        ) + &event(
+            json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{\"a\":" } }),
+        );
+        let tools = event(json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" } }));
+        assert!(matches!(round(format!("{start}{text}{call}{tools}{done}")), Err(Fail::Midway(_))));
     }
 
     #[test]

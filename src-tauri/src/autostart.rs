@@ -21,16 +21,28 @@ pub fn set(enable: bool) -> Result<(), String> {
     ok.then_some(()).ok_or_else(|| "写入注册表失败".into())
 }
 
-/// Re-point the entry at this executable if the app was moved or reinstalled.
+/// Re-point the entry at this executable if the app was moved or reinstalled: only when the
+/// one it points at is gone. Another copy run now and then (a release build tried out from its
+/// folder) leaves the installed one starting with Windows.
 pub fn refresh() {
     if !available() {
         return;
     }
     if let (Some(registered), Some(cmd)) = (imp::registered(), command()) {
-        if registered != cmd {
-            imp::register(&cmd);
+        if registered != cmd && !program_of(&registered).is_file() && !imp::register(&cmd) {
+            crate::log::error("point autostart at this copy: the registry wasn't written");
         }
     }
+}
+
+/// The program a Run entry starts: the command's first part, quoted or not.
+fn program_of(command: &str) -> std::path::PathBuf {
+    let command = command.trim();
+    let path = match command.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(rest),
+        None => command.split(' ').next().unwrap_or(command),
+    };
+    std::path::PathBuf::from(path)
 }
 
 #[cfg(windows)]
@@ -102,4 +114,19 @@ pub fn autostart_get() -> (bool, bool) {
 pub fn autostart_set(enable: bool) -> Result<bool, String> {
     set(enable).inspect_err(|e| crate::log::error(format_args!("change autostart: {e}")))?;
     Ok(enabled())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_program_of_a_run_entry() {
+        assert_eq!(
+            program_of(r#""C:\Program Files\Clawd Pet\clawd-pet.exe""#),
+            std::path::PathBuf::from(r"C:\Program Files\Clawd Pet\clawd-pet.exe")
+        );
+        assert_eq!(program_of(r#""C:\a b\x.exe" --flag"#), std::path::PathBuf::from(r"C:\a b\x.exe"));
+        assert_eq!(program_of(r"C:\x.exe --flag"), std::path::PathBuf::from(r"C:\x.exe"));
+    }
 }

@@ -1,7 +1,19 @@
 //! The notes and what is kept with them (`Store`, saved as state.json), and the changes made to
 //! them: by the chat's going over, by the user, by the pet's dreams.
 
-use super::*;
+use super::chat::ForChat;
+use super::events::day_number;
+use super::parse::{dream_steps, one_line, ops, plain, Op, Step};
+use super::{
+    ASKED_MAX, ASKS_MAX, ASK_DAYS, ASK_MAX, BEFORE_MAX, DREAM_EVERY, FRESH_MAX, KNOWS_FEW, PORTRAIT, PORTRAIT_MAX, QUESTIONS, RECENT_DAYS,
+    SAVER, SAVE_NOW, TOLD_LINES_MAX, TOLD_WHOLE, WHOLE_HARD_MAX, WHOLE_MAX,
+};
+use crate::ai;
+use crate::store;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -271,17 +283,29 @@ pub(super) struct Open {
 }
 
 impl Store {
-    /// Kept dirty if it doesn't go through (a virus scanner holding the file): the next
-    /// flush tries again.
+    /// To be written as soon as the store's lock is let go (`with`), not under it: the main
+    /// thread's commands wait for that lock.
     pub(super) fn save(&mut self) {
-        let Ok(text) = serde_json::to_string_pretty(&self.state) else { return };
-        self.dirty = store::write(&self.dir.join("state.json"), &text).is_err();
+        self.dirty = true;
+        SAVE_NOW.store(true, Ordering::SeqCst);
+    }
+
+    /// The text to write now, if anything changed, numbered under the store's lock
+    /// (`store::Saver`); it counts as written until `flush` says it wasn't.
+    pub(super) fn take_text(&mut self) -> Option<(PathBuf, u64, String)> {
+        if !self.dirty {
+            return None;
+        }
+        let text = serde_json::to_string_pretty(&self.state).ok()?;
+        self.dirty = false;
+        Some((self.dir.join("state.json"), SAVER.number(), text))
     }
 
     /// Turns the cards of the versions before notes into lines: rules into how the user wants
     /// things done, plans and how they are doing lately into one note of what is going on.
     /// What landed in the wrong note goes where it belongs when they are next put in order.
     pub(super) fn migrate(&mut self) {
+        self.forget_days_ahead();
         let cards = std::mem::take(&mut self.state.cards);
         if cards.is_empty() {
             return;
@@ -310,6 +334,23 @@ impl Store {
         self.state.changes += 1;
         self.dirty = true;
         self.save();
+    }
+
+    /// Days kept from a clock that was set ahead (before `event` turned them away): the
+    /// latest day seen, put in order, asked about, counted. Gone, as if never had: kept, they
+    /// would hold back the days known, the tidying and the asking until they came.
+    fn forget_days_ahead(&mut self) {
+        let ahead = |day: &String| day_number(day).is_some_and(|d| !crate::clock::not_ahead(d));
+        let st = &mut self.state;
+        for day in [&mut st.bond.last_day, &mut st.last_dream, &mut st.last_try, &mut st.follow_up.day, &mut st.wonder.day] {
+            if ahead(day) {
+                day.clear();
+                self.dirty = true;
+            }
+        }
+        let n = st.pending.len();
+        st.pending.retain(|d, _| !ahead(d));
+        self.dirty |= st.pending.len() < n;
     }
 
     pub(super) fn note(&self, path: &str) -> Option<&Note> {
@@ -435,15 +476,42 @@ impl Store {
             let part = ai::inner(if st.portrait.mine { "portraitMine" } else { "portrait" });
             out.push(ai::fill(part, &[("{日子}", &st.portrait.day), ("{画像}", &st.portrait.text)]));
         }
+        // The latest lines of a note, as many as are told of one; with a model that has tools,
+        // the rest are read with them.
+        let most = if whole { usize::MAX } else { TOLD_LINES_MAX };
         let in_full = |n: &Note| {
-            let more = if whole || n.before.is_empty() { String::new() } else { format!("，另有 {} 行以前的", n.before.len()) };
-            format!("{}{}{more}：\n{}", n.path, about(n), dated(&n.lines))
+            let earlier = n.lines.len().saturating_sub(most);
+            let mut more = String::new();
+            if earlier > 0 {
+                more += &format!("，另有 {earlier} 行更早的");
+            }
+            if !whole && !n.before.is_empty() {
+                more += &format!("，另有 {} 行以前的", n.before.len());
+            }
+            format!("{}{}{more}：\n{}", n.path, about(n), dated(&n.lines[earlier..]))
         };
         let first: Vec<&Note> = TOLD_WHOLE.iter().filter_map(|p| self.note(p)).collect();
         let others: Vec<&Note> = st.notes.iter().filter(|n| !TOLD_WHOLE.contains(&n.path.as_str())).collect();
+        let cut = first.iter().chain(&others).any(|n| n.lines.len() > most);
         let all: Vec<String> = first.iter().chain(&others).map(|n| in_full(n)).collect();
         let fits = whole || all.iter().map(|n| n.chars().count()).sum::<usize>() <= WHOLE_MAX;
-        if fits {
+        if whole {
+            // The request goes out with all of it every time: up to `WHOLE_HARD_MAX`. Who the
+            // user is and how they want things done first, each with room of its own (a third),
+            // then the rest in order; a note that doesn't fit is told by its latest lines.
+            let mut left = WHOLE_HARD_MAX;
+            let mut told = 0;
+            for (i, n) in first.iter().chain(&others).enumerate() {
+                let room = if i < first.len() { left.min(WHOLE_HARD_MAX / 3) } else { left };
+                let Some(text) = latest_within(n, room) else { break };
+                left = left.saturating_sub(text.chars().count());
+                out.push(text);
+                told += 1;
+            }
+            if told < first.len() + others.len() {
+                out.push(format!("（另有 {} 条笔记，太长没有列出）", first.len() + others.len() - told));
+            }
+        } else if fits {
             out.extend(all);
         } else {
             out.extend_from_slice(&all[..first.len()]);
@@ -462,7 +530,7 @@ impl Store {
             }
         }
         let text = if out.is_empty() { "（还什么都没记下）".into() } else { out.join("\n") };
-        (text, !fits || st.notes.iter().any(|n| !n.before.is_empty()))
+        (text, !fits || cut || st.notes.iter().any(|n| !n.before.is_empty()))
     }
 
     /// All the lines, numbered from 1, for a model to say what to change by number: the text,
@@ -801,6 +869,29 @@ impl Store {
     }
 }
 
+/// A note in full, as the chat is told it, or as many of its latest lines as come to no more
+/// than `room` characters, saying how many earlier ones there are. None if not even one fits.
+fn latest_within(n: &Note, room: usize) -> Option<String> {
+    let head = |earlier: usize| {
+        let more = if earlier > 0 { format!("，另有 {earlier} 行更早的") } else { String::new() };
+        format!("{}{}{more}：\n", n.path, about(n))
+    };
+    // From the latest back, each line with its line break.
+    let mut size = head(n.lines.len()).chars().count();
+    let mut kept = 0;
+    for line in n.lines.iter().rev() {
+        let one = dated(std::slice::from_ref(line)).chars().count() + 1;
+        if size + one > room {
+            break;
+        }
+        size += one;
+        kept += 1;
+    }
+    let earlier = n.lines.len() - kept;
+    // A note with no lines (only 以前 left) is its head alone, which has to fit as well.
+    (kept > 0 || (n.lines.is_empty() && size <= room)).then(|| format!("{}{}", head(earlier), dated(&n.lines[earlier..])))
+}
+
 /// What a note is about, after its name: "（…）", or nothing.
 pub(super) fn about(n: &Note) -> String {
     if n.about.is_empty() {
@@ -848,4 +939,355 @@ pub(super) fn put_before(note: &mut Note, line: Line) {
     note.before.push(line);
     let over = note.before.len().saturating_sub(BEFORE_MAX);
     note.before.drain(..over);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::testing::*;
+
+    #[test]
+    fn what_the_model_writes_changes_the_notes() {
+        let mut s = store_in("ops");
+        let text = "加 关于用户：在做独立游戏\n- 加 习惯/作息：常熬夜，提过一次\n说明 习惯/作息：几点睡、几点起\n加 别的：随便\n我们聊得很开心\n加 在忙/搬家：无";
+        assert_eq!(look_back(&mut s, text, TODAY), 3);
+        assert_eq!(notes(&s), ["关于用户: 在做独立游戏", "习惯/作息: 常熬夜，提过一次"]);
+        assert_eq!((s.state.notes[0].about.as_str(), s.state.notes[1].about.as_str()), ("用户是谁、做什么", "几点睡、几点起"));
+        // By number: 1 is the first line, 2 the next.
+        assert_eq!(look_back(&mut s, "改 2：常熬夜到两点\n加 习惯/作息：常熬夜到两点。\n加 关于用户：在做独立游戏", "2026-12-05"), 1);
+        assert_eq!(notes(&s)[1], "习惯/作息: 常熬夜到两点");
+        let was = &s.state.notes[1].before;
+        assert_eq!((was.len(), was[0].text.as_str(), was[0].day.as_str()), (1, "常熬夜，提过一次", TODAY));
+        // Forgetting first: what is said again in the same go stays; a note with nothing left goes.
+        assert_eq!(look_back(&mut s, "删 1\n加 关于用户：在做手机游戏\n删 2", TODAY), 3);
+        assert_eq!(notes(&s), ["关于用户: 在做手机游戏"]);
+        // Numbers that are no line, and lines changed since it looked, are left alone.
+        let (_, seen) = s.numbered(false);
+        s.state.notes[0].lines[0].text = "改过了".into();
+        assert_eq!(s.apply("改 1：别的\n删 1\n删 9\n改 0：x", &seen, TODAY, false), 0);
+        assert_eq!(notes(&s), ["关于用户: 改过了"]);
+        assert!(s.state.changes > 0 && s.state.fresh);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn the_chat_is_told_all_the_notes_while_they_are_few() {
+        let mut s = store_in("told");
+        assert_eq!(s.told(false), ("（还什么都没记下）".into(), false));
+        let noted = "加 习惯/作息：常熬夜\n说明 习惯/作息：几点睡\n加 偏好：回答先给结论\n加 关于用户：在做独立游戏";
+        look_back(&mut s, noted, "2026-12-01");
+        // Who they are and how they want things done first; each line with its day.
+        let all = "关于用户（用户是谁、做什么）：\n- 在做独立游戏（2026-12-01）\n偏好（用户希望你怎么说话、怎么做事）：\n\
+                   - 回答先给结论（2026-12-01）\n习惯/作息（几点睡）：\n- 常熬夜（2026-12-01）";
+        assert_eq!(s.told(false), (all.into(), false));
+        // What was so before is there to be read, for a model that can.
+        look_back(&mut s, "改 1：常熬夜到两点", "2026-12-02");
+        let (told, more) = s.told(false);
+        assert!(told.ends_with("习惯/作息（几点睡），另有 1 行以前的：\n- 常熬夜到两点（2026-12-02）") && more, "{told}");
+        assert!(!s.told(true).0.contains("以前的"));
+        // What it makes of the user goes before all of them.
+        s.state.portrait = Portrait { text: "在做独立游戏的人。".into(), day: "2026-12-02".into(), mine: false };
+        let told = s.told(false).0;
+        assert!(told.starts_with("你眼里的用户（2026-12-02 整理笔记时写的，和笔记不一样时以笔记为准）：\n在做独立游戏的人。\n关于用户"));
+        s.state.portrait.mine = true;
+        assert!(s.told(false).0.starts_with("你眼里的用户（用户自己写的）：\n在做独立游戏的人。\n关于用户"));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn what_the_chat_is_told_of_the_notes_has_a_limit() {
+        let mut s = store_in("toldlimit");
+        let many = |path: &str, n: usize| (0..n).map(|i| format!("加 {path}：第 {i} 件")).collect::<Vec<_>>().join("\n");
+        look_back(&mut s, &many("关于用户", TOLD_LINES_MAX + 5), TODAY);
+        // The latest of those told word for word, and the rest to read.
+        let (told, more) = s.told(false);
+        assert!(more && told.contains("，另有 5 行更早的：\n- 第 5 件（") && !told.contains("第 4 件"), "{told}");
+        // All of them for a model without tools, as far as a request can hold.
+        assert!(s.told(true).0.contains("- 第 0 件"));
+        for i in 0..60 {
+            let lines: Vec<String> = (0..30).map(|j| format!("加 习惯/杂{i}：{i}-{j}{}", "长".repeat(60))).collect();
+            look_back(&mut s, &lines.join("\n"), TODAY);
+        }
+        let whole = s.told(true).0;
+        assert!(whole.chars().count() <= WHOLE_HARD_MAX + 100 && whole.starts_with("关于用户"), "{}", whole.chars().count());
+        assert!(whole.ends_with("条笔记，太长没有列出）"), "{whole}");
+        // Who they are and their wishes, however long, both get told by their latest lines.
+        let long = |path: &str| (0..200).map(|i| format!("加 {path}：{i}{}", "长".repeat(90))).collect::<Vec<_>>().join("\n");
+        look_back(&mut s, &long("关于用户"), TODAY);
+        look_back(&mut s, &long("偏好"), TODAY);
+        let whole = s.told(true).0;
+        assert!(whole.chars().count() <= WHOLE_HARD_MAX + 100, "{}", whole.chars().count());
+        for path in ["关于用户（", "偏好（"] {
+            let note = &whole[whole.find(path).unwrap()..];
+            assert!(note.split_once('：').unwrap().0.contains("行更早的") && note.contains("- 199长"), "{whole}");
+        }
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn a_note_with_only_what_was_before_has_to_fit_too() {
+        let empty = Note { path: "在忙/搬家".into(), before: vec![Line::new("在找房子", TODAY)], ..Note::default() };
+        let head = latest_within(&empty, usize::MAX).unwrap();
+        assert_eq!(head, "在忙/搬家：\n");
+        assert_eq!(latest_within(&empty, head.chars().count()), Some(head.clone()));
+        assert_eq!(latest_within(&empty, head.chars().count() - 1), None);
+        // Near the limit, after a note that took almost all the room: no more is told than fits.
+        let mut s = store_in("toldempty");
+        let lines: Vec<String> = (0..400).map(|i| format!("加 习惯/杂：{i}{}", "长".repeat(40))).collect();
+        look_back(&mut s, &lines.join("\n"), TODAY);
+        for i in 0..20 {
+            s.state.notes.push(Note { path: format!("在忙/旧事{i}"), ..empty.clone() });
+        }
+        let whole = s.told(true).0;
+        assert!(whole.chars().count() <= WHOLE_HARD_MAX + 100, "{}", whole.chars().count());
+        assert!(whole.ends_with("条笔记，太长没有列出）"), "{whole}");
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn with_many_notes_the_chat_is_told_the_rest_by_name() {
+        let mut s = store_in("toldmany");
+        let many: Vec<String> = (0..50).map(|i| format!("加 习惯/杂：{i}{}", "长".repeat(90))).collect();
+        let noted = "加 关于用户：在做独立游戏\n加 偏好：回答先给结论\n加 习惯/作息：常熬夜\n说明 习惯/作息：几点睡\n";
+        look_back(&mut s, &(noted.to_owned() + &many.join("\n")), "2026-12-01");
+        let (_, seen) = s.numbered(true);
+        s.tidy("无", &seen, "2026-12-02").unwrap();
+        // Noted the day they were put in order, after it: new all the same.
+        look_back(&mut s, "加 人/妈妈：住在老家", "2026-12-02");
+        let (told, more) = s.told(false);
+        assert!(more && told.contains("- 在做独立游戏（2026-12-01）\n") && told.contains("- 回答先给结论（2026-12-01）\n"));
+        assert!(told.contains("- 习惯/作息（几点睡），1 行\n- 习惯/杂，50 行\n") && !told.contains("常熬夜"), "{told}");
+        // What was noted since the notes were last put in order, word for word.
+        assert!(told.ends_with("上次整理以后新记的：\n- [人/妈妈] 住在老家"), "{told}");
+        // Without tools to read them with, all of them.
+        let whole = s.told(true).0;
+        assert!(whole.contains("习惯/作息（几点睡）：\n- 常熬夜") && !whole.contains("memory_read") && !whole.contains("新记的"));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn old_cards_become_notes() {
+        let mut s = store_in("migrate");
+        let card = |kind: &str, text: &str, due: &str| OldCard { kind: kind.into(), text: text.into(), day: TODAY.into(), due: due.into() };
+        s.state.cards = vec![
+            card("rule", "要命令时：只给命令", ""),
+            card("about", "养了只猫", ""),
+            card("plan", "面试", "2026-12-08"),
+            card("recent", "在加班", ""),
+            card("us", "一起熬过夜", ""),
+        ];
+        s.migrate();
+        assert!(s.state.cards.is_empty());
+        assert_eq!(notes(&s), ["偏好: 要命令时：只给命令", "关于用户: 养了只猫", "在忙/近况: 12-08 面试 | 在加班", "我们: 一起熬过夜"]);
+        // The chat was told all of them already: none is new to it.
+        assert!(s.state.notes.iter().all(|n| !n.about.is_empty() && n.lines.iter().all(|l| l.day == TODAY && !l.fresh)));
+        // Written down as notes, and nothing of the cards.
+        written(&mut s);
+        let saved = std::fs::read_to_string(s.dir.join("state.json")).unwrap();
+        assert!(saved.contains("在加班") && !saved.contains("\"cards\""));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn what_a_change_deletes_is_marked_once_a_note() {
+        let mut s = store_in("dropmade");
+        look_back(&mut s, "加 习惯/吃：爱喝茶\n加 习惯/吃：不吃辣\n加 习惯/吃：爱吃甜", TODAY);
+        let (_, seen) = s.numbered(false);
+        let made = s.make_change("删 1 2", &seen, TODAY);
+        assert_eq!(made, Made { dropped: 2, notes: vec!["习惯/吃".into()], ..Made::default() });
+        assert_eq!(notes(&s), ["习惯/吃: 爱吃甜"]);
+        // Undone, and once it is, not again.
+        assert!(s.unchange());
+        assert!(!s.unchange());
+        assert_eq!(notes(&s), ["习惯/吃: 爱喝茶 | 不吃辣 | 爱吃甜"]);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn what_the_user_asks_for_in_the_settings_is_theirs() {
+        let mut s = store_in("change");
+        look_back(&mut s, "加 习惯/吃：爱喝茶\n加 习惯/吃：不吃辣", TODAY);
+        let (_, seen) = s.numbered(false);
+        let made = s.make_change("改 1：爱喝绿茶\n加 人/妈妈：住在老家\n说明 人/妈妈：妈妈的事", &seen, TODAY);
+        let strings = |l: &[&str]| l.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let (notes_made, lines_made) = (strings(&["习惯/吃", "人/妈妈"]), strings(&["爱喝绿茶", "住在老家"]));
+        assert_eq!(made, Made { added: 1, changed: 1, about: 1, notes: notes_made, lines: lines_made, ..Made::default() });
+        let lines: Vec<(&str, bool)> = s.state.notes.iter().flat_map(|n| n.lines.iter().map(|l| (l.text.as_str(), l.mine))).collect();
+        assert_eq!(lines, [("爱喝绿茶", true), ("不吃辣", false), ("住在老家", true)]);
+        // Misread, it can be undone, what it forgot too; but not what was asked since.
+        let ask = |text: &str, about: &str| Ask { text: text.into(), day: TODAY.into(), about: about.into() };
+        s.state.portrait.text = "爱喝茶的人。".into();
+        s.state.asks = vec![ask("还吃辣吗？", "不吃辣"), ask("妈妈好吗？", "住在老家")];
+        let before = s.state.notes.clone();
+        let (_, seen) = s.numbered(false);
+        assert_eq!(s.make_change("删 1\n删 2", &seen, TODAY).dropped, 2);
+        assert!(s.state.notes.len() == 1 && s.state.portrait.text.is_empty() && s.state.asks.len() == 1);
+        s.state.asks.clear();
+        s.state.asked = vec![ask("妈妈好吗？", "住在老家")];
+        let forgot = s.forgot;
+        assert!(s.unchange());
+        assert!(s.state.notes == before && s.state.portrait.text == "爱喝茶的人。" && s.forgot > forgot);
+        let asks: Vec<&str> = s.state.asks.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!((asks, s.state.asked.len()), (vec!["还吃辣吗？"], 1));
+        // Not once something else changed the notes since.
+        // (3 is what 1 said before, under 以前.)
+        let (_, seen) = s.numbered(false);
+        assert_eq!(s.make_change("删 4", &seen, TODAY).dropped, 1);
+        look_back(&mut s, "加 我们：一起熬过夜", TODAY);
+        assert!(!s.unchange());
+        assert_eq!(notes(&s), ["习惯/吃: 爱喝绿茶 | 不吃辣", "我们: 一起熬过夜"]);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn forgetting_a_line_forgets_all_that_is_kept_of_it() {
+        let mut s = store_in("forget");
+        let noted = "加 习惯/作息：常熬夜\n加 习惯/作息：午睡\n加 关于用户：在做独立游戏\n加 我们：一起修过 bug\n加 我们：一起熬过夜";
+        look_back(&mut s, noted, "2026-12-01");
+        look_back(&mut s, "改 1：常熬夜到一点", "2026-12-02");
+        // Moved to another note, then put together with a line there, and asked about.
+        let (_, seen) = s.numbered(true);
+        s.tidy("移 1 → 关于用户", &seen, "2026-12-03").unwrap();
+        let (_, seen) = s.numbered(true);
+        let text = "并 2 3：在做独立游戏，常熬夜到一点\n== 画像\n做游戏、常熬夜的人。\n问 3：最近还熬夜吗？\n问 2：游戏做得怎样？";
+        s.tidy(text, &seen, "2026-12-04").unwrap();
+        assert_eq!(s.topic("2026-12-05", false).as_deref(), Some("最近还熬夜吗？"));
+        assert_eq!(notes(&s)[1], "关于用户: 在做独立游戏，常熬夜到一点");
+        // Forgotten: what it said before goes, in the note it was moved from too, and so do
+        // what was asked about it, what is to be, and what was made of the user.
+        // Numbered with what is under 以前: 2 is "常熬夜", 3 the line it became part of.
+        let forgot = s.forgot;
+        assert_eq!(look_back(&mut s, "删 3", "2026-12-06"), 1);
+        assert_eq!(notes(&s), ["习惯/作息: 午睡", "我们: 一起修过 bug | 一起熬过夜"]);
+        // So a tidy asked for before it is not taken.
+        assert!(s.forgot > forgot);
+        let st = &s.state;
+        assert!(st.notes.iter().all(|n| n.before.is_empty()) && st.asks.is_empty() && st.asked.is_empty() && st.portrait.text.is_empty());
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn putting_lines_together_as_one_of_them_keeps_it() {
+        let mut s = store_in("merge");
+        look_back(&mut s, "加 习惯/作息：常熬夜\n加 习惯/作息：早上起不来\n加 习惯/作息：常熬夜到两点", "2026-12-01");
+        let (_, seen) = s.numbered(true);
+        s.tidy("并 1 3：常熬夜到两点", &seen, TODAY).unwrap();
+        assert_eq!(notes(&s), ["习惯/作息: 常熬夜到两点 | 早上起不来"]);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn days_from_a_clock_set_ahead_are_let_go() {
+        let mut s = store_in("ahead");
+        let st = &mut s.state;
+        (st.bond.last_day, st.last_dream, st.wonder.day) = ("2099-01-01".into(), "2099-01-01".into(), TODAY.into());
+        st.pending.insert("2099-01-01".into(), Day { rough: 1, ..Day::default() });
+        s.migrate();
+        let st = &s.state;
+        assert!(st.bond.last_day.is_empty() && st.last_dream.is_empty() && st.pending.is_empty() && s.dirty);
+        // A day that may be today somewhere stays.
+        assert_eq!(st.wonder.day, TODAY);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn counts_of_days_long_past_go() {
+        let mut s = store_in("expire");
+        s.state.pending.insert(TODAY.into(), Day { rough: 1, ..Day::default() });
+        s.expire("2026-12-18");
+        assert_eq!(s.state.pending.len(), 1);
+        s.expire("2026-12-19");
+        assert!(s.state.pending.is_empty());
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn it_asks_less_when_nobody_answers_and_stops_once_it_knows() {
+        let mut s = store_in("wonder");
+        let asked = |s: &mut Store, day: &str| s.topic(day, true).is_some();
+        assert!(asked(&mut s, "2026-12-01") && !asked(&mut s, "2026-12-03") && asked(&mut s, "2026-12-04"));
+        // Twice unanswered: twice as long; three times: two weeks.
+        assert!(!asked(&mut s, "2026-12-07") && asked(&mut s, "2026-12-10"));
+        assert!(!asked(&mut s, "2026-12-20") && asked(&mut s, "2026-12-24"));
+        let things: Vec<String> = (0..KNOWS_FEW).map(|i| format!("加 习惯/杂：第 {i} 件")).collect();
+        look_back(&mut s, &things.join("\n"), TODAY);
+        assert!(!asked(&mut s, "2027-01-30"));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn putting_notes_in_order_adds_nothing_new() {
+        let mut s = store_in("tidy");
+        let noted = "加 关于用户：在做独立游戏\n加 关于用户：用 Godot\n加 在忙/近况：12-01 面试\n加 在忙/近况：不吃香菜\n\
+                     加 在忙/搬家：月底搬家\n加 我们：一起熬过夜\n加 我们：一起修过 bug";
+        look_back(&mut s, noted, "2026-12-01");
+        let (_, seen) = s.numbered(true);
+        let text = "并 1 2：在用 Godot 做独立游戏\n旧 3\n移 4 → 习惯/吃\n== 画像\n在做独立游戏的人。\n问 5：搬家顺利吗？\n问 1：a\n问 2：b";
+        s.tidy(text, &seen, TODAY).unwrap();
+        let tidied = [
+            "关于用户: 在用 Godot 做独立游戏",
+            "在忙/近况: ",
+            "在忙/搬家: 月底搬家",
+            "我们: 一起熬过夜 | 一起修过 bug",
+            "习惯/吃: 不吃香菜",
+        ];
+        assert_eq!(notes(&s), tidied);
+        // Put away as over, its only line is kept under 以前, and the note with it.
+        let recent = s.note("在忙/近况").unwrap();
+        assert_eq!(recent.before.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["12-01 面试"]);
+        // Moved and put together, as noted on the day they were.
+        assert!(s.state.notes.iter().all(|n| n.lines.iter().all(|l| l.day == "2026-12-01")));
+        assert_eq!((s.state.portrait.text.as_str(), s.state.portrait.day.as_str()), ("在做独立游戏的人。", TODAY));
+        let asks: Vec<&str> = s.state.asks.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!(asks, ["搬家顺利吗？", "a"]);
+        // A line named twice is taken once; lines of different notes aren't put together; one
+        // changed meanwhile stays as it is now. What to ask is picked anew, not what was asked.
+        assert_eq!(s.topic("2026-12-05", false).as_deref(), Some("搬家顺利吗？"));
+        let (_, seen) = s.numbered(true);
+        s.state.notes[4].lines[0].text = "改过了".into();
+        s.tidy("并 1 2：x\n旧 1\n旧 5\n问 2：搬家顺利吗？\n问 3：熬夜还多吗？", &seen, TODAY).unwrap();
+        assert_eq!(notes(&s)[..4], tidied[..4]);
+        assert_eq!(notes(&s)[4], "习惯/吃: 改过了");
+        let asks: Vec<&str> = s.state.asks.iter().map(|a| a.text.as_str()).collect();
+        assert!(s.state.portrait.text == "在做独立游戏的人。" && asks == ["熬夜还多吗？"]);
+        // Most of it moved is a misunderstanding.
+        let (_, seen) = s.numbered(true);
+        let before = notes(&s);
+        assert!(s.tidy("旧 1\n旧 2\n移 3 → 习惯/玩", &seen, TODAY).is_err());
+        assert_eq!(notes(&s), before);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn notes_are_put_in_order_when_changed_or_every_few_days() {
+        let mut s = store_in("untidy");
+        assert!(!s.untidy(TODAY));
+        look_back(&mut s, "加 我们：一起熬过夜", "2026-12-01");
+        assert!(s.untidy(TODAY));
+        (s.state.changes, s.state.last_dream) = (0, "2026-12-03".into());
+        assert!(!s.untidy(TODAY) && !s.untidy("2026-12-05") && s.untidy("2026-12-06"));
+        s.state.changes = 1;
+        assert!(!s.untidy("2026-12-03") && s.untidy(TODAY));
+        // Turned down: not asked again the next day for nothing new.
+        (s.state.changes, s.state.last_dream, s.state.last_try) = (0, "2026-11-20".into(), TODAY.into());
+        assert!(!s.untidy("2026-12-05") && s.untidy("2026-12-07"));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn it_asks_what_it_picked_while_that_is_fresh() {
+        let mut s = store_in("asks");
+        let ask = |text: &str| Ask { text: text.into(), day: "2026-12-01".into(), about: text.into() };
+        s.state.asks = vec![ask("a"), ask("b"), ask("c")];
+        assert_eq!(s.topic("2026-12-02", false).as_deref(), Some("a"));
+        // A day apart; and a few days on, it is over.
+        assert_eq!(s.topic("2026-12-02", false), None);
+        assert_eq!(s.topic("2026-12-03", false).as_deref(), Some("b"));
+        assert_eq!(s.topic(TODAY, false), None);
+        assert!(s.state.asks.is_empty() && !s.state.wondered);
+        // Kept as asked, not to be picked again.
+        let asked: Vec<(&str, &str)> = s.state.asked.iter().map(|a| (a.about.as_str(), a.day.as_str())).collect();
+        assert_eq!(asked, [("a", "2026-12-02"), ("b", "2026-12-03")]);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
 }

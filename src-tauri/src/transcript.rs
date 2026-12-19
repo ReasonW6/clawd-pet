@@ -31,6 +31,8 @@ const TITLE_TAIL: u64 = 512 * 1024;
 const TITLE_HEAD: u64 = 64 * 1024;
 /// A session without a title yet is looked at again this often, on any event.
 const UNTITLED_RECHECK: Duration = Duration::from_secs(10);
+/// A title not read again in this long is forgotten (`title`).
+const TITLE_KEPT: Duration = Duration::from_secs(12 * 3600);
 /// How much of a reply's first line is passed on; the bubble cuts it shorter.
 const REPLY_CHARS: usize = 80;
 /// A transcript with no hook event and no write for this long is let go: its session
@@ -102,7 +104,11 @@ pub fn title(p: &Value) -> Option<String> {
         }
     }
     let t = read_title(path);
-    titles.locked().insert(k, (t.clone(), Instant::now()));
+    let mut titles = titles.locked();
+    // Sessions that ended without a SessionEnd (the desktop app quit, say) go once nothing
+    // was read of them for a long while: one that is still on reads its title again.
+    titles.retain(|_, (_, at)| at.elapsed() < TITLE_KEPT);
+    titles.insert(k, (t.clone(), Instant::now()));
     t
 }
 

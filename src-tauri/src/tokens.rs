@@ -61,6 +61,12 @@ struct Store {
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
+static SAVER: crate::store::Saver = crate::store::Saver::new();
+
+/// As the pet quits: waits for a write under way.
+pub fn settle() {
+    SAVER.settle();
+}
 
 pub fn load(path: PathBuf) {
     let kept = crate::store::load(&path);
@@ -72,18 +78,23 @@ pub fn load(path: PathBuf) {
 pub fn snapshot() -> Value {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 900) as u32;
     let from = now.saturating_sub(KEEP_DAYS * QUARTERS_A_DAY);
-    let mut store = STORE.locked();
-    let Some(s) = store.as_mut() else { return json!({ "slots": [] }) };
-    let read = s.kept.seen.read_all(&crate::hooks::claude_dir().join("projects"), from);
-    let counted = s.kept.take(from);
-    let forgot = s.kept.seen.forget(now.saturating_sub(RECENT_DAYS * QUARTERS_A_DAY));
-    if read || counted || forgot {
-        if let Ok(text) = serde_json::to_string(&s.kept) {
-            // Not written, it goes along with the next.
-            let _ = crate::store::write(&s.path, &text);
-        }
+    let (slots, job) = {
+        let mut store = STORE.locked();
+        let Some(s) = store.as_mut() else { return json!({ "slots": [] }) };
+        let read = s.kept.seen.read_all(&crate::hooks::claude_dir().join("projects"), from);
+        let counted = s.kept.take(from);
+        let forgot = s.kept.seen.forget(now.saturating_sub(RECENT_DAYS * QUARTERS_A_DAY));
+        let job = (read || counted || forgot)
+            .then(|| serde_json::to_string(&s.kept).ok())
+            .flatten()
+            .map(|text| (s.path.clone(), SAVER.number(), text));
+        let slots: Vec<Value> = s.kept.slots.iter().map(|(q, [new, written, read, back])| json!([q, new, written, read, back])).collect();
+        (slots, job)
+    };
+    // Not written, it goes along with the next (logged in `store::write`).
+    if let Some((path, n, text)) = job {
+        SAVER.write(n, &path, &text, || {});
     }
-    let slots: Vec<Value> = s.kept.slots.iter().map(|(q, [new, written, read, back])| json!([q, new, written, read, back])).collect();
     json!({ "slots": slots })
 }
 

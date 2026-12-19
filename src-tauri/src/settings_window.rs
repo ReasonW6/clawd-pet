@@ -29,7 +29,8 @@ pub fn show_settings(app: &AppHandle) {
     }
     let opening = Opening;
     // Webviews sharing a data folder must be started with the same browser arguments.
-    // The pet's (software rendering, no separate GPU process) save some 20 MB of memory.
+    // The pet's (software rendering, no separate GPU process) save some 64 MB of memory
+    // (window.md).
     let args = app.config().app.windows.iter().find(|w| w.label == "main").and_then(|w| w.additional_browser_args.clone());
     // Creating a window from an event handler on the main thread deadlocks on Windows.
     let app = app.clone();
@@ -47,9 +48,10 @@ pub fn show_settings(app: &AppHandle) {
             .min_inner_size(560.0, 480.0)
             // For "paste" in the page's own right-click menu; otherwise WebView2 asks first.
             .enable_clipboard_access()
-            // So only its own pages: no link followed by mistake may take it elsewhere, where
-            // another site could read the clipboard too.
-            .on_navigation(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"))
+            // Only its own pages, as every window (the "own-pages" plugin in main.rs): no link
+            // followed by mistake may take it elsewhere, where another site could read the
+            // clipboard too. A link asking for a new window goes to the browser.
+            .on_new_window(crate::shell::no_new_window)
             .center()
             .build()
             .or_log("open the settings");

@@ -129,7 +129,7 @@ impl Going {
             return Err(BLIND.into());
         }
         if self.shots >= MAX_SHOTS {
-            return Err("这一轮已经看过屏幕了，直接回答吧".into());
+            return Err("这一轮已经看过屏幕了，不能再看".into());
         }
         self.shots += 1;
         // Nothing opens a link after this in the turn.
@@ -154,7 +154,7 @@ impl Going {
     /// `SETTING_TOOL`: one of the pet's settings, on the user's word.
     fn change_setting(&mut self, job: &Job<'_>, input: &Value) -> Result<Output, String> {
         if self.settings >= MAX_SETTINGS {
-            return Err("这一轮已经改了好几项了，接着回复吧".into());
+            return Err("这一轮已经改了好几项设置，不能再改".into());
         }
         let said = match crate::state::change_setting(job.app, input["key"].as_str().unwrap_or(""), &input["value"])? {
             Some(said) => said,
@@ -168,7 +168,7 @@ impl Going {
     /// `FILE_TOOL`: a file that the user gave the chat, or one in a folder they gave it.
     async fn read_file(&mut self, job: &Job<'_>, input: &Value, sees: bool) -> Result<Output, String> {
         if self.read + files::PICTURE_CHARS > files::TURN_CHARS {
-            return Err("这一轮读得够多了，用读到的回答吧".into());
+            return Err("这一轮读的文件已经够多了，不能再读".into());
         }
         let path = input["path"].as_str().unwrap_or("").trim().to_owned();
         if path.is_empty() {
@@ -275,10 +275,10 @@ impl Going {
             return Err("搜索词是空的，写上要搜什么再搜".into());
         }
         if self.calls_left(job) == 0 {
-            return Err("这一轮已经查了好几次了，用查到的回答吧".into());
+            return Err("这一轮已经查了好几次了，不能再查".into());
         }
         if ask.deep() && self.web.deeps >= MAX_DEEP {
-            return Err(format!("这一轮已经用了 {MAX_DEEP} 次 deep 了，换 auto 搜，或者用查到的回答吧"));
+            return Err(format!("这一轮已经用了 {MAX_DEEP} 次 deep，deep 不能再用了，auto 还能用"));
         }
         if !room {
             return Err(ENOUGH.into());
@@ -319,7 +319,7 @@ impl Going {
         // Which limit it is, for saying so.
         let full = if pages as usize == most { "能读的页数" } else { "能查的次数" };
         if most == 0 {
-            return Err(format!("{note}这一轮{full}用完了，用查到的回答吧"));
+            return Err(format!("{note}这一轮{full}用完了"));
         }
         if !room {
             return Err(format!("{note}{ENOUGH}"));

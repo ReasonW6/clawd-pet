@@ -20,6 +20,9 @@ const FULL: usize = 30_000;
 /// Searches a model may make in one request, where the provider takes a limit.
 const MAX_SEARCHES: u32 = 3;
 
+/// What a stream that ended without saying so comes to (`Fail::Midway`, tried again).
+pub(super) const UNENDED: &str = "回复写到一半连接就断了";
+
 async fn post(t: &Target, path: &str, body: &Value, beta: Option<&str>) -> Result<reqwest::Response, Fail> {
     let url = t.url(path);
     let mut rb = t.authed(client(&url).post(&url)).header("content-type", "application/json");
@@ -42,21 +45,27 @@ async fn each_event(
     mut on_data: impl FnMut(&str) -> Result<bool, Fail>,
 ) -> Result<(), Fail> {
     let mut buf: Vec<u8> = Vec::new();
+    let mut line = |line: &[u8]| {
+        let line = String::from_utf8_lossy(line);
+        match line.trim_end().strip_prefix("data:") {
+            Some(data) => on_data(data.trim_start()),
+            None => Ok(false),
+        }
+    };
     while let Some(chunk) = resp.chunk().await.map_err(net)? {
         if !live() {
             return Err(Fail::Stopped);
         }
         buf.extend_from_slice(&chunk);
         while let Some(end) = buf.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = buf.drain(..=end).collect();
-            let line = String::from_utf8_lossy(&line);
-            if let Some(data) = line.trim_end().strip_prefix("data:") {
-                if on_data(data.trim_start())? {
-                    return Ok(());
-                }
+            let this: Vec<u8> = buf.drain(..=end).collect();
+            if line(&this)? {
+                return Ok(());
             }
         }
     }
+    // The last line, if the stream ended without a line break after it ("data: [DONE]").
+    line(&buf)?;
     Ok(())
 }
 
@@ -193,20 +202,33 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
     let mut used = Value::Null;
     // Whether the reply was cut off, and (true) it is known that the chat left no room.
     let mut cut = None;
+    // The provider's moderation stopped it.
+    let mut filtered = false;
+    // The stream said it was over, by `[DONE]` or why the reply ended: one that just stops
+    // (a relay whose upstream failed may well end it cleanly) is cut off midway.
+    let mut ended = false;
     let read = each_event(out.live(), resp, |data| {
         if data == "[DONE]" {
+            ended = true;
             return Ok(true);
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
-        match v["choices"][0]["finish_reason"].as_str() {
+        let finish = v["choices"][0]["finish_reason"].as_str();
+        // Zhipu's for the model cut off on its side: as if the stream had just stopped.
+        ended |= finish.is_some_and(|f| !f.is_empty() && f != "network_error");
+        match finish {
             Some("length") => cut = Some(false),
             // Zhipu's.
             Some("model_context_window_exceeded") => cut = Some(true),
+            // Zhipu calls its moderation this.
+            Some("content_filter" | "sensitive") => filtered = true,
             _ => {}
         }
-        // OpenRouter may put one beside the piece of the reply instead.
-        if let Some(e) = v.get("error").or_else(|| v["choices"][0].get("error").filter(|e| !e.is_null())) {
-            return Err(in_stream(e));
+        // OpenRouter may put one beside the piece of the reply instead; some put a null one
+        // in every piece.
+        let error = |v: &Value| v.get("error").filter(|e| !e.is_null()).cloned();
+        if let Some(e) = error(&v).or_else(|| error(&v["choices"][0])) {
+            return Err(in_stream(&e));
         }
         // At the end, or so far in every piece.
         if v["usage"].is_object() {
@@ -263,6 +285,15 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
         let wrote = text.chars().count() + reasoning.chars().count();
         let chat: usize = msgs.iter().filter_map(|m| m["content"].as_str()).map(|s| s.chars().count()).sum();
         return Err(Fail::Cut(full || (wrote < BRIEF && chat > FULL)));
+    }
+    if !ended {
+        return Err(Fail::Midway(UNENDED.into()));
+    }
+    // As a refusal in Anthropic's format: what came before it isn't kept as said, and no tool
+    // half called runs.
+    if filtered {
+        let assistant = json!({ "role": "assistant", "content": Value::Null });
+        return Ok(Round { calls: Vec::new(), assistant, wrote: out.wrote, refused: true, paused: false });
     }
 
     for (i, c) in calls.iter_mut().enumerate() {
@@ -488,12 +519,17 @@ async fn anthropic_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, 
     let mut partial: Vec<String> = Vec::new();
     let mut stop = String::new();
     let mut used = json!({});
+    // As in OpenAI's format: a stream that just stops is cut off midway.
+    let mut ended = false;
+    // Blocks whose end came: a tool call before that has only part of its input.
+    let mut whole: Vec<bool> = Vec::new();
     let read = each_event(out.live(), resp, |data| {
         let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
         let i = v["index"].as_u64().unwrap_or(0) as usize;
         if blocks.len() <= i {
             blocks.resize(i + 1, Value::Null);
             partial.resize(i + 1, String::new());
+            whole.resize(i + 1, false);
         }
         match v["type"].as_str().unwrap_or("") {
             "content_block_start" => {
@@ -525,6 +561,7 @@ async fn anthropic_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, 
                 }
             }
             "content_block_stop" => {
+                whole[i] = true;
                 if !partial[i].is_empty() {
                     blocks[i]["input"] = serde_json::from_str(&partial[i]).unwrap_or_else(|_| json!({}));
                 }
@@ -542,7 +579,10 @@ async fn anthropic_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, 
                     stop = s.to_owned();
                 }
             }
-            "message_stop" => return Ok(true),
+            "message_stop" => {
+                ended = true;
+                return Ok(true);
+            }
             "error" => {
                 let e = &v["error"];
                 return Err(in_stream(e));
@@ -557,6 +597,10 @@ async fn anthropic_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, 
     read?;
     if stop == "max_tokens" || stop == "model_context_window_exceeded" {
         return Err(Fail::Cut(stop != "max_tokens"));
+    }
+    // Why it stopped is enough, as in OpenAI's format: a relay may not pass `message_stop` on.
+    if !(ended || !stop.is_empty()) || blocks.iter().zip(&whole).any(|(b, &done)| b["type"] == "tool_use" && !done) {
+        return Err(Fail::Midway(UNENDED.into()));
     }
     blocks.retain(|b| !b.is_null());
     let refused = stop == "refusal";

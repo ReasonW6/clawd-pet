@@ -129,6 +129,15 @@ pub fn key_address(ai: &AiConfig, provider: &str) -> Option<String> {
     (!own.is_empty() || !p.base_url.is_empty()).then(|| own.to_string())
 }
 
+/// Whether `provider`'s saved key may go where its requests go now: the address set when it
+/// was filled in is still the one.
+pub fn key_goes(ai: &AiConfig, provider: &str) -> bool {
+    match (crate::secrets::bound(provider), key_address(ai, provider)) {
+        (Some(b), Some(now)) => crate::secrets::may_go(&b, &now),
+        _ => false,
+    }
+}
+
 /// The address requests for `provider` go to: the one set for it, or the provider's
 /// own; empty for none.
 fn base_for(ai: &AiConfig, provider: &str) -> Option<String> {
@@ -175,15 +184,15 @@ fn target_with(ai: &AiConfig, provider: &str, need_model: bool, key: String) -> 
     if !key.is_empty() {
         // Shown with the address it would go to now, which the user should look at
         // before typing the key in again: something else may have changed it.
-        match (crate::secrets::bound(provider), key_address(ai, provider)) {
-            (Some(b), Some(now)) if crate::secrets::may_go(&b, &now) => {}
-            (Some(_), _) => {
+        match crate::secrets::bound(provider) {
+            Some(_) if key_goes(ai, provider) => {}
+            Some(_) => {
                 return Err(format!(
                     "API 地址改过了，现在是 {base}。密钥只发给填它时的那个地址：确认这个地址没问题，再在设置里把密钥重新填一次吧～"
                 ))
             }
             // Nothing to tell where it may go, so it goes nowhere until it's typed in again.
-            (None, _) => {
+            None => {
                 return Err(format!("这个密钥还没记下能发去哪个地址。现在的 API 地址是 {base}：确认没问题，再在设置里把密钥重新填一次吧～"))
             }
         }

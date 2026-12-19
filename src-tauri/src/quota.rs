@@ -35,6 +35,8 @@ const ORIGINAL: &str = "statusline-original.json";
 /// The same numbers again are written only once they are this much newer than the ones
 /// written (ms): a restart would otherwise take numbers just confirmed for stale ones.
 const RESAVE_MS: i64 = 10 * 60 * 1000;
+/// The same numbers are told to the page again after this long.
+const RETELL_MS: i64 = 60 * 1000;
 
 /// One window from the terminal: percentage used, and when it starts over (epoch s).
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -69,6 +71,9 @@ pub struct Quota {
     /// When the terminal's numbers in quota.json are from.
     #[serde(skip)]
     saved_t: i64,
+    /// When the terminal's numbers the page has are from.
+    #[serde(skip)]
+    told_t: i64,
 }
 
 struct State {
@@ -87,7 +92,7 @@ static STATE: OnceLock<State> = OnceLock::new();
 pub fn init(app: AppHandle, dir: PathBuf) {
     let cli: Option<Cli> = crate::store::load(&dir.join(CLI_FILE));
     let saved_t = cli.as_ref().map_or(0, |c| c.t);
-    let quota = Quota { desktop: read_desktop(), cli, saved_t };
+    let quota = Quota { desktop: read_desktop(), cli, saved_t, told_t: saved_t };
     let watcher = notify::recommended_watcher(|res: notify::Result<notify::Event>| {
         let Ok(e) = res else { return };
         if e.paths.iter().any(|p| p.file_name().is_some_and(|n| n == DESKTOP_FILE)) {
@@ -121,7 +126,7 @@ fn parents() -> (Option<PathBuf>, Option<PathBuf>) {
 /// What to watch now (not recursively): each data folder there is, and where a new one
 /// would appear. Before `Claude-Data` itself is there, LocalAppData, for it to appear in.
 fn watch_list() -> HashSet<PathBuf> {
-    let mut list: HashSet<PathBuf> = desktop_roots().into_iter().filter(|r| r.is_dir()).collect();
+    let mut list: HashSet<PathBuf> = crate::desktop_sessions::data_roots().into_iter().filter(|r| r.is_dir()).collect();
     let (data, roaming) = parents();
     if let Some(data) = data {
         match data.parent() {
@@ -191,8 +196,14 @@ pub fn reported(input: &Value) {
     if (!same || cli.t - q.saved_t >= RESAVE_MS) && save(&st.dir.join(CLI_FILE), &cli) {
         q.saved_t = cli.t;
     }
+    // The page hears of the same numbers again only now and then, for how old they are
+    // (they look out of date after `QUOTA_STALE_MS` in quota.js, 40 minutes).
+    let tell = !same || cli.t - q.told_t >= RETELL_MS;
     q.cli = Some(cli);
-    st.app.emit_to("main", "quota", &*q).or_log("emit quota");
+    if tell {
+        q.told_t = q.cli.as_ref().map_or(0, |c| c.t);
+        st.app.emit_to("main", "quota", &*q).or_log("emit quota");
+    }
 }
 
 fn now_ms() -> i64 {
@@ -219,24 +230,9 @@ fn from_status(v: &Value, t: i64) -> Option<Cli> {
     (five.is_some() || week.is_some()).then_some(Cli { t, five, week })
 }
 
-/// The desktop app's data folder: `Claude-Data\<package>` under LocalAppData for the
-/// Store build, `%APPDATA%\Claude` otherwise (as in desktop_sessions.rs).
-fn desktop_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        if let Ok(entries) = std::fs::read_dir(PathBuf::from(local).join("Claude-Data")) {
-            roots.extend(entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
-        }
-    }
-    if let Some(roaming) = std::env::var_os("APPDATA") {
-        roots.push(PathBuf::from(roaming).join("Claude"));
-    }
-    roots
-}
-
 /// The newest sample of any install.
 fn read_desktop() -> Option<Desktop> {
-    desktop_roots()
+    crate::desktop_sessions::data_roots()
         .iter()
         .filter_map(|r| std::fs::read_to_string(r.join(DESKTOP_FILE)).ok())
         .filter_map(|s| last_sample(&s))

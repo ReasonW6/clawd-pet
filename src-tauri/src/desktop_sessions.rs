@@ -50,7 +50,7 @@ static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 
 /// The session `id` (as the hooks report it) was started from, if any.
 pub fn parent(id: &str) -> Option<Parent> {
-    if !is_uuid(id) {
+    if !is_session_id(id) {
         return None;
     }
     let mut st = STATE.get_or_init(Default::default).locked();
@@ -107,7 +107,7 @@ fn look_up(st: &mut State, id: &str) -> Known {
     };
     let Some(v) = read_json(&record) else { return Known::Missing };
     let Some(from) = v["spawnedFrom"]["sessionId"].as_str() else { return Known::TopLevel };
-    let from_ok = from.strip_prefix("local_").is_some_and(is_uuid);
+    let from_ok = from.strip_prefix("local_").is_some_and(is_session_id);
     let parent_record = record.with_file_name(format!("{from}.json"));
     let Some(p) = from_ok.then(|| read_json(&parent_record)).flatten() else { return Known::TopLevel };
     let text = |k: &str| p[k].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
@@ -138,9 +138,9 @@ fn index(dirs: &[PathBuf]) -> HashMap<String, PathBuf> {
     out
 }
 
-/// `claude-code-sessions\<account>\<org>` in the app's data folder: `Claude-Data\<package>`
-/// under LocalAppData for the Store build, `%APPDATA%\Claude` otherwise.
-fn record_dirs() -> Vec<PathBuf> {
+/// The desktop app's data folders: `Claude-Data\<package>` under LocalAppData for the Store
+/// build, `%APPDATA%\Claude` otherwise (whether or not it is there). quota.rs reads them too.
+pub fn data_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         roots.extend(subdirs(&PathBuf::from(local).join("Claude-Data")));
@@ -148,7 +148,12 @@ fn record_dirs() -> Vec<PathBuf> {
     if let Some(roaming) = std::env::var_os("APPDATA") {
         roots.push(PathBuf::from(roaming).join("Claude"));
     }
-    roots.iter().flat_map(|r| subdirs(&r.join("claude-code-sessions"))).flat_map(|account| subdirs(&account)).collect()
+    roots
+}
+
+/// `claude-code-sessions\<account>\<org>` in the app's data folders.
+fn record_dirs() -> Vec<PathBuf> {
+    data_roots().iter().flat_map(|r| subdirs(&r.join("claude-code-sessions"))).flat_map(|account| subdirs(&account)).collect()
 }
 
 fn subdirs(dir: &Path) -> Vec<PathBuf> {
@@ -164,11 +169,13 @@ fn head_id(path: &Path) -> Option<String> {
     let head = String::from_utf8_lossy(&head);
     let rest = &head[head.find(KEY)? + KEY.len()..];
     let id = &rest[..rest.find('"')?];
-    is_uuid(id).then(|| id.to_string())
+    is_session_id(id).then(|| id.to_string())
 }
 
-fn is_uuid(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+/// A session id as Claude Code and the desktop app make them (a UUID, 8-4-4-4-12 hex digits),
+/// not just anything an event or a file says: it goes into file names.
+pub fn is_session_id(s: &str) -> bool {
+    s.len() == 36 && s.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
 }
 
 fn read_json(path: &Path) -> Option<Value> {

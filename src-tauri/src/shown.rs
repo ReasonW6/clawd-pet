@@ -34,8 +34,12 @@ pub fn toggle_visible(app: &AppHandle) {
 }
 
 /// The page stops drawing while the pet is hidden; the webview wouldn't by itself.
+/// Shown again, the cursor loop looks at once (it naps while the pet is hidden).
 pub fn tell_shown(app: &AppHandle, shown: bool) {
     app.emit("shown", shown).or_log("emit shown");
+    if shown {
+        crate::cursor::wake();
+    }
 }
 
 /// Hides the pet while a full-screen game or video has its monitor, and brings it

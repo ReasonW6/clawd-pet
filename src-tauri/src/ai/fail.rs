@@ -315,10 +315,11 @@ pub fn refuses_tools(f: &Fail, model: &str) -> bool {
 /// A model the provider's web search isn't there for (or an account it isn't turned on
 /// for) turns the request down, naming the search. Only that: a request turned down
 /// for anything else mentioning "tools" or "web" would otherwise cost the search until
-/// the pet restarts, and the model would be told it can't go online.
+/// the pet restarts, and the model would be told it can't go online. One too long for the
+/// model may count the search's results in.
 pub fn rejects_search(f: &Fail, model: &str) -> bool {
     match f {
-        Fail::Status(code, msg) if turned_down(*code) && !about_reasoning(f, model) => {
+        Fail::Status(code, msg) if turned_down(*code) && !about_reasoning(f, model) && !too_long(f) => {
             let m = msg.to_lowercase();
             ["search", "联网", "搜索"].iter().any(|w| m.contains(w))
         }
@@ -406,8 +407,10 @@ mod tests {
             "The decoder prompt (length 17772) is longer than the maximum model length of 16384.",
             "Total tokens of image and text exceed max message tokens.",
             "Prompt 超长",
+            "context length exceeded: 140000 tokens, of which web_search results 90000",
         ] {
             assert!(too_long(&status(msg)), "{msg}");
+            assert!(!rejects_search(&status(msg), "m"), "{msg}");
             assert!(!refuses_tools(&status(msg), "m") && !rejects_images(&status(msg)), "{msg}");
         }
         assert!(too_long(&Fail::Status(413, String::new())));

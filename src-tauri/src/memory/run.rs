@@ -1,7 +1,17 @@
 //! Asking the model: going over a chat (`reflect`), a change in the user's words (`change`),
 //! and dreaming (`dream`).
 
-use super::*;
+use super::events::known;
+use super::notes::{Made, Store};
+use super::parse::understood;
+use super::{cfg, changed, on, with, Hold, Running, DREAMING, FORGETS, MANUAL, OPEN};
+use crate::ai;
+use crate::config::Config;
+use crate::lock::Locked;
+use crate::log::OrLog;
+use serde::Deserialize;
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter};
 
 // ---------------------------------------------------------------- going over a chat
 
@@ -31,6 +41,53 @@ fn private_rule(cfg: &Config) -> &'static str {
 }
 
 const REFUSED_LOOK_BACK: &str = "模型不肯回顾这次聊天";
+
+/// What a request to the model is checked against once it comes back, as it was when the
+/// request went out: the times everything was forgotten (`FORGETS`), and lines were
+/// (`Store::forgot`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Forgot {
+    pub all: u64,
+    pub lines: u64,
+}
+
+impl Forgot {
+    /// Now: under the store's lock, so that nothing is forgotten between this and what is read.
+    pub(super) fn now(s: &Store) -> Self {
+        Forgot { all: FORGETS.load(Ordering::SeqCst), lines: s.forgot }
+    }
+}
+
+/// Why what a request brought back is not written.
+#[derive(Debug, PartialEq)]
+pub(super) enum Stale {
+    /// Memory was turned off meanwhile.
+    Off,
+    /// Everything was forgotten meanwhile.
+    AllForgotten,
+    /// A line was forgotten meanwhile: what the reply makes of the user may tell of it.
+    LineForgotten,
+}
+
+/// Whether what a request that went out at `sent` brings back may be written `now`, memory
+/// being `on`. `lines`: what it brings is more than changes to lines by number, which a line
+/// forgotten since leaves alone in any case (`Store::apply`): what it makes of the user, and
+/// what to ask about (`tidy`).
+///
+/// Known gap: a look back also adds lines, by their text, not by number. A line the user
+/// deleted on the settings page while one was on its way may come back with it, as it could
+/// before.
+pub(super) fn may_write(on: bool, sent: Forgot, now: Forgot, lines: bool) -> Result<(), Stale> {
+    if !on {
+        Err(Stale::Off)
+    } else if now.all != sent.all {
+        Err(Stale::AllForgotten)
+    } else if lines && now.lines != sent.lines {
+        Err(Stale::LineForgotten)
+    } else {
+        Ok(())
+    }
+}
 
 /// Chat number `chat` closed on `day`: it is gone over once for what to remember. Where it
 /// left off, as `last` (its latest turn) went out, with `history` (the chat as it was sent
@@ -64,7 +121,10 @@ pub async fn reflect(app: AppHandle, chat: u64, history: Vec<ai::Turn>, log: Cha
                 return;
             }
         }
-        let Some((listing, seen)) = with(|s| s.numbered(false)) else { return };
+        let Some(((listing, seen), sent)) = with(|s| (s.numbered(false), Forgot::now(s))) else { return };
+        if sent.all != forgets {
+            return;
+        }
         let ask = ai::fill(ai::inner("reflect"), &[("{私事}", private_rule(&config)), ("{笔记}", &listing)]);
         let system = ai::fill(ai::inner("reflectAlone"), &[("{日期}", &log.today), ("{回顾}", &ask)]);
         let answer = match &last {
@@ -87,7 +147,7 @@ pub async fn reflect(app: AppHandle, chat: u64, history: Vec<ai::Turn>, log: Cha
             Ok(text) => {
                 // Under the store's lock, as forgetting is.
                 with(|s| {
-                    if FORGETS.load(Ordering::SeqCst) == forgets {
+                    if may_write(on(&cfg()), sent, Forgot::now(s), false).is_ok() {
                         s.state.last_error.clear();
                         s.apply(&text, &seen, &day, false);
                         s.save();
@@ -117,9 +177,8 @@ pub async fn change(app: AppHandle, text: String, open: Option<String>, today: S
     if text.is_empty() {
         return Ok(Made::default());
     }
-    let forgets = FORGETS.load(Ordering::SeqCst);
     let _running = Running::new();
-    let Some((listing, seen)) = with(|s| s.numbered(false)) else { return Err("记忆还没读进来".into()) };
+    let Some(((listing, seen), sent)) = with(|s| (s.numbered(false), Forgot::now(s))) else { return Err("记忆还没读进来".into()) };
     let open = open.as_deref().unwrap_or("全部笔记");
     let system = ai::fill(ai::inner("change"), &[("{日期}", &today), ("{打开的}", open), ("{笔记}", &listing)]);
     let reply = ai::complete(&config.ai, &system, text, "模型不肯照这句话改记忆").await?;
@@ -128,11 +187,10 @@ pub async fn change(app: AppHandle, text: String, open: Option<String>, today: S
     }
     // Under the store's lock, as forgetting is.
     let made = with(|s| {
-        if !on(&cfg()) {
-            return Err("记忆关掉了，这次没改".to_owned());
-        }
-        if FORGETS.load(Ordering::SeqCst) != forgets {
-            return Err("期间全部忘掉了，这次没改".to_owned());
+        match may_write(on(&cfg()), sent, Forgot::now(s), false) {
+            Err(Stale::Off) => return Err("记忆关掉了，这次没改".to_owned()),
+            Err(_) => return Err("期间全部忘掉了，这次没改".to_owned()),
+            Ok(()) => {}
         }
         let made = s.make_change(&reply, &seen, &day);
         s.save();
@@ -255,13 +313,12 @@ pub async fn dream(app: AppHandle, day: String, why: Why) {
     }
     let _running = Running::new();
     let manual = if why == Why::Manual {
-        if MANUAL.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        Some(Manual)
+        let Some(hold) = Hold::take(&MANUAL) else { return };
+        Some(hold)
     } else {
         None
     };
+    let Some(_dreaming) = Hold::take(&DREAMING) else { return };
     let (fresh, ask) = with(|s| {
         s.expire(&day);
         let ask = match why {
@@ -293,10 +350,9 @@ pub async fn dream(app: AppHandle, day: String, why: Why) {
 /// again. Then what to ask about in the days to come, and what it makes of the user, unless
 /// they wrote that.
 pub(super) async fn tidy(config: &Config, day: &str) -> Result<(), String> {
-    let forgets = FORGETS.load(Ordering::SeqCst);
-    let Some((listing, seen, portrait, days, forgot)) = with(|s| {
+    let Some((listing, seen, portrait, days, sent)) = with(|s| {
         let (listing, seen) = s.numbered(true);
-        (listing, seen, s.state.portrait.clone(), known(&s.state.bond, day), s.forgot)
+        (listing, seen, s.state.portrait.clone(), known(&s.state.bond, day), Forgot::now(s))
     }) else {
         return Err(String::new());
     };
@@ -304,14 +360,10 @@ pub(super) async fn tidy(config: &Config, day: &str) -> Result<(), String> {
     let write = if portrait.mine { String::new() } else { ai::fill(ai::inner("dreamPortrait"), &[("{上次}", last)]) };
     let system = ai::fill(ai::inner("dream"), &[("{日期}", day), ("{天数}", &days.to_string()), ("{画像}", &write)]);
     let text = ai::complete(&config.ai, &system, &listing, "模型不肯做这次整理").await?;
-    // Turned off meanwhile.
-    if !on(&cfg()) {
-        return Err(String::new());
-    }
     with(|s| {
-        // Something forgotten meanwhile: what it made of the user and would ask about may tell
-        // of it. Asked again later, as that is a change.
-        if FORGETS.load(Ordering::SeqCst) != forgets || s.forgot != forgot {
+        // Turned off, or something forgotten meanwhile: what it made of the user and would ask
+        // about may tell of it. Asked again later, as that is a change.
+        if may_write(on(&cfg()), sent, Forgot::now(s), true).is_err() {
             return Err(String::new());
         }
         // Not asked again until something else changes or a few days pass, either way.
@@ -327,4 +379,45 @@ pub(super) async fn tidy(config: &Config, day: &str) -> Result<(), String> {
         Ok(())
     })
     .unwrap_or(Err(String::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_comes_back_is_written_only_if_nothing_was_forgotten_meanwhile() {
+        let sent = Forgot { all: 2, lines: 5 };
+        assert_eq!(may_write(true, sent, sent, true), Ok(()));
+        assert_eq!(may_write(false, sent, sent, false), Err(Stale::Off));
+        // Everything forgotten, whatever it brings.
+        for lines in [false, true] {
+            assert_eq!(may_write(true, sent, Forgot { all: 3, lines: 0 }, lines), Err(Stale::AllForgotten));
+        }
+        // A line forgotten: changes by number leave it alone; what is made of the user may tell
+        // of it.
+        let one_less = Forgot { lines: 6, ..sent };
+        assert_eq!(may_write(true, sent, one_less, false), Ok(()));
+        assert_eq!(may_write(true, sent, one_less, true), Err(Stale::LineForgotten));
+    }
+
+    #[test]
+    fn a_long_text_is_gone_over_by_its_ends() {
+        let turn = |role: &str, text: String| ai::Turn { role: role.into(), text, ..Default::default() };
+        let log = |turns| ChatLog { turns, private: false, opener: "在忙啥？".into(), today: String::new() };
+        let long = format!("帮我看看这段日志：{}最后报错了", "行".repeat(50_000));
+        let text = chat_text(&log(vec![turn("user", long), turn("assistant", "屏幕上写着密码".into()), turn("user", "谢谢".into())]));
+        assert!(
+            text.starts_with("你（先开的口）：在忙啥？\n用户：帮我看看这段日志")
+                && text.contains("最后报错了")
+                && text.ends_with("用户：谢谢")
+        );
+        // Only what the user said.
+        assert!(!text.contains("密码"));
+        assert!(text.chars().count() < SAID_HEAD + SAID_TAIL + 100);
+        // A long chat: its latest part.
+        let text = chat_text(&log((0..60).map(|i| turn("user", format!("{i}{}", "话".repeat(1000)))).collect()));
+        assert!(text.chars().count() <= CHAT_CHARS);
+        assert!(text.lines().last().unwrap().starts_with("用户：59话") && !text.contains("用户：0话"));
+    }
 }

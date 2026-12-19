@@ -40,6 +40,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $base = 'http://127.0.0.1:23490/clawd-pet'
 
 function Shot([string] $name) {
+  Alive
   # Hidden again by something, it would answer every request and show in no picture.
   if (-not [Smoke.Win]::Shown($pet.Id, 'Clawd Pet')) { throw "the pet isn't on screen at $name" }
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -127,6 +128,11 @@ try {
   Write-Host 'permission request let go on Stop'
   Alive
   Write-Host 'smoke ok'
+} catch {
+  # What the pet itself wrote down, for why.
+  $log = Join-Path $env:USERPROFILE '.clawd-pet\clawd-pet.log'
+  if (Test-Path $log) { Write-Host '--- clawd-pet.log'; Get-Content -Tail 40 $log | Write-Host }
+  throw
 } finally {
   if (-not $pet.HasExited) { Stop-Process -Id $pet.Id -Force }
 }

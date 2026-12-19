@@ -199,11 +199,11 @@ mod imp {
         GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
     };
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetWindowRect, SetWindowPos, MINMAXINFO, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WINDOWPOS, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVING, WM_SETTINGCHANGE,
-        WM_WINDOWPOSCHANGING,
+        WINDOWPOS, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVING, WM_NCDESTROY,
+        WM_SETTINGCHANGE, WM_WINDOWPOSCHANGING,
     };
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -230,9 +230,23 @@ mod imp {
     }
 
     unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+        // The window is going: the subclass comes off first, then the message goes on (as the
+        // documentation for subclassing does it).
+        if msg == WM_NCDESTROY {
+            RemoveWindowSubclass(h, Some(subclass), 1);
+            return DefSubclassProc(h, msg, wp, lp);
+        }
         let result = DefSubclassProc(h, msg, wp, lp);
         match msg {
-            WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => *DRAGGED.locked() = None,
+            WM_ENTERSIZEMOVE => *DRAGGED.locked() = None,
+            // Let go, or called off with Esc: the drag is over, whichever button the user
+            // drags with. Off this thread, in the middle of the window's own messages.
+            WM_EXITSIZEMOVE => {
+                *DRAGGED.locked() = None;
+                if let Some(app) = APP.get().cloned() {
+                    std::thread::spawn(move || crate::cursor::drag_ended(&app));
+                }
+            }
             // Where the system is about to move the window to: on the monitor the
             // cursor is on, so that the pet can be dragged over to another one.
             WM_MOVING => {
@@ -518,6 +532,22 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::settle;
+    use std::path::Path;
+
+    /// The lines of `pub enum Side`, from its derive to its closing brace, trimmed.
+    fn side_in(text: &str) -> Vec<String> {
+        // Not up to the line's end: a checkout on Windows may end lines with "\r\n".
+        let start = text.find("#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]").expect("derive");
+        let lines = text[start..].lines().map(str::trim);
+        lines.take_while(|l| *l != "}").filter(|l| !l.starts_with("//")).map(str::to_owned).collect()
+    }
+
+    /// tools/preview/config-dump keeps a copy of `Side` (config.rs takes it from here).
+    #[test]
+    fn the_preview_dumps_the_config_with_the_same_side() {
+        let dump = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/preview/config-dump/src/main.rs");
+        assert_eq!(side_in(&std::fs::read_to_string(dump).unwrap()), side_in(include_str!("edges.rs")));
+    }
 
     /// The body 396..512 down a window, on a 0..1040 work area.
     const BODY: (i32, i32) = (396, 512);

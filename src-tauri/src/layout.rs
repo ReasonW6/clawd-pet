@@ -8,6 +8,7 @@ use crate::log::OrLog;
 use crate::state::AppState;
 use crate::tray::refresh_tray;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
 
 /// Space above the pet reserved for speech / permission bubbles, and as much again under
@@ -124,7 +125,7 @@ fn window_size(cfg: &Config) -> LogicalSize<f64> {
 }
 
 /// What the window's layout hangs on, copied out of the config (logical px).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Layout {
     size: f64,
     room: f64,
@@ -195,22 +196,41 @@ pub fn chat_focus(window: WebviewWindow) {
     window.set_focus().or_log("focus the chat");
 }
 
-/// Resize for a new config, keeping the pet's bottom-center where it was.
-pub fn resize_anchored(w: &WebviewWindow, old: &Config, new: &Config) {
-    move_anchored(w, (window_size(old), Layout::of(old)), (window_size(new), Layout::of(new)));
+/// The size and layout the window was last given (`place_initially`, `refit`); None before it
+/// is placed.
+static FITTED: Mutex<Option<(LogicalSize<f64>, Layout)>> = Mutex::new(None);
+
+/// The one way the window's size changes once it is placed: to what `cfg` and the room asked
+/// for now (`EXTRA_ROOM`, `CHAT_ROOM`, `CHAT_WIDTH`) come to, the pet's bottom-center staying
+/// put. A new config (settings, on a thread of their own), a bubble and the chat's room (the
+/// page's commands, on the main thread) may all come at once: one at a time, each from the
+/// size the window was last given rather than one it works out for itself from what it read,
+/// which another may have changed meanwhile. Whoever comes last fits the window to all of it.
+///
+/// Only on the main thread (the page's commands are; `apply_config` hands it there): asking
+/// for the window's position and scale off it waits for the main thread, which may itself be
+/// waiting for `FITTED` in a command, and the pet would hang.
+pub fn refit(w: &WebviewWindow, cfg: &Config) {
+    let mut fitted = FITTED.locked();
+    let Some(old) = *fitted else { return };
+    let new = (window_size(cfg), Layout::of(cfg));
+    if new != old && move_anchored(w, old, new) {
+        *fitted = Some(new);
+    }
 }
 
-/// From one window size and layout to another, the pet's bottom-center staying put.
-fn move_anchored(w: &WebviewWindow, old: (LogicalSize<f64>, Layout), new: (LogicalSize<f64>, Layout)) {
-    crate::edges::widened((new.0.width - old.0.width) / 2.0);
+/// From one window size and layout to another, the pet's bottom-center staying put. False
+/// if the window's place couldn't be read: nothing changed, and the size it has is the old one.
+fn move_anchored(w: &WebviewWindow, old: (LogicalSize<f64>, Layout), new: (LogicalSize<f64>, Layout)) -> bool {
     let scale = w.scale_factor().unwrap_or(1.0);
-    if let Ok(pos) = w.outer_position() {
-        let x = pos.x + half_shift(old.0.width, new.0.width, scale);
-        let y = pos.y as f64 + feet(old.1, scale) - feet(new.1, scale);
-        w.set_size(new.0).or_log("resize the window");
-        w.set_position(PhysicalPosition::new(x, y.round() as i32)).or_log("move the resized window");
-    }
+    let Some(pos) = w.outer_position().or_log("read where the window is, to resize it") else { return false };
+    crate::edges::widened((new.0.width - old.0.width) / 2.0);
+    let x = pos.x + half_shift(old.0.width, new.0.width, scale);
+    let y = pos.y as f64 + feet(old.1, scale) - feet(new.1, scale);
+    w.set_size(new.0).or_log("resize the window");
+    w.set_position(PhysicalPosition::new(x, y.round() as i32)).or_log("move the resized window");
     crate::edges::resized(w);
+    true
 }
 
 /// How far right (physical px) the window's left edge goes for its middle to stay put, from
@@ -234,16 +254,14 @@ pub fn set_bubble_need(px: f64, window: WebviewWindow, state: State<'_, AppState
         return;
     }
     let cfg = state.config.locked().clone();
-    let old = Layout::of(&cfg);
+    let now = Layout::of(&cfg);
     // The pet stays put as the room grows, so where the work area is from its top and
     // from under its status line doesn't change with it.
     let most = crate::edges::work_span(&window)
-        .map_or(f64::INFINITY, |(top, bottom)| (old.room - top).max(bottom - old.room - old.size - LABEL_SPACE));
+        .map_or(f64::INFINITY, |(top, bottom)| (now.room - top).max(bottom - now.room - now.size - LABEL_SPACE));
     let extra = grown(extra_room(), px, base_room(&cfg), most);
-    let before = window_size(&cfg);
-    if EXTRA_ROOM.swap(extra.to_bits(), Ordering::SeqCst) != extra.to_bits() {
-        move_anchored(&window, (before, old), (window_size(&cfg), Layout::of(&cfg)));
-    }
+    EXTRA_ROOM.store(extra.to_bits(), Ordering::SeqCst);
+    refit(&window, &cfg);
 }
 
 /// From the page: the room the biggest box of a reply takes on this screen (logical px), above
@@ -255,17 +273,14 @@ pub fn set_chat_room(high: f64, wide: f64, window: WebviewWindow, state: State<'
     if state.dragging.load(Ordering::SeqCst) {
         return;
     }
-    let cfg = state.config.locked().clone();
-    let before = (window_size(&cfg), Layout::of(&cfg));
     CHAT_ROOM.store(heightened(high).to_bits(), Ordering::SeqCst);
     CHAT_WIDTH.store(widened(wide).to_bits(), Ordering::SeqCst);
-    let after = window_size(&cfg);
-    if after != before.0 {
-        move_anchored(&window, before, (after, Layout::of(&cfg)));
-    }
+    let cfg = state.config.locked().clone();
+    refit(&window, &cfg);
 }
 
 pub fn place_initially(w: &WebviewWindow, cfg: &Config) {
+    *FITTED.locked() = Some((window_size(cfg), Layout::of(cfg)));
     w.set_size(window_size(cfg)).or_log("size the pet");
     if let (Some(x), Some(y)) = (cfg.x, cfg.y) {
         let scale = w.scale_factor().unwrap_or(1.0);
@@ -297,13 +312,22 @@ pub fn place_initially(w: &WebviewWindow, cfg: &Config) {
 
 /// The pet's window moved to `p`: where it is saved for, which is where it would be without
 /// the room for the chat's bigger boxes and a tall bubble, which the window starts without.
+/// Not while it is tucked behind a side of the screen: sliding out from there under the cursor
+/// and back is no move to save, at every hover. Where it was before it tucked in is kept,
+/// with the side (`config.peek`), and it is tucked in again from there as it starts.
 pub fn moved(window: &tauri::Window, p: PhysicalPosition<i32>) {
+    if crate::edges::peeking().is_some() {
+        return;
+    }
     let st = window.state::<AppState>();
     let scale = window.scale_factor().unwrap_or(1.0);
     let mut cfg = st.config.locked();
+    // As big as it was last made; worked out again while that is being changed (not waited
+    // for, under the config's lock).
+    let (size, layout) = FITTED.try_lock().ok().and_then(|f| *f).unwrap_or_else(|| (window_size(&cfg), Layout::of(&cfg)));
     let width = window_width(&cfg, ROOM_WIDTH);
-    cfg.x = Some(p.x + half_shift(window_size(&cfg).width, width, scale));
-    cfg.y = Some(p.y + ((bubble_room(&cfg) - start_room(&cfg)) * scale).round() as i32);
+    cfg.x = Some(p.x + half_shift(size.width, width, scale));
+    cfg.y = Some(p.y + ((layout.room - start_room(&cfg)) * scale).round() as i32);
     cfg.width = Some(width);
     st.dirty.store(true, Ordering::SeqCst);
 }

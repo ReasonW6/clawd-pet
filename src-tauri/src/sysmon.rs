@@ -93,16 +93,35 @@ pub fn watch(events: &Events, cfg: &Config, downloads: Option<PathBuf>, git_trac
 }
 
 /// The user's recycle bin folder on each drive: the ones under `X:\$Recycle.Bin`
-/// that can be read (the others belong to other users).
+/// that can be read (the others belong to other users). Only on the computer's own disks and
+/// those plugged into it: a network drive that's gone can keep a look at it waiting for
+/// seconds. (A card reader with no card in it still counts as plugged in; it answers at once
+/// that there is nothing there.)
 fn recycle_bins() -> Vec<PathBuf> {
-    if !cfg!(windows) {
-        return Vec::new();
-    }
     ('C'..='Z')
+        .filter(|&drive| local_drive(drive))
         .filter_map(|drive| std::fs::read_dir(format!("{drive}:\\$Recycle.Bin")).ok())
         .flat_map(|dirs| dirs.flatten().map(|d| d.path()))
         .filter(|dir| std::fs::read_dir(dir).is_ok())
         .collect()
+}
+
+/// Whether drive `letter` is one of the computer's own disks, or a disk plugged into it.
+fn local_drive(letter: char) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        // DRIVE_REMOVABLE and DRIVE_FIXED (in a part of windows-sys this needs nothing else of).
+        const REMOVABLE: u32 = 2;
+        const FIXED: u32 = 3;
+        let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain(Some(0)).collect();
+        matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, REMOVABLE | FIXED)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = letter;
+        false
+    }
 }
 
 /// Every item in a recycle bin comes with an "$I…" file that describes it: a new
@@ -155,8 +174,14 @@ fn classify(e: &notify::Event, downloads: Option<&Path>) -> Option<&'static str>
 #[cfg(not(windows))]
 pub fn spawn_poller(_events: Events, _config: Arc<Mutex<Config>>) {}
 
+/// As the pet quits: what it registered with the shell goes (`win::remove_appbar`).
+pub fn leave() {
+    #[cfg(windows)]
+    win::remove_appbar();
+}
+
 #[cfg(not(windows))]
-pub fn left_button_down() -> bool {
+pub fn main_button_down() -> bool {
     false
 }
 
@@ -255,9 +280,18 @@ pub fn claude_app() -> Option<u32> {
 /// Follows the Claude desktop app's process: when it ends, the app has quit (closing
 /// its window may only send it to the tray). Waiting on the process costs nothing.
 #[cfg(windows)]
+///
+/// False if it can't be followed, or is followed already: the foreground and `claude_app` may
+/// find it at once, and one thread waits on it.
 fn follow_claude_app(events: &Events, pid: u32) -> bool {
+    if CLAUDE_APP.load(Ordering::SeqCst) == pid {
+        return false;
+    }
     let Some(process) = win::wait_handle(pid) else { return false };
-    CLAUDE_APP.store(pid, Ordering::SeqCst);
+    if CLAUDE_APP.swap(pid, Ordering::SeqCst) == pid {
+        win::close(process);
+        return false;
+    }
     let events = events.clone();
     std::thread::spawn(move || {
         win::wait_exit(process);
@@ -277,10 +311,14 @@ pub fn double_click_time() -> Duration {
     Duration::from_millis(ms.into())
 }
 
+/// Whether the mouse's main button is held: the physical left one, or the right one with the
+/// buttons swapped for the left hand (which `GetAsyncKeyState` doesn't take into account).
 #[cfg(windows)]
-pub fn left_button_down() -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-    unsafe { GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000 != 0 }
+pub fn main_button_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+    unsafe { GetAsyncKeyState(button as i32) as u16 & 0x8000 != 0 }
 }
 
 #[cfg(windows)]
@@ -373,7 +411,7 @@ mod win {
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_NEW, ABN_FULLSCREENAPP, APPBARDATA};
+    use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_NEW, ABM_REMOVE, ABN_FULLSCREENAPP, APPBARDATA};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowRect,
         GetWindowThreadProcessId, IsWindowVisible, KillTimer, RegisterClassW, SetTimer, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
@@ -473,7 +511,9 @@ mod win {
             bar.cbSize = size_of::<APPBARDATA>() as u32;
             bar.hWnd = hwnd;
             bar.uCallbackMessage = SHELL_NOTICE;
-            SHAppBarMessage(ABM_NEW, &mut bar);
+            if SHAppBarMessage(ABM_NEW, &mut bar) != 0 {
+                BAR.store(hwnd as usize, std::sync::atomic::Ordering::SeqCst);
+            }
 
             settle();
             // The hooks call back from inside GetMessageW, on this thread.
@@ -486,6 +526,23 @@ mod win {
                 } else {
                     DispatchMessageW(&msg);
                 }
+            }
+        }
+    }
+
+    /// The window registered as an application bar (`foreground_loop`), 0 for none.
+    static BAR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Takes the application bar out of the shell's list, as the pet quits: the shell keeps
+    /// one whose program went without that.
+    pub fn remove_appbar() {
+        let hwnd = BAR.swap(0, std::sync::atomic::Ordering::SeqCst);
+        if hwnd != 0 {
+            unsafe {
+                let mut bar: APPBARDATA = zeroed();
+                bar.cbSize = size_of::<APPBARDATA>() as u32;
+                bar.hWnd = hwnd as HWND;
+                SHAppBarMessage(ABM_REMOVE, &mut bar);
             }
         }
     }
@@ -598,6 +655,10 @@ mod win {
     pub fn wait_handle(pid: u32) -> Option<usize> {
         let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
         (!process.is_null()).then_some(process as usize)
+    }
+
+    pub fn close(process: usize) {
+        unsafe { CloseHandle(process as *mut c_void) };
     }
 
     /// Blocks until the process ends, then closes the handle.

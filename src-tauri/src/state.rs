@@ -2,7 +2,6 @@
 //! config in place: from the settings page, or the few settings the chat may change.
 
 use crate::config::Config;
-use crate::layout::resize_anchored;
 use crate::lock::Locked;
 use crate::log::OrLog;
 use crate::server::Shared;
@@ -36,20 +35,27 @@ pub struct AppState {
 
 impl AppState {
     /// Not under the config's lock: the window's moves wait for that one, and a write
-    /// waits for the disk. One at a time, so that the newest comes last.
-    pub fn save(&self) {
+    /// waits for the disk. One at a time, so that the newest comes last. False if it didn't
+    /// go through: the next round of saving tries again.
+    pub fn save(&self) -> bool {
         static SAVING: Mutex<()> = Mutex::new(());
         let _saving = SAVING.locked();
         let config = self.config.locked().clone();
-        if !config.save(&self.config_path) {
-            // The next round of saving tries again.
+        let saved = config.save(&self.config_path);
+        if !saved {
             self.dirty.store(true, Ordering::SeqCst);
         }
+        saved
     }
 
+    /// One at a time, each reading the config as it is by then: the first runs on a thread of
+    /// its own as the pet starts, and the settings may change meanwhile.
     pub fn rewatch(&self) {
+        static REWATCHING: Mutex<()> = Mutex::new(());
+        let _one = REWATCHING.locked();
         let cfg = self.config.locked().clone();
-        *self.watcher.locked() = crate::sysmon::watch(&self.events, &cfg, self.downloads.clone(), &self.git_trace);
+        let watcher = crate::sysmon::watch(&self.events, &cfg, self.downloads.clone(), &self.git_trace);
+        *self.watcher.locked() = watcher;
     }
 }
 
@@ -66,14 +72,20 @@ pub fn get_config(state: State<AppState>) -> Config {
 
 /// Off the main thread, as the other commands that write a file: it waits for the disk.
 #[tauri::command(async)]
+/// In place whether or not it went to disk; the page says so when it didn't, which a save
+/// every couple of seconds tries again meanwhile.
 pub fn set_config(config: Config, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    apply_config(&app, &state, config, false);
-    Ok(())
+    if apply_config(&app, &state, config, false) {
+        Ok(())
+    } else {
+        Err("写不进 config.json（可能被杀毒软件或同步程序占着），隔几秒会自己再试".into())
+    }
 }
 
 /// Puts a new config in place: the settings page's, or one the chat changed. The page
-/// hears of it only for the chat's (`settings`): it has what it saved itself.
-pub fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings: bool) {
+/// hears of it only for the chat's (`settings`): it has what it saved itself. Whether it was
+/// written to disk.
+pub fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings: bool) -> bool {
     config.size = config.size.clamp(SIZE_RANGE.0, SIZE_RANGE.1);
     let old = {
         let mut current = state.config.locked();
@@ -87,10 +99,20 @@ pub fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, setti
     state.shared.bubbles.store(config.bubbles, Ordering::SeqCst);
     crate::transcript::show_replies(config.replies);
     crate::hotkeys::configure(&config.hotkeys);
-    if old.size != config.size || old.ai.enabled != config.ai.enabled {
-        if let Some(w) = main_window(app) {
-            resize_anchored(&w, &old, &config);
-        }
+    // On the main thread, as every refit (layout.rs says why); whether a full-screen window
+    // covers the pet after it, going by the window's new size and place. Both by the config
+    // as it is when the main thread gets there: two changes close together may be queued in
+    // the other order, and the last one to run has to go by the latest.
+    if let Some(w) = main_window(app) {
+        let app = app.clone();
+        app.clone()
+            .run_on_main_thread(move || {
+                let state = app.state::<AppState>();
+                let config = state.config.locked().clone();
+                crate::layout::refit(&w, &config);
+                step_aside(&app, &state, &w);
+            })
+            .or_log("resize for the new settings");
     }
     // The tray's menu has "和它聊天" only with the chat on.
     if old.ai.enabled != config.ai.enabled {
@@ -103,11 +125,9 @@ pub fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, setti
     if config.auto_update && !old.auto_update {
         tauri::async_runtime::spawn(crate::update::check(app.clone()));
     }
-    state.save();
+    let saved = state.save();
     if settings { app.emit("config", config) } else { app.emit_to("main", "config", config) }.or_log("emit config");
-    if let Some(w) = main_window(app) {
-        step_aside(app, state, &w);
-    }
+    saved
 }
 
 /// Changes one of the few settings the chat may change (`ai::SETTING_TOOL`), checked as
@@ -172,6 +192,7 @@ pub fn change_setting(app: &AppHandle, key: &str, value: &serde_json::Value) -> 
     if serde_json::to_value(&config).ok() == serde_json::to_value(&old).ok() {
         return Ok(None);
     }
+    // Not written is tried again in a couple of seconds; the change is in place either way.
     apply_config(app, &state, config, true);
     Ok(Some(said))
 }

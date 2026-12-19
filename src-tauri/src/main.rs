@@ -81,6 +81,9 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // Every window kept to the pet's own pages (`shell::own_page`): the main window shows
+        // what models write, and a page elsewhere could call the pet's commands from there.
+        .plugin(tauri::plugin::Builder::<_, ()>::new("own-pages").on_navigation(|_, url| shell::own_page(url)).build())
         .invoke_handler(tauri::generate_handler![
             state::get_config,
             state::set_config,
@@ -159,9 +162,22 @@ fn main() {
         ])
         .setup(|app| {
             // The port doubles as a single-instance lock.
-            let Ok(listener) = server::bind() else {
-                eprintln!("clawd-pet: port {} busy, another instance is probably running", server::PORT);
-                std::process::exit(0);
+            let listener = match server::bind() {
+                Ok(listener) => listener,
+                Err(e) => {
+                    // Most likely another pet. If not (another program on the port), the log
+                    // says why this one never showed. Not written while that other pet logs
+                    // to the same file: only when it isn't answering as one.
+                    if !server::pet_answers() {
+                        if let Some(dir) = std::env::home_dir().map(|h| h.join(".clawd-pet")) {
+                            log::init(&dir);
+                            log::error(format_args!("port {} is taken, and not by another pet: {e}", server::PORT));
+                            log::flush();
+                        }
+                    }
+                    eprintln!("clawd-pet: port {} busy, another instance is probably running", server::PORT);
+                    std::process::exit(0);
+                }
             };
             let handle = app.handle().clone();
             // Our files live under the user profile, not AppData: Claude Desktop runs Claude
@@ -210,9 +226,12 @@ fn main() {
                 dirty: AtomicBool::new(false),
                 stepped_aside: AtomicBool::new(false),
             });
-            app.state::<AppState>().rewatch();
+            // Off the main thread: looking for the recycle bins may wait on a slow disk, and
+            // nothing shows of the pet until setup is over.
+            let watching = handle.clone();
+            std::thread::spawn(move || watching.state::<AppState>().rewatch());
             autostart::refresh();
-            update::init(&data_dir, quit::save_all);
+            update::init(&data_dir, quit::before_exit);
             update::spawn(handle.clone(), {
                 let config = config.clone();
                 move || config.locked().auto_update
@@ -235,6 +254,7 @@ fn main() {
             tray::create(app)?;
 
             cursor::spawn_background_loop(handle.clone());
+            cursor::spawn_saver(handle.clone());
             sysmon::watch_foreground(events, config, move || {
                 if let Some(w) = main_window(&handle) {
                     shown::step_aside(&handle, &handle.state::<AppState>(), &w);
