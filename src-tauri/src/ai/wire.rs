@@ -7,8 +7,7 @@ use super::providers::{plain, Search, Wire};
 use super::speaker::Speaker;
 use super::target::{client, Target};
 use super::tools::{own_tools, reads_links, Kit};
-use super::{thought, usage, COUNTS};
-use crate::lock::Locked;
+use super::{abilities, thought, usage};
 use serde_json::{json, Value};
 
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
@@ -136,7 +135,7 @@ fn tokens(level: &str) -> Option<u32> {
 /// the request down gets it once more without that, in case that was why.
 async fn post_counted(t: &Target, body: &mut Value) -> Result<reqwest::Response, Fail> {
     const PATH: &str = "chat/completions";
-    let counts = COUNTS.locked().get(&t.key()).copied();
+    let counts = abilities::counts(&t.key());
     if counts == Some(false) {
         return post(t, PATH, body, None).await;
     }
@@ -149,7 +148,7 @@ async fn post_counted(t: &Target, body: &mut Value) -> Result<reqwest::Response,
         sent = post(t, PATH, body, None).await;
     }
     if sent.is_ok() {
-        COUNTS.locked().insert(t.key(), takes);
+        abilities::set_counts(t.key(), takes);
     }
     sent
 }

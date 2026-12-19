@@ -39,6 +39,7 @@
 //! would carry all of it along. What it can be had again by stays: the addresses of the pages a
 //! reply used (`Turn::pages`), the paths of the files.
 
+mod abilities;
 mod brief;
 pub mod commands;
 mod exa;
@@ -60,6 +61,7 @@ mod wire;
 use crate::config::AiConfig;
 use crate::lock::Locked;
 use crate::log::OrLog;
+use abilities::{knows, remember, Ability};
 use exa::{links_in, seen_add, seen_open, EXA_KEY_URL};
 use fail::{describe, explain, net, passing, refuses_tools, rejects_images, rejects_search, status, too_long, Fail};
 pub use prompts::{fill, inner, part, persona_prompt, prompts, Persona, PromptPart, System, PERSONAS};
@@ -160,43 +162,9 @@ pub struct Eye {
 /// The chat whose events still go out; anything else has been closed.
 static CURRENT: AtomicU64 = AtomicU64::new(0);
 
-/// Models that turned the screenshot tool down, as "address model": asked without it
-/// from then on, until the pet restarts.
-static NO_TOOLS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-/// Models that turned a screenshot down, same keys: asked without the screenshot
-/// tool from then on, until the pet restarts.
-static NO_IMAGES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-/// Models that turned the provider's web search down (a provider may have it for some
-/// of its models only), same keys: asked without it from then on, until the pet restarts.
-static NO_SEARCH: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-/// Models that have searched, same keys: one that turns a request down later did so for
-/// something else, and keeps its search.
-static SEARCHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-/// Models that were seen to write their thinking into the text with nothing but its end marked
-/// (`Thoughts`), same keys: what one of them said before it broke off may be that, so it
-/// starts over rather than going on from there (`Going::half`).
-static THINKS_ALOUD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
 /// The task answering the current chat, aborted when another starts or the chat
 /// closes, so that a reply nobody will see stops streaming (and billing).
 static TASK: Mutex<Option<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(None);
-
-/// Whether models take being asked for the usage, same keys: one that turned it down is asked
-/// without it from then on, until the pet restarts.
-static COUNTS: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
-
-fn knows(set: &Mutex<BTreeSet<String>>, key: &str) -> bool {
-    set.lock().is_ok_and(|m| m.contains(key))
-}
-
-/// Whether it is new to `set`.
-fn remember(set: &Mutex<BTreeSet<String>>, key: String) -> bool {
-    set.lock().is_ok_and(|mut m| m.insert(key))
-}
 
 /// What the front end was last told of the answers under way by number ("halfway"): whether
 /// the model thinks aloud, and whether the provider's search is on. One it has heard nothing of
@@ -208,7 +176,7 @@ static TOLD: Mutex<BTreeMap<u64, (bool, bool)>> = Mutex::new(BTreeMap::new());
 /// as it is known by now and the provider's search on or not (`search`), if that isn't what it
 /// was last told of answer `id`, from wherever in the answer that was.
 fn halfway(app: &AppHandle, id: u64, model: &str, search: bool) {
-    let now = (knows(&THINKS_ALOUD, model), search);
+    let now = (knows(Ability::ThinksAloud, model), search);
     if news(&mut TOLD.locked(), id, now) {
         emit(app, id, "halfway", json!({ "aloud": now.0, "search": now.1 }));
     }
@@ -512,7 +480,7 @@ async fn send_again(job: &Job<'_>, msgs: &[Value], kit: Kit, last: bool, out: &m
             send(t, system, &[msgs, &more].concat(), kit, last, out).await
         };
         // Seen for the first time: a stop later in this turn goes by it too.
-        if out.thinks_aloud && remember(&THINKS_ALOUD, t.key()) {
+        if out.thinks_aloud && remember(Ability::ThinksAloud, t.key()) {
             halfway(job.app, job.id, &t.key(), kit.search);
         }
         // What was kept of it went back with the thinking found in it (`Speaker::say`).
@@ -528,7 +496,7 @@ async fn send_again(job: &Job<'_>, msgs: &[Value], kit: Kit, last: bool, out: &m
             Ok(_) => return sent,
             Err(_) => None,
         };
-        let aloud = knows(&THINKS_ALOUD, &t.key());
+        let aloud = knows(Ability::ThinksAloud, &t.key());
         if !aloud && sent.as_ref().is_err_and(|f| !too_long(f)) {
             half.push_str(out.keep());
         }
@@ -559,7 +527,7 @@ struct Ended {
 /// said that.
 async fn converse(job: &Job<'_>, going: &mut Option<Going>, carry: &str, out: &mut Speaker<'_>) -> Result<Ended, Fail> {
     let Job { app, id, t, history, mut kit, .. } = *job;
-    let mut sees = !knows(&NO_IMAGES, &t.key());
+    let mut sees = !knows(Ability::NoImages, &t.key());
     if !sees {
         recognise(history).await;
     }
@@ -614,7 +582,7 @@ async fn converse(job: &Job<'_>, going: &mut Option<Going>, carry: &str, out: &m
             Err(f)
                 if search
                     && n == 0
-                    && !knows(&SEARCHED, &t.key())
+                    && !knows(Ability::Searched, &t.key())
                     && (rejects_search(&f, &t.model) || (!kit.own() && search_is_tool && refuses_tools(&f, &t.model))) =>
             {
                 return Err(Fail::NoSearch)
@@ -628,14 +596,14 @@ async fn converse(job: &Job<'_>, going: &mut Option<Going>, carry: &str, out: &m
                     && n == 0
                     && kit.own()
                     && search_is_tool
-                    && !knows(&SEARCHED, &t.key())
+                    && !knows(Ability::Searched, &t.key())
                     && refuses_tools(&f, &t.model) =>
             {
                 let without = Kit { search: false, links: false, ..kit };
                 halfway(app, id, &t.key(), false);
                 match send_again(job, &g.msgs, without, last, out, &mut g.half).await {
                     Ok(round) => {
-                        remember(&NO_SEARCH, t.key());
+                        remember(Ability::NoSearch, t.key());
                         kit = without;
                         round
                     }
@@ -659,7 +627,7 @@ async fn converse(job: &Job<'_>, going: &mut Option<Going>, carry: &str, out: &m
                 let round = send_again(job, &g.msgs, kit, last, out, &mut g.half).await;
                 let round = round.map_err(|f| if ran { no_restart(f) } else { f })?;
                 // That was it: no more pictures for this model.
-                remember(&NO_IMAGES, t.key());
+                remember(Ability::NoImages, t.key());
                 sees = false;
                 round
             }
@@ -674,7 +642,7 @@ async fn converse(job: &Job<'_>, going: &mut Option<Going>, carry: &str, out: &m
         // The provider's search, that is: Exa's searches are the pet's own, and say
         // nothing about what the model's provider takes.
         if search && out.online {
-            remember(&SEARCHED, t.key());
+            remember(Ability::Searched, t.key());
         }
         // Searching ran out of steps on the provider's side: the reply so far goes back
         // as it is, and the provider carries on from there.
@@ -733,7 +701,7 @@ pub fn reminder(ai: &AiConfig, chat: u64, history: &[Turn], clock: &str, looked:
     // Told only with the provider's search on (`Web::On` in `start`).
     let links = ai.search
         && !ai.exa
-        && target(ai, &ai.provider, true).is_ok_and(|t| !knows(&NO_SEARCH, &t.key()) && opens_links(&t, history, looked));
+        && target(ai, &ai.provider, true).is_ok_and(|t| !knows(Ability::NoSearch, &t.key()) && opens_links(&t, history, looked));
     let pages = exa::told(chat, &brief::new_pages(history));
     brief::reminder(ai, clock, links, &brief::pages_note(&ai.prompts, &pages))
 }
@@ -796,7 +764,7 @@ pub fn last_of(chat: u64) -> Option<Last> {
 /// not take the tools: it gets none. Gives back what it said.
 pub async fn ask_after(ai: &AiConfig, last: &Last, history: &[Turn], ask: &str) -> Result<String, String> {
     let t = target(ai, &ai.provider, true)?;
-    let mut msgs = chat_messages(&t, last.chat, history, !knows(&NO_IMAGES, &t.key()));
+    let mut msgs = chat_messages(&t, last.chat, history, !knows(Ability::NoImages, &t.key()));
     msgs.push(json!({ "role": "user", "content": ask }));
     let kit = if t.key() == last.model { last.kit } else { Kit::default() };
     let mut out = Speaker { kind: usage::Kind::Memory, ..Default::default() };
@@ -870,170 +838,7 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
     seen_add(chat, history.iter().filter(|h| h.role == "user" && !h.short).flat_map(|h| links_in(&h.text)).collect(), true);
     let task = tauri::async_runtime::spawn(async move {
         let result = match target(&ai, &ai.provider, true) {
-            Ok(t) => {
-                let model = t.key();
-                let mut sight = match &eye {
-                    None => Sight::Off,
-                    Some(_) if knows(&NO_TOOLS, &model) => Sight::NoTools,
-                    Some(_) if knows(&NO_IMAGES, &model) => Sight::NoImages,
-                    Some(_) => Sight::Tool,
-                };
-                let mut links = opens_links(&t, &history, looked);
-                // Exa and the provider's own search don't go together; the settings page
-                // turns one off as the other goes on.
-                let exa_key = if ai.exa { crate::secrets::key(crate::secrets::EXA) } else { String::new() };
-                let mut web = match t.search {
-                    _ if ai.exa && knows(&NO_TOOLS, &model) => Web::NoTools,
-                    _ if ai.exa => Web::Exa { key: !exa_key.is_empty() },
-                    _ if !ai.search => Web::Off,
-                    Search::None => Web::None,
-                    _ if knows(&NO_SEARCH, &model) => Web::None,
-                    _ if looked && opens_pages(t.search) => Web::Locked,
-                    _ => Web::On,
-                };
-                let persona = persona_prompt(&ai);
-                // The tools that are always there, and the one for reading what it remembers,
-                // with a model that does tools.
-                let mut basic = !knows(&NO_TOOLS, &model);
-                let mut history = history;
-                let mut shortened = 0;
-                // From where it got to, if that is this answer and the model is still the one it
-                // was; otherwise from what it said, and nothing else.
-                let mut going =
-                    half.filter(|(of, to, g)| *of == chat && *to == model && carry.as_ref() == Some(&g.said)).map(|(.., going)| going);
-                let mut carry = carry.unwrap_or_default();
-                loop {
-                    let tool_eye = if let Sight::Tool = sight { eye.as_ref() } else { None };
-                    let exa = matches!(web, Web::Exa { .. }).then_some(exa_key.as_str());
-                    let search = matches!(web, Web::On);
-                    let kit = Kit {
-                        shot: tool_eye.is_some(),
-                        exa: exa.is_some(),
-                        deep: exa.is_some_and(|k| !k.is_empty()),
-                        search,
-                        links: search && links,
-                        basic,
-                        memory: basic && talk.memory_more,
-                    };
-                    let facts = Facts {
-                        nickname: &talk.nickname,
-                        birthday: &talk.birthday,
-                        now: &talk.now,
-                        memory: if basic { &talk.memory } else { &talk.memory_whole },
-                        known: talk.known,
-                        today: &talk.today,
-                        opener: &talk.opener,
-                    };
-                    let system = system_prompt(&ai, &persona, &facts, basic, sight, web);
-                    let mut out = Speaker { app: Some(&app), id, said: carry.clone(), wrote: !carry.is_empty(), ..Default::default() };
-                    // What it had said when it broke off, in case that turns out to be thinking.
-                    out.kept = going
-                        .as_ref()
-                        .filter(|g| !g.half.is_empty() && carry.ends_with(&g.half))
-                        .map(|g| (carry.len() - g.half.len(), false));
-                    // Tools ran since it last said anything: what it says from here on is about those.
-                    out.newline = out.wrote && going.as_ref().is_some_and(|g| g.half.trim().is_empty());
-                    // Again whenever it changed, here or in `converse` and `send_again`: the
-                    // search turned down, or a model seen to think aloud in the turn before.
-                    halfway(&app, id, &model, search);
-                    let retries = ai.retries;
-                    let job =
-                        Job { app: &app, id, chat, t: &t, system: &system, history: &history, eye: tool_eye, looked, exa, kit, retries };
-                    match converse(&job, &mut going, &carry, &mut out).await {
-                        // Turned down for the search, or for offering the screenshot tool:
-                        // once more without it. Each goes once, so this ends.
-                        Err(Fail::NoSearch) => {
-                            remember(&NO_SEARCH, model.clone());
-                            web = Web::None;
-                            // The reminder with the message said it could open the link.
-                            if std::mem::take(&mut links) {
-                                if let Some(last) = history.last_mut() {
-                                    let tail = brief::without_links(&ai, &last.tail);
-                                    if tail != last.tail {
-                                        last.tail = tail;
-                                        emit(&app, id, "asked-tail", &last.tail);
-                                    }
-                                }
-                            }
-                        }
-                        Err(Fail::NoTools) => {
-                            remember(&NO_TOOLS, model.clone());
-                            basic = false;
-                            if eye.is_some() {
-                                sight = Sight::NoTools;
-                            }
-                            if let Web::Exa { .. } = web {
-                                web = Web::NoTools;
-                            }
-                        }
-                        // Too long for the model before any tool ran (`converse` ends a turn
-                        // that is too long after): from the start of the turn with less of it,
-                        // first of the files in it.
-                        Err(f) if too_long(&f) && files::less(&history.iter().map(|h| h.files.as_slice()).collect::<Vec<_>>()) => {
-                            carry.clear();
-                            emit(&app, id, "unsay", "");
-                        }
-                        Err(f) if too_long(&f) && shortened < MAX_SHORTENED => {
-                            shortened += 1;
-                            carry.clear();
-                            emit(&app, id, "unsay", "");
-                            emit(&app, id, "shorten", "");
-                            let mut again = Again::new(&app, id, ai.retries);
-                            let short = loop {
-                                let started = Instant::now();
-                                match shorten(&t, chat, &history).await {
-                                    Err(f) if passing(&f) && again.left() => {
-                                        if !again.wait(&describe(f), started.elapsed()).await {
-                                            break Err(Fail::Stopped);
-                                        }
-                                    }
-                                    short => break short,
-                                }
-                            };
-                            match short {
-                                // It takes the place of what was said straight away, whether or
-                                // not the turn then gets its answer: put shorter once is enough,
-                                // the next message isn't to be put shorter all over again.
-                                Ok(Some(short)) => {
-                                    emit(&app, id, "short", &short);
-                                    history = short.history;
-                                }
-                                Ok(None) => break Err(explain(f, &t)),
-                                Err(f) => break Err(explain(f, &t)),
-                            }
-                        }
-                        Ok(end) => {
-                            // As the turn's first request went: the tools it began with (later
-                            // rounds may have fewer), without the provider's search.
-                            let kit = Kit { search: false, links: false, ..kit };
-                            keep_last(Last { chat, system, kit, model: model.clone(), outside: end.outside });
-                            break Ok(end.refused);
-                        }
-                        Err(f) => {
-                            // What it said so far stays in the chat: where that may have come from
-                            // goes with it, and with it going on from there.
-                            if let Some(g) = going.as_mut() {
-                                g.outside |= out.online;
-                            }
-                            let far = going.as_ref().is_some_and(Going::went_outside);
-                            if far || out.online || search || gave_files(&history) {
-                                went_out(chat);
-                            }
-                            if let Some(mut g) = going.take().filter(Going::started) {
-                                g.said = std::mem::take(&mut out.said);
-                                // Looked at with the lock held: `start` takes it after it moves on.
-                                let mut half = HALF.locked();
-                                if !stopped(id) {
-                                    *half = Some((chat, model, g));
-                                }
-                            }
-                            break Err(explain(f, &t));
-                        }
-                    }
-                    // Started over, with what there is of the chat and the tools by now.
-                    going = None;
-                }
-            }
+            Ok(t) => answer(&app, &t, &ai, id, talk, history, eye, looked, carry, half).await,
             Err(e) => Err(e),
         };
         TOLD.locked().remove(&id);
@@ -1048,6 +853,182 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
     });
     if let Some(old) = TASK.lock().ok().and_then(|mut t| t.replace(task)) {
         old.abort();
+    }
+}
+
+/// The answer `start` gives with model `t`, past the first request turned down for a tool or
+/// too long for the model: whether it was refused, or what went wrong. `half`: where an
+/// answer that broke off got to (`HALF`), gone on from if it is this one.
+#[allow(clippy::too_many_arguments)]
+async fn answer(
+    app: &AppHandle,
+    t: &Target,
+    ai: &AiConfig,
+    id: u64,
+    talk: Talk,
+    history: Vec<Turn>,
+    eye: Option<Eye>,
+    looked: bool,
+    carry: Option<String>,
+    half: Option<(u64, String, Going)>,
+) -> Result<bool, String> {
+    let chat = talk.chat;
+    let model = t.key();
+    let mut sight = match &eye {
+        None => Sight::Off,
+        Some(_) if knows(Ability::NoTools, &model) => Sight::NoTools,
+        Some(_) if knows(Ability::NoImages, &model) => Sight::NoImages,
+        Some(_) => Sight::Tool,
+    };
+    let mut links = opens_links(t, &history, looked);
+    // Exa and the provider's own search don't go together; the settings page
+    // turns one off as the other goes on.
+    let exa_key = if ai.exa { crate::secrets::key(crate::secrets::EXA) } else { String::new() };
+    let mut web = match t.search {
+        _ if ai.exa && knows(Ability::NoTools, &model) => Web::NoTools,
+        _ if ai.exa => Web::Exa { key: !exa_key.is_empty() },
+        _ if !ai.search => Web::Off,
+        Search::None => Web::None,
+        _ if knows(Ability::NoSearch, &model) => Web::None,
+        _ if looked && opens_pages(t.search) => Web::Locked,
+        _ => Web::On,
+    };
+    let persona = persona_prompt(ai);
+    // The tools that are always there, and the one for reading what it remembers,
+    // with a model that does tools.
+    let mut basic = !knows(Ability::NoTools, &model);
+    let mut history = history;
+    let mut shortened = 0;
+    // From where it got to, if that is this answer and the model is still the one it
+    // was; otherwise from what it said, and nothing else.
+    let mut going = half.filter(|(of, to, g)| *of == chat && *to == model && carry.as_ref() == Some(&g.said)).map(|(.., going)| going);
+    let mut carry = carry.unwrap_or_default();
+    loop {
+        let tool_eye = if let Sight::Tool = sight { eye.as_ref() } else { None };
+        let exa = matches!(web, Web::Exa { .. }).then_some(exa_key.as_str());
+        let search = matches!(web, Web::On);
+        let kit = Kit {
+            shot: tool_eye.is_some(),
+            exa: exa.is_some(),
+            deep: exa.is_some_and(|k| !k.is_empty()),
+            search,
+            links: search && links,
+            basic,
+            memory: basic && talk.memory_more,
+        };
+        let facts = Facts {
+            nickname: &talk.nickname,
+            birthday: &talk.birthday,
+            now: &talk.now,
+            memory: if basic { &talk.memory } else { &talk.memory_whole },
+            known: talk.known,
+            today: &talk.today,
+            opener: &talk.opener,
+        };
+        let system = system_prompt(ai, &persona, &facts, basic, sight, web);
+        let mut out = Speaker { app: Some(app), id, said: carry.clone(), wrote: !carry.is_empty(), ..Default::default() };
+        // What it had said when it broke off, in case that turns out to be thinking.
+        out.kept = going.as_ref().filter(|g| !g.half.is_empty() && carry.ends_with(&g.half)).map(|g| (carry.len() - g.half.len(), false));
+        // Tools ran since it last said anything: what it says from here on is about those.
+        out.newline = out.wrote && going.as_ref().is_some_and(|g| g.half.trim().is_empty());
+        // Again whenever it changed, here or in `converse` and `send_again`: the
+        // search turned down, or a model seen to think aloud in the turn before.
+        halfway(app, id, &model, search);
+        let retries = ai.retries;
+        let job = Job { app, id, chat, t, system: &system, history: &history, eye: tool_eye, looked, exa, kit, retries };
+        match converse(&job, &mut going, &carry, &mut out).await {
+            // Turned down for the search, or for offering the screenshot tool:
+            // once more without it. Each goes once, so this ends.
+            Err(Fail::NoSearch) => {
+                remember(Ability::NoSearch, model.clone());
+                web = Web::None;
+                // The reminder with the message said it could open the link.
+                if std::mem::take(&mut links) {
+                    if let Some(last) = history.last_mut() {
+                        let tail = brief::without_links(ai, &last.tail);
+                        if tail != last.tail {
+                            last.tail = tail;
+                            emit(app, id, "asked-tail", &last.tail);
+                        }
+                    }
+                }
+            }
+            Err(Fail::NoTools) => {
+                remember(Ability::NoTools, model.clone());
+                basic = false;
+                if eye.is_some() {
+                    sight = Sight::NoTools;
+                }
+                if let Web::Exa { .. } = web {
+                    web = Web::NoTools;
+                }
+            }
+            // Too long for the model before any tool ran (`converse` ends a turn
+            // that is too long after): from the start of the turn with less of it,
+            // first of the files in it.
+            Err(f) if too_long(&f) && files::less(&history.iter().map(|h| h.files.as_slice()).collect::<Vec<_>>()) => {
+                carry.clear();
+                emit(app, id, "unsay", "");
+            }
+            Err(f) if too_long(&f) && shortened < MAX_SHORTENED => {
+                shortened += 1;
+                carry.clear();
+                emit(app, id, "unsay", "");
+                emit(app, id, "shorten", "");
+                let mut again = Again::new(app, id, ai.retries);
+                let short = loop {
+                    let started = Instant::now();
+                    match shorten(t, chat, &history).await {
+                        Err(f) if passing(&f) && again.left() => {
+                            if !again.wait(&describe(f), started.elapsed()).await {
+                                break Err(Fail::Stopped);
+                            }
+                        }
+                        short => break short,
+                    }
+                };
+                match short {
+                    // It takes the place of what was said straight away, whether or
+                    // not the turn then gets its answer: put shorter once is enough,
+                    // the next message isn't to be put shorter all over again.
+                    Ok(Some(short)) => {
+                        emit(app, id, "short", &short);
+                        history = short.history;
+                    }
+                    Ok(None) => break Err(explain(f, t)),
+                    Err(f) => break Err(explain(f, t)),
+                }
+            }
+            Ok(end) => {
+                // As the turn's first request went: the tools it began with (later
+                // rounds may have fewer), without the provider's search.
+                let kit = Kit { search: false, links: false, ..kit };
+                keep_last(Last { chat, system, kit, model: model.clone(), outside: end.outside });
+                break Ok(end.refused);
+            }
+            Err(f) => {
+                // What it said so far stays in the chat: where that may have come from
+                // goes with it, and with it going on from there.
+                if let Some(g) = going.as_mut() {
+                    g.outside |= out.online;
+                }
+                let far = going.as_ref().is_some_and(Going::went_outside);
+                if far || out.online || search || gave_files(&history) {
+                    went_out(chat);
+                }
+                if let Some(mut g) = going.take().filter(Going::started) {
+                    g.said = std::mem::take(&mut out.said);
+                    // Looked at with the lock held: `start` takes it after it moves on.
+                    let mut half = HALF.locked();
+                    if !stopped(id) {
+                        *half = Some((chat, model, g));
+                    }
+                }
+                break Err(explain(f, t));
+            }
+        }
+        // Started over, with what there is of the chat and the tools by now.
+        going = None;
     }
 }
 

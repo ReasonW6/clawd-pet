@@ -3,19 +3,16 @@
 //! whose earlier replies come without. Kept in memory only, by what the reply said; the page,
 //! which has the chat, never gets any of it.
 
+use super::abilities::{knows, remember, Ability};
 use super::providers::Wire;
 use super::target::Target;
-use super::{knows, remember};
 use crate::lock::Locked;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 /// The name it goes by in a message.
 pub const FIELD: &str = "reasoning_content";
-
-/// Models that gave their thinking by that name, as "address model".
-static GIVES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 struct Thought {
     /// Whose it is, as "address model": another gets nothing of it.
@@ -33,12 +30,12 @@ static THOUGHTS: Mutex<BTreeMap<u64, Vec<Thought>>> = Mutex::new(BTreeMap::new()
 fn wanted(t: &Target) -> bool {
     let own =
         || reqwest::Url::parse(&t.base).is_ok_and(|u| u.host_str().is_some_and(|h| h == "deepseek.com" || h.ends_with(".deepseek.com")));
-    t.wire == Wire::OpenAi && (own() || (t.model.to_ascii_lowercase().contains("deepseek") && knows(&GIVES, &t.key())))
+    t.wire == Wire::OpenAi && (own() || (t.model.to_ascii_lowercase().contains("deepseek") && knows(Ability::GivesThinking, &t.key())))
 }
 
 /// `t` gave its thinking as `FIELD`.
 pub fn given(t: &Target) {
-    remember(&GIVES, t.key());
+    remember(Ability::GivesThinking, t.key());
 }
 
 /// Keeps what `t` thought before it said `said` in `chat`, if that is wanted back. Not for a
