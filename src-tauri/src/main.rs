@@ -263,3 +263,49 @@ fn main() {
         .run(context())
         .expect("error while running clawd-pet");
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    /// The commands the scripts in `files` call (`invoke("name"`, as all of them do).
+    fn called(files: &[std::path::PathBuf]) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for f in files {
+            let text = std::fs::read_to_string(f).unwrap();
+            for part in text.split("invoke(").skip(1) {
+                let part = part.trim_start();
+                let Some(quote) = part.chars().next().filter(|c| matches!(c, '"' | '\'' | '`')) else { continue };
+                let name: String = part[1..].chars().take_while(|c| *c != quote).collect();
+                out.insert(name);
+            }
+        }
+        out
+    }
+
+    /// The app commands a window's capability lets it call, as command names.
+    fn allowed(capability: &str) -> BTreeSet<String> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities").join(capability);
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        v["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_str()?.strip_prefix("allow-"))
+            .map(|c| c.replace('-', "_"))
+            .collect()
+    }
+
+    #[test]
+    fn each_window_may_call_what_its_pages_call_and_no_more() {
+        let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui");
+        let scripts: Vec<_> =
+            std::fs::read_dir(&ui).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "js")).collect();
+        // settings.html loads settings.js (and markdown.js, which calls nothing); every other
+        // script is the pet's window's.
+        let (settings, main): (Vec<_>, Vec<_>) = scripts.into_iter().partition(|p| p.ends_with("settings.js"));
+        assert_eq!(called(&main), allowed("main.json"));
+        assert_eq!(called(&settings), allowed("settings.json"));
+    }
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-picture"
+description = "Enables the ai_picture command without any pre-configured scope."
+commands.allow = ["ai_picture"]
+
+[[permission]]
+identifier = "deny-ai-picture"
+description = "Denies the ai_picture command without any pre-configured scope."
+commands.deny = ["ai_picture"]

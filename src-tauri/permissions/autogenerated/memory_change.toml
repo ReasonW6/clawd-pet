@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-memory-change"
+description = "Enables the memory_change command without any pre-configured scope."
+commands.allow = ["memory_change"]
+
+[[permission]]
+identifier = "deny-memory-change"
+description = "Denies the memory_change command without any pre-configured scope."
+commands.deny = ["memory_change"]
