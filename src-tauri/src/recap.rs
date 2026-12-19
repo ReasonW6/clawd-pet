@@ -115,7 +115,8 @@ fn day_minute(hm: &str) -> Option<u32> {
 /// seconds at work since the last one, which also marks the hour as seen), "task"
 /// ({ project, minutes }), "session" ({ id }, once a day each), "approval", "error".
 pub fn event(kind: &str, detail: &Value, day: &str, at: &str) {
-    let (Some(n), Some(_)) = (day_number(day), day_minute(at)) else { return };
+    // A day ahead (a clock set wrong) would take the days kept with it as it starts.
+    let (Some(n), Some(_)) = (day_number(day).filter(|&n| crate::clock::not_ahead(n)), day_minute(at)) else { return };
     let hour = at[..at.find(':').unwrap_or(0)].parse::<usize>().unwrap_or(0);
     let mut store = STORE.locked();
     let Some(s) = store.as_mut() else { return };
@@ -252,15 +253,15 @@ mod tests {
     #[test]
     fn events_add_up() {
         fresh();
-        event("task", &json!({ "project": "pet", "minutes": 3 }), "2026-11-20", "23:40");
-        event("task", &json!({ "project": "pet", "minutes": 7 }), "2026-11-20", "02:13");
-        event("task", &json!({ "project": "web", "minutes": 1 }), "2026-11-20", "18:00");
-        event("time", &json!({ "busy": 60 }), "2026-11-20", "14:05");
-        event("time", &json!({ "busy": 9999 }), "2026-11-20", "14:06");
-        event("approval", &Value::Null, "2026-11-20", "14:06");
-        event("nonsense", &Value::Null, "2026-11-20", "14:06");
+        event("task", &json!({ "project": "pet", "minutes": 3 }), "2025-11-20", "23:40");
+        event("task", &json!({ "project": "pet", "minutes": 7 }), "2025-11-20", "02:13");
+        event("task", &json!({ "project": "web", "minutes": 1 }), "2025-11-20", "18:00");
+        event("time", &json!({ "busy": 60 }), "2025-11-20", "14:05");
+        event("time", &json!({ "busy": 9999 }), "2025-11-20", "14:06");
+        event("approval", &Value::Null, "2025-11-20", "14:06");
+        event("nonsense", &Value::Null, "2025-11-20", "14:06");
         event("error", &Value::Null, "not a day", "14:06");
-        let d = day("2026-11-20");
+        let d = day("2025-11-20");
         assert_eq!(d.last, "02:13");
         assert_eq!(d.done[23] + d.done[2] + d.done[18], 3);
         assert_eq!(d.projects["pet"], [2, 10]);
@@ -270,33 +271,38 @@ mod tests {
 
         // An hour holds an hour at most.
         for _ in 0..20 {
-            event("time", &json!({ "busy": 300 }), "2026-11-20", "15:00");
+            event("time", &json!({ "busy": 300 }), "2025-11-20", "15:00");
         }
-        assert_eq!(day("2026-11-20").busy[15], 3600);
+        assert_eq!(day("2025-11-20").busy[15], 3600);
 
         // Only so many projects a day.
         for i in 0..40 {
-            event("task", &json!({ "project": format!("p{i}"), "minutes": 1 }), "2026-11-21", "10:00");
+            event("task", &json!({ "project": format!("p{i}"), "minutes": 1 }), "2025-11-21", "10:00");
         }
-        assert_eq!(day("2026-11-21").projects.len(), MAX_PROJECTS);
-        assert_eq!(day("2026-11-21").done[10], 40);
+        assert_eq!(day("2025-11-21").projects.len(), MAX_PROJECTS);
+        assert_eq!(day("2025-11-21").done[10], 40);
 
         // An idle minute in an hour already seen changes nothing to write.
         STORE.locked().as_mut().unwrap().dirty = false;
-        event("time", &json!({ "busy": 0 }), "2026-11-21", "10:30");
+        event("time", &json!({ "busy": 0 }), "2025-11-21", "10:30");
         assert!(!STORE.locked().as_ref().unwrap().dirty);
-        event("time", &json!({ "busy": 0 }), "2026-11-21", "11:30");
+        event("time", &json!({ "busy": 0 }), "2025-11-21", "11:30");
         assert!(STORE.locked().as_ref().unwrap().dirty);
 
         // A session counts once a day, also when told again (after a restart).
-        event("session", &json!({ "id": "a" }), "2026-11-21", "10:00");
-        event("session", &json!({ "id": "a" }), "2026-11-21", "12:00");
-        event("session", &json!({ "id": "b" }), "2026-11-21", "12:00");
-        assert_eq!(day("2026-11-21").sessions, 2);
+        event("session", &json!({ "id": "a" }), "2025-11-21", "10:00");
+        event("session", &json!({ "id": "a" }), "2025-11-21", "12:00");
+        event("session", &json!({ "id": "b" }), "2025-11-21", "12:00");
+        assert_eq!(day("2025-11-21").sessions, 2);
 
         // Half a year on, the old days are gone.
-        event("session", &json!({ "id": "a" }), "2027-07-01", "09:00");
-        assert_eq!(day("2026-11-20"), Day::default());
-        assert_eq!(day("2027-07-01").sessions, 1);
+        event("session", &json!({ "id": "a" }), "2026-07-01", "09:00");
+        assert_eq!(day("2025-11-20"), Day::default());
+        assert_eq!(day("2026-07-01").sessions, 1);
+
+        // A day ahead, from a clock set wrong, counts for nothing and takes none along.
+        event("session", &json!({ "id": "a" }), "2099-07-01", "09:00");
+        assert_eq!(day("2099-07-01"), Day::default());
+        assert_eq!(day("2026-07-01").sessions, 1);
     }
 }

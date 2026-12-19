@@ -305,6 +305,7 @@ impl Store {
     /// things done, plans and how they are doing lately into one note of what is going on.
     /// What landed in the wrong note goes where it belongs when they are next put in order.
     pub(super) fn migrate(&mut self) {
+        self.forget_days_ahead();
         let cards = std::mem::take(&mut self.state.cards);
         if cards.is_empty() {
             return;
@@ -333,6 +334,23 @@ impl Store {
         self.state.changes += 1;
         self.dirty = true;
         self.save();
+    }
+
+    /// Days kept from a clock that was set ahead (before `event` turned them away): the
+    /// latest day seen, put in order, asked about, counted. Gone, as if never had: kept, they
+    /// would hold back the days known, the tidying and the asking until they came.
+    fn forget_days_ahead(&mut self) {
+        let ahead = |day: &String| day_number(day).is_some_and(|d| !crate::clock::not_ahead(d));
+        let st = &mut self.state;
+        for day in [&mut st.bond.last_day, &mut st.last_dream, &mut st.last_try, &mut st.follow_up.day, &mut st.wonder.day] {
+            if ahead(day) {
+                day.clear();
+                self.dirty = true;
+            }
+        }
+        let n = st.pending.len();
+        st.pending.retain(|d, _| !ahead(d));
+        self.dirty |= st.pending.len() < n;
     }
 
     pub(super) fn note(&self, path: &str) -> Option<&Note> {
@@ -1102,6 +1120,20 @@ mod tests {
         let (_, seen) = s.numbered(true);
         s.tidy("并 1 3：常熬夜到两点", &seen, TODAY).unwrap();
         assert_eq!(notes(&s), ["习惯/作息: 常熬夜到两点 | 早上起不来"]);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn days_from_a_clock_set_ahead_are_let_go() {
+        let mut s = store_in("ahead");
+        let st = &mut s.state;
+        (st.bond.last_day, st.last_dream, st.wonder.day) = ("2099-01-01".into(), "2099-01-01".into(), TODAY.into());
+        st.pending.insert("2099-01-01".into(), Day { rough: 1, ..Day::default() });
+        s.migrate();
+        let st = &s.state;
+        assert!(st.bond.last_day.is_empty() && st.last_dream.is_empty() && st.pending.is_empty() && s.dirty);
+        // A day that may be today somewhere stays.
+        assert_eq!(st.wonder.day, TODAY);
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 

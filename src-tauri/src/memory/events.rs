@@ -46,7 +46,7 @@ pub struct Reply {
 /// to talk.
 pub fn event(kind: &str, detail: &Value, day: &str) -> Reply {
     let mut reply = Reply::default();
-    if !on(&cfg()) || day_number(day).is_none() {
+    if !on(&cfg()) || !day_number(day).is_some_and(crate::clock::not_ahead) {
         return reply;
     }
     with(|s| {

@@ -29,7 +29,8 @@ pub fn show_settings(app: &AppHandle) {
     }
     let opening = Opening;
     // Webviews sharing a data folder must be started with the same browser arguments.
-    // The pet's (software rendering, no separate GPU process) save some 20 MB of memory.
+    // The pet's (software rendering, no separate GPU process) save some 64 MB of memory
+    // (window.md).
     let args = app.config().app.windows.iter().find(|w| w.label == "main").and_then(|w| w.additional_browser_args.clone());
     // Creating a window from an event handler on the main thread deadlocks on Windows.
     let app = app.clone();

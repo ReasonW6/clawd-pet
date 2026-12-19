@@ -1076,8 +1076,8 @@ pub async fn test(ai: &AiConfig) -> Result<String, String> {
     ask(&t, usage::Kind::Other, system, user, "通了，但模型这次不肯回话，换个模型试试").await.map_err(|f| explain(f, &t))
 }
 
-/// The models the provider offers, with the address in `ai` (the settings being
-/// edited, which may not be saved yet) and the provider's saved key.
+/// The models the provider offers, with the address in `ai` (the saved settings: the page
+/// saves as it goes) and the provider's saved key.
 pub async fn models(ai: AiConfig, provider: String) -> Result<Vec<String>, String> {
     let t = target(&ai, &provider, false)?;
     let url = match t.wire {
