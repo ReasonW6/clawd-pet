@@ -18,6 +18,8 @@ export const parseHM = (s) => {
   return h * 60 + m;
 };
 export const minutesOf = (d) => d.getHours() * 60 + d.getMinutes();
+/** A date's time of day as "07:30". */
+export const hhmm = (d) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 /** Is minute-of-day `t` inside [from, to), where the range may wrap past midnight? */
 export const inRange = (t, from, to) => (from < to ? t >= from && t < to : from > to && (t >= from || t < to));
 
@@ -29,6 +31,10 @@ export function el(tag, cls, text) {
   if (text !== undefined) e.textContent = text;
   return e;
 }
+
+/** As Claude Code's: the Enter that sends, drawn in lines. On the chat's button and the
+ *  settings page's memory box. */
+export const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14.5 2v7.25H1.25M5.75 5.25l-4.5 4 4.5 4"/></svg>';
 
 /** Little icons on a 7×7 pixel grid, like the pet (the settings page draws its own the same
  *  way): done, a warning, words quoted. */

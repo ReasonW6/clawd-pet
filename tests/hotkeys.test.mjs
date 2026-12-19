@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { comboOf, hotkeyFor, sameCombo } = await import("../ui/hotkeys.js");
+const { comboOf, hotkeyFor, sameCombo, heldMods, comboKey } = await import("../ui/hotkeys.js");
 
 test("a combo is read as hotkeys.rs `parse` reads it", () => {
   // The cases of hotkeys.rs `parses_combos`, written the one way.
@@ -41,4 +41,16 @@ test("combos compare the same however they are written", () => {
   assert.ok(!sameCombo("Ctrl+Y", "Ctrl+Shift+Y"));
   assert.ok(!sameCombo("", ""));
   assert.ok(!sameCombo("Ctrl+Y", undefined));
+});
+
+test("a key pressed is read by where it is, and the modifiers held in a combo's order", () => {
+  assert.deepEqual(heldMods({}), []);
+  assert.deepEqual(heldMods({ metaKey: true, shiftKey: true, ctrlKey: true, altKey: true }), ["Ctrl", "Alt", "Shift", "Win"]);
+  assert.equal(comboKey({ code: "KeyY" }), "Y");
+  assert.equal(comboKey({ code: "Digit7" }), "7");
+  assert.equal(comboKey({ code: "F1" }), "F1");
+  assert.equal(comboKey({ code: "F24" }), "F24");
+  for (const code of ["F25", "F0", "Numpad1", "Space", "ShiftLeft", "Enter", "KeyYY"]) assert.equal(comboKey({ code }), null, code);
+  // What comes of them is what hotkeys.rs takes.
+  assert.equal(comboOf([...heldMods({ ctrlKey: true, shiftKey: true }), comboKey({ code: "KeyY" })].join("+")), "ctrl+shift+Y");
 });

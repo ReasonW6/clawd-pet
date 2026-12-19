@@ -1,8 +1,8 @@
-// The fire in the reasoning slider on the settings page (settings.js): a mosaic in the track that
-// churns the faster and hotter the harder the model is to think, flames on top of it from xhigh up,
-// and the pixels that fly off as the knob snaps into a level. On two small canvases, with one pixel
-// of theirs to a cell of the mosaic and to a flying pixel, which the page blows up: little to draw,
-// as the window does without the GPU.
+// The fire in the reasoning slider on the settings page (settings-effort.js): a mosaic in the
+// track that churns the faster and hotter the harder the model is to think, flames on top of it
+// from xhigh up, and the pixels that fly off as the knob snaps into a level. On two small
+// canvases, with one pixel of theirs to a cell of the mosaic and to a flying pixel, which the page
+// blows up: little to draw, as the window does without the GPU.
 
 /** How wide a cell of the mosaic is, and a pixel of what flies, in CSS px. */
 const CELL = 4;

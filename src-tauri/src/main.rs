@@ -352,7 +352,9 @@ mod tests {
         assert!(["pet.js", "chat.js", "sessions.js", "markdown.js"].iter().all(|s| pet.contains(*s)), "{pet:?}");
         let settings = scripts_of("settings.html");
         assert!(
-            ["settings.js", "settings-recap.js", "settings-gallery.js", "levels.js"].iter().all(|s| settings.contains(*s)),
+            ["settings.js", "settings-ai.js", "settings-memory.js", "settings-recap.js", "settings-gallery.js", "levels.js"]
+                .iter()
+                .all(|s| settings.contains(*s)),
             "{settings:?}"
         );
         assert_eq!(called("index.html"), allowed("main.json"));

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { ymd, parseDay, addDays, weekday, memDayAt, dayMinute, longDay, cardWeek, weekRange, weekCard, periodStart, periodDays, shiftPeriod, durationText } = await import("../ui/days.js");
+const { ymd, parseDay, addDays, weekday, memDayAt, dayMinute, longDay, cardWeek, weekRange, weekCard, periodStart, periodDays, shiftPeriod, durationText, timeOn } = await import("../ui/days.js");
 
 test("days count on across months, years and leap days", () => {
   assert.equal(ymd(new Date(2026, 0, 5, 23, 59)), "2026-01-05");
@@ -98,4 +98,11 @@ test("a length of time is said as the recap shows it", () => {
   assert.deepEqual(durationText(185 * 60), ["3<small>小时</small>5", "分"]);
   assert.deepEqual(durationText(10.5 * 3600), [10.5, "小时"]);
   assert.deepEqual(durationText(150 * 3600), [150, "小时"]);
+});
+
+test("a time is said with 今天 on its day, else with the day", () => {
+  const now = new Date(2026, 11, 19, 21, 5);
+  assert.equal(timeOn(new Date(2026, 11, 19, 9, 3).getTime(), now), "今天 09:03");
+  assert.equal(timeOn(new Date(2026, 11, 18, 23, 59).getTime(), now), "2026年12月18日 23:59");
+  assert.equal(timeOn(new Date(2025, 0, 2, 0, 0).getTime(), now), "2025年1月2日 00:00");
 });

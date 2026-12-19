@@ -2,6 +2,8 @@
 // months the recap shows them in, and the week the pet's weekly card is about: for the pet
 // (pet.js) and the settings page. No page state in here.
 
+import { hhmm } from "./util.js";
+
 const HOUR = 3600 * 1000;
 
 /** A date's day, "YYYY-MM-DD", by the local calendar. */
@@ -39,6 +41,12 @@ export function dayMinute(hm) {
 export function longDay(day) {
   const [y, m, d] = day.split("-").map(Number);
   return `${y}年${m}月${d}日`;
+}
+
+/** When `ms` was, said on `now`: "今天 14:32", or with its day for an older one. */
+export function timeOn(ms, now = new Date()) {
+  const d = new Date(ms);
+  return d.toDateString() === now.toDateString() ? `今天 ${hhmm(d)}` : `${longDay(ymd(d))} ${hhmm(d)}`;
 }
 
 // ---------------------------------------------------------------- the weekly card

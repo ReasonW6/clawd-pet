@@ -20,7 +20,7 @@
 // Every bubble moves on springs rather than CSS transitions, so that a bubble pushed
 // again mid-flight carries on smoothly from wherever it is.
 
-import { MIN, now, pick, el, clamp } from "./util.js";
+import { MIN, now, pick, el, clamp, hhmm, SEND_ICON } from "./util.js";
 import { cutAt, putShorter, foldedAfter, trimCount, replyKept, brokeOff, replyFate, unsay, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn, quotesOf } from "./thread.js";
 import { art, headWords, rowWords, detailOf, aboutAll, foundOf, stateOf, countOf, took, triedLast, online, addStepTo, passSteps, outOn, shortening, endSteps, failLooks, retryGoesOn, retried, settleClaude } from "./steps.js";
 import { chips, mayNameFile, nameOf } from "./files.js";
@@ -177,8 +177,6 @@ const tailSvg = (side, shadowX) =>
   `<svg class="tail ${side}" viewBox="0 0 20 18" aria-hidden="true"><path class="sh" transform="translate(${shadowX} 3)" d="M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2Z"/><path class="f" d="M5 0V2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2V0Z"/><path class="s" d="M5 2C6 7 5 12 1.5 16.5C9 15 15.5 9.5 19 2"/></svg>`;
 const TAIL_LEFT = tailSvg("left", 2);
 const TAIL_RIGHT = tailSvg("right", -2);
-/** As Claude Code's: the Enter that sends. The memory page's box has the same (settings.js). */
-const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14.5 2v7.25H1.25M5.75 5.25l-4.5 4 4.5 4"/></svg>';
 const COPY_ICON =
   '<svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.2A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7"/></svg><svg class="i-ok" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>';
 const STOP_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2.5"/></svg>';
@@ -268,7 +266,7 @@ function clock() {
   if (now() - chat.saidAt < CLOCK_MS) return null;
   chat.saidAt = now();
   const d = new Date();
-  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const time = hhmm(d);
   const today = pet.todayText();
   return today === chat.today ? time : `${today} ${time}`;
 }
