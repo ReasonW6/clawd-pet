@@ -59,6 +59,9 @@ test("a bar is blue, yellow from 75% as it reads, red from 90%, and grey with ol
 test("times read short", () => {
   assert.equal(whenShort(T + 3 * 60 * MIN, T), "13:00");
   assert.equal(whenShort(T + 3 * 24 * 60 * MIN, T), "周四 10:00");
+  // Past midnight, within a day: tomorrow, not later today.
+  assert.equal(whenShort(T + 15 * 60 * MIN, T), "明天 01:00");
+  assert.equal(untilText(T + 15 * 60 * MIN, T), "15 小时 0 分后重置 · 明天 01:00");
   assert.equal(untilText(T + 20 * MIN, T), "20 分钟后重置");
   assert.equal(untilText(T + 150 * MIN, T), "2 小时 30 分后重置 · 12:30");
   assert.equal(untilText(T + 3 * 24 * 60 * MIN, T), "周四 10:00 重置 · 还有 3 天");

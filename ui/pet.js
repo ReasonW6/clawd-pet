@@ -288,6 +288,7 @@ function setShown(on) {
   if (on === shown) return;
   shown = on;
   clearInterval(ticker);
+  ticker = null;
   if (on) {
     ticker = setInterval(tick, 1000);
     resumeSlug = countedSlug;
@@ -633,6 +634,7 @@ function farewell() {
   hush();
   document.body.classList.add("leaving");
   leaving = comeOrGo(LEAVE, new Date());
+  syncHotkeys();
   render();
   // Each ends on an empty frame: by then there is nothing left to see.
   setTimeout(() => {
@@ -650,7 +652,8 @@ let quirked = false;
 
 /** Settle into a calm loop until the next scene is due. */
 function rest(factor = 1) {
-  const [lo, hi] = REST_SECONDS[config.liveliness];
+  // A config.json changed by hand may hold any number: the nearest there is.
+  const [lo, hi] = REST_SECONDS[clamp(Math.round(config.liveliness) || 0, 0, REST_SECONDS.length - 1)];
   const pool = restPool().filter((slug) => slug !== idleBase);
   idleBase = pick(pool.length ? pool : restPool());
   nextSceneAt = now() + (lo + Math.random() * (hi - lo)) * 1000 * factor;
@@ -988,7 +991,7 @@ function render() {
   const top = manifest[slug]?.top ?? 0;
   const topChanged = top !== contentTop;
   contentTop = top;
-  document.documentElement.style.setProperty("--content-top", contentTop);
+  if (topChanged) document.documentElement.style.setProperty("--content-top", contentTop);
   // The room above changed with it: the chat may go back up, or down (the bubble is
   // looked at again in renderBubble). Above, it slides along and is laid out at the end.
   if (topChanged && chat && chatEl.classList.contains("below")) layoutChat();
@@ -1017,8 +1020,9 @@ function renderLabel() {
     // What the pet is up to on its own, and how it feels.
     text = asleep ? (dreamSlug() ? "做梦中" : "睡觉中") : [manifest[currentSlug]?.zh, MOODS[mood()]?.label].filter(Boolean).join(" · ");
   }
-  label.textContent = text;
-  label.hidden = !text;
+  // Once a second, mostly the same: the page is only touched when it changed.
+  if (label.textContent !== text) label.textContent = text;
+  if (label.hidden !== !text) label.hidden = !text;
 }
 
 // ---------------------------------------------------------------- Claude plan usage
@@ -1241,7 +1245,8 @@ function renderBubble() {
 /** The hotkeys are held only while the bubble shows a request (hotkeys.rs). */
 function syncHotkeys() {
   // A question card has no allow / deny to give, so it holds no hotkeys.
-  const req = shown && !perms[0]?.ask ? perms[0] : null;
+  // Nor does a pet on its way out, whose bubble is gone.
+  const req = shown && !leaving && !perms[0]?.ask ? perms[0] : null;
   const want = !req ? "" : req.payload.permission_suggestions?.length ? "always" : "plain";
   if (want === hotkeysFor) return;
   hotkeysFor = want;
@@ -1253,7 +1258,7 @@ function syncHotkeys() {
 function onPermHotkey(action) {
   const req = perms[0];
   const sug = req?.payload.permission_suggestions?.[0];
-  if (!req || !shown || bubble.hidden || req.ask || req.hotkeyed || (action === "always" && !sug)) return;
+  if (!req || !shown || leaving || bubble.hidden || req.ask || req.hotkeyed || (action === "always" && !sug)) return;
   // Not yet on show (undefined) counts as too soon too.
   if (!(performance.now() - req.shownAt >= HOTKEY_SETTLE_MS)) return;
   req.hotkeyed = true;
@@ -1516,6 +1521,8 @@ function removePerm(id) {
 }
 
 async function decide(req, kind, suggestion) {
+  // Answered already (a quick double click, a hotkey with the click): only once.
+  if (!perms.includes(req)) return;
   const body = decisionBody(kind, suggestion);
   removePerm(req.id);
   if (kind !== "pass") recap("approval");
@@ -1698,6 +1705,7 @@ function askGo(req, page) {
 /** Sends the answers: the call's input as it was asked, with `answers` keyed by each
  *  question's text. A question still without one is shown instead. */
 async function askSubmit(req) {
+  if (!perms.includes(req)) return; // sent already
   const a = req.ask;
   const qs = req.payload.tool_input.questions;
   const { answers, missing } = askAnswers(qs, a);
@@ -1849,7 +1857,7 @@ let roomAsked = null;
 /** The room for the chat last told of. */
 let chatRoomTold = "";
 
-function growRoom() {
+function growRoom(height) {
   // Not while it's dragged: the system's move loop goes by the window's rect as it was,
   // and the most room there is changes with where the pet is (`onDragEnd` asks again).
   if (dragging) return;
@@ -1859,7 +1867,7 @@ function growRoom() {
     chatRoomTold = `${high}x${wide}`;
     invoke("set_chat_room", { high: high + BUBBLE_MARGIN, wide });
   }
-  const px = bubble.hidden ? 0 : Math.ceil(bubbleHeight() + BUBBLE_MARGIN);
+  const px = bubble.hidden ? 0 : Math.ceil(height + BUBBLE_MARGIN);
   if (px === roomAsked) return;
   roomAsked = px;
   invoke("set_bubble_need", { px });
@@ -1873,13 +1881,25 @@ function bubbleHeight() {
   return h;
 }
 
+/** What the bubble was last placed for, and the height it then had. Measuring it forces a
+ *  layout, so the once-a-second render doesn't do it again for the same bubble: a change
+ *  of size comes through the ResizeObserver below, a new window or screen with `roomAsked`
+ *  reset. */
+let placedFor = "";
+let placedHeight = 0;
+
 /** Keeps the bubble over the pet as far as the room on screen allows, its tail where it
- *  would be on a bubble right over the pet, clear of the rounded corners. */
-function placeBubble() {
-  growRoom();
-  if (bubble.hidden) return;
+ *  would be on a bubble right over the pet, clear of the rounded corners. `force`: its size
+ *  may have changed. */
+function placeBubble(force = false) {
+  const key = bubble.hidden ? "" : `${bubbleKey}|${innerWidth}x${innerHeight}|${contentTop}|${peekDrawn}`;
+  if (!force && key && key === placedFor && roomAsked !== null) return growRoom(placedHeight);
+  placedFor = key;
+  if (bubble.hidden) return growRoom(0);
+  placedHeight = bubbleHeight();
+  growRoom(placedHeight);
   const area = bubble.parentElement;
-  pickSide(area, bubbleHeight());
+  pickSide(area, placedHeight);
   // Layout sizes, which the pop and shrink animations don't scale. Unshifted, the
   // bubble sits in the middle of its area.
   const w = bubble.offsetWidth;
@@ -1891,8 +1911,11 @@ function placeBubble() {
 }
 
 // What is in the bubble changes its height (an option picked, a line queued), and the
-// window catches up with the room asked for later.
-new ResizeObserver(() => placeBubble()).observe(bubble);
+// window catches up with the room asked for later. Where it moved to is where it is clicked.
+new ResizeObserver(() => {
+  placeBubble(true);
+  queueHitRects();
+}).observe(bubble);
 window.addEventListener("resize", () => {
   roomAsked = null;
   placeBubble();
@@ -2489,7 +2512,7 @@ async function boot() {
       if (!req.ask) return invoke("resolve_permission", { id: req.id, body: "" });
     } else req.anim = pick(ANIMS.permission);
     stir(AWAKE_AFTER_WORK_MS);
-    if (config.permSound && shown && !quiet()) invoke("chime");
+    if (config.permSound && shown && !leaving && !quiet()) invoke("chime");
     perms.push(req);
     const s = session(e.payload.payload);
     if (s.state !== "waiting") wait(s, null, Boolean(req.ask));
@@ -2567,7 +2590,8 @@ async function boot() {
     quota = e.payload;
     refreshQuota();
   });
-  ticker = setInterval(tick, 1000);
+  // Unless a "shown" that came meanwhile has already started it, or the pet is hidden.
+  if (shown && !ticker) ticker = setInterval(tick, 1000);
   // Runs while the pet is hidden too: Claude goes on working then.
   recap("time", { busy: 0 });
   setInterval(recapSample, RECAP_SAMPLE_MS);

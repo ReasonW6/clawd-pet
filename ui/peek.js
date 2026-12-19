@@ -68,6 +68,9 @@ export function stayPeeking() {
 /** Where the card takes clicks, if it is up. */
 export const peekRect = () => card?.el.getBoundingClientRect();
 
+/** Whether a card is up at all. */
+export const peekUp = () => card !== null;
+
 /** Whether the card is about `node`. */
 export const peeksAt = (node) => card?.about === node;
 

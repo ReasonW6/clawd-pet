@@ -112,7 +112,11 @@ export function stateText(s, perms = []) {
 export function tidySessions(t) {
   for (const s of [...sessions.values()]) {
     if (s.state === "compacting" && t - s.compactSince > COMPACT_MAX_MS) s.state = afterCompact(s);
-    if (s.state !== "idle" && t - s.t > STALE_BUSY_MS) s.state = "idle";
+    if (s.state !== "idle" && t - s.t > STALE_BUSY_MS) {
+      // No Stop is coming for it: the next turn starts afresh.
+      s.state = "idle";
+      s.turnStart = 0;
+    }
     if (s.state === "idle" && t - s.t > FORGET_IDLE_MS) sessions.delete(s.id);
   }
 }
@@ -153,6 +157,19 @@ const WAKING_EVENTS = new Set(["SessionStart", "UserPromptSubmit", "PreToolUse",
 /** What a subagent does that would make an idle session look busy. */
 const AGENT_ACTIVITY = new Set(["PreToolUse", "PostToolUse", "PostToolUseFailure"]);
 
+/** Whether a request of session `s` is up in the bubble (pet.js, `perms`): until it is
+ *  answered the session waits, whatever its subagents or parallel calls report meanwhile. */
+const held = (s, pet) => pet.perms.some((x) => x.payload.session_id === s.id);
+
+/** Starts a turn: from its prompt, or from whatever wakes an idle session without one (a
+ *  background task coming back, the desktop app waking it). */
+function startTurn(s) {
+  s.subagents = 0;
+  s.fails = 0;
+  s.turnStart = now();
+  s.nextBreak = s.turnStart + LONG_TASK_MS;
+}
+
 /**
  * One event of a session (a hook's, or one transcript.rs makes up).
  * @param pet what it does things with (pet.js, `pet`): the animations, the bubble, the
@@ -188,12 +205,12 @@ export function onHook(p, pet) {
       s.state = "thinking";
       s.cat = null;
       s.anim = pick(ANIMS.thinking);
-      s.subagents = 0;
-      s.fails = 0;
-      s.turnStart = now();
-      s.nextBreak = s.turnStart + LONG_TASK_MS;
+      startTurn(s);
       break;
     case "PreToolUse": {
+      // A turn that didn't start with a prompt starts here (a subagent's call can't reach
+      // an idle session: see above).
+      if (!s.turnStart) startTurn(s);
       // These wait for the user's answer (a question may get it in the bubble).
       if (p.tool_name === "AskUserQuestion" || p.tool_name === "ExitPlanMode") {
         // Always a fresh wait: any earlier "waiting" belongs to a previous request.
@@ -206,12 +223,13 @@ export function onHook(p, pet) {
       if (cat === "git") s.anim = pick(gitAnims(p.tool_input?.command));
       else if (cat !== s.cat || s.state !== "working") s.anim = pick(ANIMS.tools[cat]);
       if (cat === "agent") pet.playOnce(pick(ANIMS.agentSent), { force: true, minMs: 2500 });
-      s.state = "working";
       s.cat = cat;
+      if (s.state !== "waiting" || !held(s, pet)) s.state = "working";
       break;
     }
     case "PostToolUse":
       if (SPAWN_TOOLS.test(p.tool_name)) s.spawnedAt = now();
+      if (s.state === "waiting" && held(s, pet)) break;
       if (s.state === "waiting") {
         s.state = "working";
         if (p.tool_name === "AskUserQuestion") pet.playOnce(pick(ANIMS.answered), { force: true, minMs: 1500 });
@@ -221,7 +239,7 @@ export function onHook(p, pet) {
       }
       break;
     case "PostToolUseFailure":
-      if (s.state === "waiting") s.state = "working";
+      if (s.state === "waiting" && !held(s, pet)) s.state = "working";
       if (!p.is_interrupt) {
         pet.recap("error");
         s.fails++;

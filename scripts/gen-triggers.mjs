@@ -92,7 +92,7 @@ const TOOL_RULES = {
   todo: "工具是 TodoWrite / TaskCreate / TaskUpdate / TaskList",
   mcp: "其他工具名以 <code>mcp__</code> 开头的工具",
   git: "Bash / PowerShell 命令里出现 <code>git </code>，但不是下面「Git 命令」里那些（status、log、diff 等）",
-  test: "命令里出现 test / jest / vitest / pytest / mocha。结果出来之前不预设成败，跑完看下面两行",
+  test: "命令里有一段（<code>&amp;&amp;</code>、<code>;</code>、管道隔开的）以测试命令开头：npm / pnpm / yarn / bun test、cargo / go / dotnet test、pytest、jest、vitest、mocha、node --test 等。只是看看测试文件（<code>ls tests/</code>）或装测试工具不算。结果出来之前不预设成败，跑完看下面两行",
   install: "命令是 npm / pnpm / yarn / bun / pip / uv / cargo 的 install / add / i / ci",
   build: "命令里出现 build / compile / tsc / make / cargo b",
   bash: "其他 Bash / PowerShell / Monitor 命令",
@@ -494,12 +494,12 @@ const html = `<!doctype html>
       <b>播放方式</b><br>
       <span class="badge loop">循环</span> 状态持续多久就播多久
       <span class="badge force">一次性 · 会打断</span> 立刻播，Claude 正忙也插进来
-      <span class="badge polite">一次性 · 让路</span> Claude 正忙时不显示
+      <span class="badge polite">一次性 · 让路</span> Claude 正忙、或开着 AI 聊天时不显示
       <span class="badge scene">场景 · 让路</span> 几个动画接着演，一有别的事就停
     </div>
     <div>
       <b>同时满足多个条件时，谁说了算</b>（从高到低）
-      <ol><li>被拎起来</li><li>有待审批的权限请求</li><li>「会打断」的一次性动画</li><li>Claude 正在忙的状态动画</li><li>「让路」的一次性动画、它自己的场景</li><li>睡觉</li><li>歇着</li></ol>
+      <ol><li>退出时的离场</li><li>被拎起来</li><li>有待审批的权限请求</li><li>躲在屏幕边上</li><li>「会打断」的一次性动画</li><li>开着 AI 聊天</li><li>Claude 正在忙的状态动画</li><li>「让路」的一次性动画、它自己的场景</li><li>睡觉</li><li>歇着（光标停在旁边时跟着看）</li></ol>
     </div>
     <div>一行里有多个动画时，每次随机选一个。灰色小字是它在 <code>ui/anims.js</code> 里的名字，告诉我要改哪一行时用得上。鼠标停在缩略图上能看到动画的英文代号和单圈时长。</div>
   </div>

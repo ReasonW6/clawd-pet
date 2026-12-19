@@ -51,13 +51,15 @@ export function quotaLook(w, t) {
 
 const pad2 = (n) => String(n).padStart(2, "0");
 export const hm = (ms) => `${pad2(new Date(ms).getHours())}:${pad2(new Date(ms).getMinutes())}`;
-/** "21:30" within a day, "周四 18:00" further off. */
-export const whenShort = (ms, t) => (ms - t < 24 * 60 * MIN ? hm(ms) : `周${"日一二三四五六"[new Date(ms).getDay()]} ${hm(ms)}`);
+const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+/** "21:30" later today, "明天 01:30" within a day but past midnight, "周四 18:00" further off. */
+export const whenShort = (ms, t) =>
+  ms - t < 24 * 60 * MIN ? (sameDay(ms, t) ? hm(ms) : `明天 ${hm(ms)}`) : `周${"日一二三四五六"[new Date(ms).getDay()]} ${hm(ms)}`;
 
 export function untilText(ms, t) {
   const m = Math.max(1, Math.round((ms - t) / MIN));
   if (m < 60) return `${m} 分钟后重置`;
-  if (m < 24 * 60) return `${Math.floor(m / 60)} 小时 ${m % 60} 分后重置 · ${hm(ms)}`;
+  if (m < 24 * 60) return `${Math.floor(m / 60)} 小时 ${m % 60} 分后重置 · ${whenShort(ms, t)}`;
   return `${whenShort(ms, t)} 重置 · 还有 ${Math.floor(m / (24 * 60))} 天`;
 }
 

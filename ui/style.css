@@ -3198,6 +3198,13 @@ body.tight #quota-card {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* The pet's own window: the bubble and menu just appear, the red bar stays red without blinking. */
+  #sprite.squish,
+  #bubble,
+  #menu,
+  #dot,
+  #quota i::after,
+  .pick,
   .msg .head .now,
   .msg .head .art,
   .msg .step,
@@ -3778,4 +3785,14 @@ body.tight #quota-card {
 
 .peek .hint.done {
   color: #4c8a54;
+}
+
+/* Read out by a screen reader, seen by nobody (chat.js, readOut). */
+.read-out {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

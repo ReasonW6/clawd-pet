@@ -190,7 +190,7 @@ function heatOf(cells) {
       zero: "没用",
       total: tokens ? `${tokenKit.countText(all)} token` : "正在数…",
       since: tokens ? (first, n) => `${first}以来，有 ${n} 天用过` : () => "在翻 Claude Code 的对话记录，第一次要等几秒",
-      tell: (day) => [`${tokenKit.countText(on(day).all)} token`, ...tokenParts(on(day)).map(([name, n]) => partOf(name, n))],
+      tell: (day) => [`${tokenKit.countText(on(day).all)} Token`, ...tokenParts(on(day)).map(([name, n]) => partOf(name, n))],
     };
   }
   const minutes = (day) => Math.round(sum(recap.days[day].busy) / 60);

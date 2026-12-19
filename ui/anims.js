@@ -197,6 +197,16 @@ window.TOOL_LABELS = {
   other: "忙活中",
 };
 
+/** Whether a command line runs tests: a test runner at the start of one of its commands
+ *  (after `&&`, `;`, a pipe…), not a word "test" anywhere (`ls tests/`, `npm i -D vitest`). */
+window.runsTests = function runsTests(cmd = "") {
+  const runner =
+    /^(?:\w+=\S*\s+)*(?:(?:npx|pnpx|bunx|uvx)\s+)?(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b|(?:cargo|go|dotnet|deno|mvn|gradle|\.\/gradlew|make)\s+test\b|(?:python3?\s+-m\s+|uv\s+run\s+)?pytest\b|(?:jest|vitest|mocha)\b|node\s+(?:\S+\s+)*?--test\b)/;
+  return String(cmd)
+    .split(/&&|\|\||[;|\n]/)
+    .some((part) => runner.test(part.trim()));
+};
+
 window.toolCategory = function toolCategory(name = "", input = {}) {
   if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(name)) return "edit";
   if (/^(Read|NotebookRead)$/.test(name)) return "read";
@@ -215,7 +225,7 @@ window.toolCategory = function toolCategory(name = "", input = {}) {
     const cmd = String(input.command || "");
     if (/\bego-browser\s/.test(cmd)) return "remoteBrowser";
     if (/\bgit\s/.test(cmd)) return "git";
-    if (/\b(test|tests|jest|vitest|pytest|mocha)\b/.test(cmd)) return "test";
+    if (runsTests(cmd)) return "test";
     if (/\b(npm|pnpm|yarn|bun|pip|uv|cargo)\s+(i|install|add|ci)\b/.test(cmd)) return "install";
     if (/\b(build|compile|tsc|make|cargo\s+b)\b/.test(cmd)) return "build";
     return "bash";

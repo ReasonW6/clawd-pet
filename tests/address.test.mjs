@@ -1,0 +1,20 @@
+// What the settings say about an API address typed in (ui/address.js). Run with `npm test`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { addressTrouble } from "../ui/address.js";
+
+test("an address that works says nothing", () => {
+  for (const a of ["", "  ", "https://api.example.com/v1", " https://api.example.com/v1/ ", "http://localhost:11434/v1", "http://127.0.0.1:1234/v1", "http://[::1]:8080"]) {
+    assert.equal(addressTrouble(a), "", a);
+  }
+});
+
+test("what is wrong with one is said", () => {
+  assert.match(addressTrouble("api.example.com/v1"), /https:\/\//);
+  assert.match(addressTrouble("ftp://api.example.com"), /https:\/\//);
+  assert.match(addressTrouble("https://api.example .com"), /空格/);
+  assert.match(addressTrouble("https://"), /网址|主机名/);
+  assert.match(addressTrouble("https://me:secret@api.example.com"), /用户名和密码/);
+  // Not on this computer, without TLS: the key would go out readable.
+  assert.match(addressTrouble("http://api.example.com/v1"), /不加密/);
+});

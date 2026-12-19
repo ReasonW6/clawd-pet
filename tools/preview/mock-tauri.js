@@ -26,6 +26,8 @@
   xhr.send();
   const config = JSON.parse(xhr.responseText);
   const prompts = readPrompts();
+  /** The API keys there are, by provider: { tail }. */
+  const keys = {};
 
   /** The chat's prompt parts as ai/prompts.rs reads them from prompts.md, without the
    *  pet's own (`# 内部`). */
@@ -106,7 +108,22 @@
       { id: "preview", name: "预览人设", prompt: "你是 Clawd，住在用户电脑桌面上的橙色像素小螃蟹。\n说话短，爱用颜文字。" },
     ],
     ai_prompts: () => prompts,
-    ai_keys: () => ({ keys: {} }),
+    ai_keys: () => ({ keys: structuredClone(keys) }),
+    // Kept by the last few characters, as secrets.rs tells of them; the key itself goes nowhere.
+    ai_key_set: ({ which, key }) => {
+      if (key.trim()) keys[which] = { tail: key.trim().slice(-4) };
+      else delete keys[which];
+      return { keys: structuredClone(keys) };
+    },
+    ai_key_page: () => null,
+    ai_test: () => "你好呀，我在～",
+    ai_models: () => ["preview-chat", "preview-reasoner", "preview-max", "preview-budget", "preview-plain"],
+    hooks_set: ({ install }) => install,
+    hotkey_check: () => null,
+    hotkeys_pause: () => null,
+    statusline_set: ({ install }) => install,
+    git_watch_set: ({ on }) => on,
+    autostart_set: ({ enable }) => enable,
     autostart_get: () => [false, false],
     update_get: () => ({ current: "0.1.0", available: false, checked: null, phase: "idle" }),
     update_idle: () => true,

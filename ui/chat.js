@@ -29,7 +29,7 @@ import { tell, report } from "./trouble.js";
 import { SMALL_ROOM, sizesOn, columnOf, fitting, growsIn } from "./boxes.js";
 import { startIcons } from "./icons.js";
 import { wordsIn, pickedWords, unpick, placePick, pickRect, startPick, waiting } from "./quote.js";
-import { startPeek, peek, repeek, peeksAt, unpeek, stayPeeking, peekRect, placePeek, intoPeek, peekKeys, swapWords, drawSources, drawSearches, drawPictures, drawTrouble } from "./peek.js";
+import { startPeek, peek, repeek, peeksAt, peekUp, unpeek, stayPeeking, peekRect, placePeek, intoPeek, peekKeys, swapWords, drawSources, drawSearches, drawPictures, drawTrouble } from "./peek.js";
 
 const { invoke } = window.__TAURI__.core;
 const chatEl = document.getElementById("chat");
@@ -581,7 +581,9 @@ function fillCompose(m, text, files = []) {
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation(); // not on to the page, where Esc closes the whole chat
-      if (m.standby) closeChat();
+      // A card or a picture up big goes first.
+      if (peekUp()) unpeek(true);
+      else if (m.standby) closeChat();
       else if (m === chat.editing) endEdit(m);
       else dropCompose(m);
     } else if (e.key === "Tab" && m.standby) {
@@ -960,17 +962,25 @@ async function ask(m, asked, carry = null) {
   if (chat.reading) chat.looked = true;
   // What went to the model after the message stays with it, so that the chat sent along next
   // time starts the same; changed on the way ("asked-tail"), it is that instead.
-  const tail = await invoke("ai_chat", {
-    id,
-    chat: chat.seq,
-    history: chat.history,
-    now: chat.today,
-    day: chat.day,
-    clock: carry === null ? clock() : null,
-    looked: chat.looked,
-    opener: chat.opener || null,
-    carry,
-  });
+  let tail;
+  try {
+    tail = await invoke("ai_chat", {
+      id,
+      chat: chat.seq,
+      history: chat.history,
+      now: chat.today,
+      day: chat.day,
+      clock: carry === null ? clock() : null,
+      looked: chat.looked,
+      opener: chat.opener || null,
+      carry,
+    });
+  } catch (e) {
+    // Turned down before it got going: no "error" is coming for it, so the reply ends here,
+    // as gone wrong, rather than thinking for ever with nothing to be sent after it.
+    onAi({ id, kind: "error", text: String(e?.message ?? e) });
+    return;
+  }
   asked.tail ??= tail || "";
 }
 
@@ -1057,10 +1067,10 @@ function stepChanged(r) {
   layoutChat();
 }
 
-export function onAi({ id, kind, text }) {
-  if (!chat || id !== chat.req) return; // from a chat closed since, or an earlier message
-  const r = chat.reply;
-  if (kind === "text") {
+/** What each kind of event of the reply under way (ai.rs, the "ai" events) does to reply
+ *  `r`, with what the event says (`text`). Kinds handled alike share one. */
+const ON_AI = {
+  text(r, text) {
     if (chat.phase === "waiting") {
       chat.phase = "typing";
       pet.render();
@@ -1075,7 +1085,8 @@ export function onAi({ id, kind, text }) {
     typing.add(r);
     typeOn();
     updateHead(r);
-  } else if (kind === "unsay") {
+  },
+  unsay(r, text) {
     // What came last was the model thinking, unmarked until it ended: back to `text`,
     // which is what came before it.
     if (!r.full) return;
@@ -1087,71 +1098,86 @@ export function onAi({ id, kind, text }) {
     }
     stepChanged(r);
     pet.render();
-  } else if (kind === "look") {
+  },
+  look(r) {
     chat.looked = true;
     addStep(r, "look");
     pet.playOnce(ANIMS.chatSnap[0], { force: true, minMs: 0 });
-  } else if (kind === "look-shot") {
+  },
+  "look-shot"(r, text) {
     // There to be seen in its card (look).
     const s = r.steps.findLast((x) => x.how === "look");
     if (s) s.shot = text;
     stepChanged(r);
-  } else if (kind === "look-fail" || kind === "blind") {
+  },
+  "look-fail"(r, text, kind) {
     failLooks(r.steps, kind === "blind");
     stepChanged(r);
-  } else if (kind === "web-start") {
+  },
+  "web-start"(r, text) {
     // What it asked went out, whether or not anything comes back. The pet looks it up
     // meanwhile (chatSlug). One only told of once it was over goes before what the round
     // has said so far, which may be about it already.
     chat.searched = true;
     addStep(r, text.how, text.what, text.late ? (r.steps.at(-1)?.at ?? 0) : undefined, text.n);
     pet.render();
-  } else if (kind === "web-what") {
+  },
+  "web-what"(r, text) {
     const s = r.steps.findLast((x) => x.how === text.how && x.state === "busy");
     if (s) s.what = text.what;
     stepChanged(r);
-  } else if (kind === "web-done" || kind === "web-fail") {
+  },
+  "web-done"(r, text, kind) {
     const s = outOn(r.steps, text.how, text.n);
     if (s) s.state = kind === "web-done" ? "done" : "fail";
     stepChanged(r);
     pet.render();
-  } else if (kind === "sources") {
+  },
+  sources(r, text) {
     for (const s of text.pages) keepSource(chat.sources, s);
     // They come just before the search, or the reading, they are from is done (ai.rs).
     const from = outOn(r.steps, "search", text.n) ?? outOn(r.steps, "read", text.n);
     if (from) from.found = text.pages.map((s) => s.n);
     for (const row of r.els.values()) if (row.looked) relookSteps(row);
-  } else if (kind === "asked-tail") {
+  },
+  "asked-tail"(r, text) {
     // The reminder sent with the question, changed on the way (its search turned down).
     const asked = chat.history.findLast((h) => h.role === "user");
     if (asked) asked.tail = text;
-  } else if (kind === "recall") {
+  },
+  recall(r, text) {
     addStep(r, "recall", text);
-  } else if (kind === "setting") {
+  },
+  setting(r, text) {
     addStep(r, "setting", [text]);
-  } else if (kind === "file") {
+  },
+  file(r, text) {
     // Read by the model, not only given: what it says may come from the file, as with a
     // screenshot (look). Set even when the reply is stopped before it ends.
     chat.looked = true;
     addStep(r, "file", [text]);
     pet.render();
-  } else if (kind === "file-fail") {
+  },
+  "file-fail"(r) {
     const s = r.steps.findLast((x) => x.how === "file");
     if (s) s.state = "fail";
     stepChanged(r);
     pet.render();
-  } else if (kind === "claude-ask") {
+  },
+  "claude-ask"(r, text, kind, id) {
     // Where to open Claude, or whether to, is asked over the pet.
     addStep(r, text.task ? "claude" : "open");
     pet.askClaude({ id, ...text });
-  } else if (kind === "claude" || kind === "claude-no" || kind === "claude-fail") {
+  },
+  claude(r, text, kind) {
     // Only opened, with no work going to it (`bare`), that is what the step says.
     const how = text.bare ? "open" : "claude";
     if (!r.steps.some((s) => s.how === how && s.state === "busy")) addStep(r, how);
     settleClaude(r.steps.findLast((x) => x.how === how), kind, END_NAMES[text.end], text.why);
     stepChanged(r);
     if (kind === "claude" && !text.bare) pet.playOnce(ANIMS.claudeHandoff[0], { force: true, minMs: 0 });
-  } else if (kind === "retry") {
+  },
+  retry(r, text) {
     // The same request gone wrong again, some words on or none: still the one step. What was
     // being said goes on from where it broke off, so the step goes before that.
     if (!retryGoesOn(r.steps, text.n)) addStep(r, "retry", [], r.steps.at(-1)?.at ?? 0);
@@ -1160,15 +1186,18 @@ export function onAi({ id, kind, text }) {
     stepChanged(r);
     // Its card is up: with this one in it too.
     for (const line of r.body.querySelectorAll(".step .line")) if (line.tries === s.tries) relook(line);
-  } else if (kind === "round") {
+  },
+  round(r) {
     addStep(r, "round");
-  } else if (kind === "shorten") {
+  },
+  shorten(r) {
     // It may take a few goes: still the one step.
     const short = shortening(r.steps);
     if (!short) return addStep(r, "shorten");
     short.state = "busy";
     stepChanged(r);
-  } else if (kind === "short") {
+  },
+  short(r, text) {
     // What was said was too long for the model, so the chat goes on with this instead: all but
     // the latest of it (`kept`) is a summary now. An edit of what went into that starts the
     // chat over (cutAt); one after it goes back to just before its entry, as ever.
@@ -1178,15 +1207,45 @@ export function onAi({ id, kind, text }) {
     const short = shortening(r.steps);
     if (short) [short.kept, short.state] = [true, "done"];
     stepChanged(r);
-  } else if (kind === "halfway") {
+  },
+  halfway(r, text) {
     [r.aloud, r.searches] = [text.aloud, text.search];
-  } else if (kind === "done" || kind === "error") {
+  },
+  done(r, text, kind) {
     r.tried = triedLast(r.steps.slice(r.stepsFrom ?? 0)); // and it still went wrong, if it did
     endReply(r);
     r.error = kind === "error" ? text : null;
     r.refused = kind === "done" && text === "refused";
     finishReply(r);
-  }
+  },
+};
+ON_AI["blind"] = ON_AI["look-fail"];
+ON_AI["web-fail"] = ON_AI["web-done"];
+ON_AI["claude-no"] = ON_AI["claude"];
+ON_AI["claude-fail"] = ON_AI["claude"];
+ON_AI["error"] = ON_AI["done"];
+
+export function onAi({ id, kind, text }) {
+  if (!chat || id !== chat.req) return; // from a chat closed since, or an earlier message
+  if (Object.hasOwn(ON_AI, kind)) ON_AI[kind](chat.reply, text, kind, id);
+}
+
+// A screen reader isn't told of a reply as it is typed out, which would be a word at a time:
+// what it came to is read out once it is over, from a region of the page nobody sees.
+const readOutEl = el("div", "read-out");
+readOutEl.setAttribute("role", "status");
+readOutEl.setAttribute("aria-live", "polite");
+
+/** Reads out what reply `r` came to: the answer as drawn (not its Markdown), else what went wrong. */
+function readOut(r) {
+  const said = [...r.body.childNodes]
+    .filter((n) => n !== r.head && n !== r.work)
+    .map((n) => n.textContent.trim())
+    .filter(Boolean)
+    .join("\n");
+  readOutEl.textContent = "";
+  // Set anew in the next frame, so that the same words twice are read twice.
+  requestAnimationFrame(() => (readOutEl.textContent = said));
 }
 
 /** Where Claude is opened (handoff.rs). */
@@ -1271,9 +1330,28 @@ function place(box, nodes) {
   nodes.forEach((n, i) => box.childNodes[i] !== n && box.insertBefore(n, box.childNodes[i] || null));
 }
 
+/** A reply still coming in is drawn again from its Markdown every frame; past this many
+ *  characters in one piece of it, at most once in LONG_DRAW_MS, or a long one drops frames. */
+const LONG_TEXT = 4000;
+const LONG_DRAW_MS = 50;
+
 function drawText(box, text, r) {
   if (box.src === text) return;
+  if (!r.finished && text.length > LONG_TEXT && now() - (box.drawnAt || 0) < LONG_DRAW_MS) {
+    // The latest of it is drawn a moment later, should nothing more come in by then.
+    box.want = text;
+    box.later ||= setTimeout(() => {
+      box.later = 0;
+      if (chat?.reply !== r || r.finished || !box.isConnected || box.src === box.want) return;
+      drawText(box, box.want, r);
+      layoutChat();
+    }, LONG_DRAW_MS);
+    return;
+  }
+  clearTimeout(box.later);
+  box.later = 0;
   box.src = text;
+  box.drawnAt = now();
   try {
     // Drawn as long lines are set to wrap (wrapCode): the blocks there already then compare
     // the same, and aren't drawn again every frame.
@@ -1725,6 +1803,7 @@ function finishReply(r) {
   }
   if (!r.foldLater && !r.fold) suit(r);
   chat.phase = "idle";
+  readOut(r);
   // Typing straight away carries on the chat, unless the focus went elsewhere at any
   // point since the message was sent, or text in the reply is being selected.
   // Files dropped meanwhile bring the box up, on show, wherever the focus is: dropping them
@@ -2924,6 +3003,7 @@ function wrapCode(on) {
 export function startChat(p) {
   pet = p;
   chatEl.prepend(viewEl, moreEl);
+  chatEl.append(readOutEl);
   try {
     chatEl.classList.toggle("nowrap", localStorage.getItem("codeWrap") === "false");
   } catch {}
@@ -2940,7 +3020,12 @@ export function startChat(p) {
   viewEl.addEventListener("mousedown", (e) => e.preventDefault());
   document.addEventListener("keydown", (e) => {
     if (!chat || composing()) return;
-    if (e.key === "Escape") return closeChat();
+    if (e.key === "Escape") {
+      // A card or a picture up big goes first, then the chat.
+      if (!peekUp()) return closeChat();
+      e.preventDefault();
+      return unpeek(true);
+    }
     // A key typed with the reply up but the box not focused: into the box it goes, input
     // methods' keys included. Only while the pet has kept the focus since the message was
     // sent; not a key meant for a focused button or link, nor while the chat is moved aside.
@@ -3010,6 +3095,13 @@ export function startChat(p) {
     if (!a) return;
     e.preventDefault();
     invoke("open_link", { url: a.getAttribute("href") });
+  });
+  // A middle click on a link would open it in a window of the pet's own: in the browser too.
+  chatEl.addEventListener("auxclick", (e) => {
+    const a = e.target.closest("a[href]");
+    if (!a) return;
+    e.preventDefault();
+    if (e.button === 1) invoke("open_link", { url: a.getAttribute("href") });
   });
   chatEl.addEventListener("pointerover", (e) => {
     const at = e.target.closest(PEEKS);

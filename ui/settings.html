@@ -56,7 +56,7 @@
             </span>
             <div id="fs-fold" class="fold">
               <div id="fs-exclude" class="capsules"></div>
-              <button id="fs-fold-toggle" class="fold-toggle ghost" hidden><span></span><i class="chevron"></i></button>
+              <button id="fs-fold-toggle" class="fold-toggle ghost" aria-expanded="false" aria-controls="fs-exclude" hidden><span></span><i class="chevron"></i></button>
             </div>
           </div>
         </div>
@@ -216,7 +216,7 @@
             <input type="checkbox" class="switch" data-key="weeklyCard" />
           </label>
         </div>
-        <p class="hint">只记次数、时长、token 数和项目文件夹名，不记会话标题、你说的话和文件内容，只存在本机。</p>
+        <p class="hint">只记次数、时长、Token 数和项目文件夹名，不记会话标题、你说的话和文件内容，只存在本机。</p>
       </section>
 
       <!-- ------------------------------------------------ AI 聊天 -->
@@ -350,7 +350,7 @@
             </span>
           </div>
           <div class="row" id="ai-base-row">
-            <span class="text"><b>API 地址</b></span>
+            <span class="text"><b>API 地址</b><small class="bad" id="ai-base-bad" aria-live="polite" hidden></small></span>
             <input type="text" id="ai-base" class="wide" spellcheck="false" />
           </div>
           <div class="row">
@@ -463,7 +463,7 @@
           </div>
         </div>
         <div class="card">
-          <a class="row more" id="prompts-toggle">
+          <a class="row more" id="prompts-toggle" role="button" aria-expanded="false" aria-controls="prompts-box">
             <span class="text"><b>其余的系统提示词</b><small id="prompts-summary"></small></span>
             <i class="chevron"></i>
           </a>
