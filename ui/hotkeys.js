@@ -38,3 +38,13 @@ export function sameCombo(a, b) {
   };
   return Boolean(a && b) && norm(a) === norm(b);
 }
+
+/** The modifiers held in a key event, as a combo is written with them. */
+export const heldMods = (e) => [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Win"].filter(Boolean);
+
+/** The key of a key event a combo can end with: a letter, a digit or F1–F24, by where it is on
+ *  the keyboard (`code`), so that any layout gives the same combo; null for any other. */
+export function comboKey(e) {
+  const m = /^(?:Key([A-Z])|Digit([0-9])|(F(?:[1-9]|1[0-9]|2[0-4])))$/.exec(e.code);
+  return m && (m[1] || m[2] || m[3]);
+}

@@ -470,7 +470,7 @@ label.row:has(> .switch:enabled):hover {
   gap: 8px;
 }
 
-/* Of no use until another switch is on (data-needs in settings.js): greyed, out of reach,
+/* Of no use until another switch is on (data-needs in settings-fields.js): greyed, out of reach,
    and saying which switch. */
 .off > :not(.text, .needs),
 .off .text > :not(.needs, label),
@@ -572,7 +572,7 @@ input[type="number"] {
   width: 68px;
 }
 
-/* Filled in up to the knob (--at, 0 to 1, from settings.js). */
+/* Filled in up to the knob (--at, 0 to 1, from settings-fields.js). */
 input[type="range"] {
   flex: none;
   appearance: none;
@@ -901,7 +901,7 @@ button.link[hidden] {
   color: #fff;
 }
 
-/* ---- drop-downs: a button over the hidden <select>, and a list of our own (settings.js) */
+/* ---- drop-downs: a button over the hidden <select>, and a list of our own (settings-controls.js) */
 
 select.native {
   display: none;
@@ -979,7 +979,7 @@ select.native {
   }
 }
 
-/* What a right click brings up (openMenu in settings.js), over an open list too. */
+/* What a right click brings up (openMenu in settings-controls.js), over an open list too. */
 .dropdown-pop.menu {
   z-index: 110;
   gap: 0;
@@ -1107,7 +1107,7 @@ small.bad:not(:empty)::before,
   margin-right: 6px;
 }
 
-/* Asks before something that can't be brought back (askFirst in settings.js). */
+/* Asks before something that can't be brought back (askFirst in settings-controls.js). */
 #confirm {
   width: 340px;
   padding: 16px 18px 14px;
@@ -1205,7 +1205,7 @@ small.bad:not(:empty)::before,
   font-family: "Cambria Math", math;
 }
 
-/* ---- permission hotkeys: each combo in a key capture of its own (settings.js) */
+/* ---- permission hotkeys: each combo in a key capture of its own (settings-hotkeys.js) */
 
 #hotkeys-card[hidden],
 #hotkey-list[hidden] {
@@ -1942,7 +1942,7 @@ input.wide,
   cursor: not-allowed;
 }
 
-/* ---- how hard the model thinks: a slider that burns (settings.js, blaze.js) */
+/* ---- how hard the model thinks: a slider that burns (settings-effort.js, blaze.js) */
 
 .effort-line {
   display: flex;
@@ -2221,7 +2221,7 @@ input.wide,
   width: 100%;
 }
 
-/* Not a number of tokens where one is wanted (markBudget in settings.js). */
+/* Not a number of tokens where one is wanted (markBudget in settings-ai.js). */
 .level-row input[aria-invalid="true"] {
   border-color: var(--bad);
 }
@@ -2983,7 +2983,7 @@ button.danger:not(:disabled):hover {
   display: none;
 }
 
-/* Little icons on a pixel grid (settings.js), in the pet's orange. */
+/* Little icons on a pixel grid (settings-kit.js), in the pet's orange. */
 .pix {
   flex: none;
   width: 14px;

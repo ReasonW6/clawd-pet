@@ -1,4 +1,4 @@
-// What is wrong with an API address typed in the settings (settings.js), said before the first
+// What is wrong with an API address typed in the settings (settings-ai.js), said before the first
 // request does. The backend checks again on its own (ai/target.rs); nothing here sends a key.
 
 /** Hosts on this computer or the local network, where a model server without TLS (Ollama,

@@ -35,3 +35,18 @@ export function overlap(a, b) {
   const inA = minutes(a);
   return [...minutes(b)].some((t) => inA.has(t));
 }
+
+/** What the settings page says under the windows (`list`): that one starts when it ends and so
+ *  is never on, or that two overlap, the pet going by the first one listed meanwhile (windowAt);
+ *  "" for neither. */
+export function overlapText(list) {
+  // Starting when it ends, it takes no time at all, and is never on.
+  const empty = list.findIndex((w) => w.start === w.end);
+  if (empty >= 0) return `第 ${empty + 1} 段开始和结束是同一个时间，这段不会生效`;
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      if (overlap(list[i], list[j])) return `第 ${i + 1} 段和第 ${j + 1} 段时间重叠了，重叠的那会儿按第 ${i + 1} 段算`;
+    }
+  }
+  return "";
+}

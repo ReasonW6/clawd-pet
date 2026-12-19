@@ -2,7 +2,8 @@
 // is listed, and the path a new one gets, which has to be the one memory.rs keeps it under.
 // No page state in here.
 
-import { longDay } from "./days.js";
+import { hhmm } from "./util.js";
+import { ymd, longDay } from "./days.js";
 
 /** What the pet makes of the user, which these pages treat as a note (memory.rs calls it the
  *  same). */
@@ -87,3 +88,34 @@ export function updatedAgo(day, today) {
   if (days < 7) return `更新于 ${days} 天前`;
   return `更新于 ${longDay(day)}`;
 }
+
+/** When the notes were last put in order (`lastTidied`, ms), said on `now`: to the second;
+ *  only the day (`lastDream`) for a tidy from before the time was kept. */
+export function tidiedText({ lastTidied, lastDream }, now = new Date()) {
+  if (!lastTidied) return lastDream ? `上次整理：${longDay(lastDream)}` : "还没整理过";
+  const d = new Date(lastTidied);
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const day = ymd(d) === ymd(now) ? "今天" : ymd(d) === ymd(yesterday) ? "昨天" : longDay(ymd(d));
+  return `上次整理：${day} ${hhmm(d)}:${String(d.getSeconds()).padStart(2, "0")}`;
+}
+
+/** What a change asked for in words made (`Made` in memory.rs), in words; "" for nothing. */
+export function madeText(made) {
+  const kinds = [
+    [made?.added, "加了", "行"],
+    [made?.changed, "改了", "行"],
+    [made?.dropped, "删了", "行"],
+    [made?.about, "改了", "条摘要"],
+  ];
+  return kinds
+    .filter(([n]) => n)
+    .map(([n, verb, unit]) => `${verb} ${n} ${unit}`)
+    .join("、");
+}
+
+/** The lines written in `text`, a thing each: trimmed, the empty ones left out. */
+export const linesIn = (text) =>
+  text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);

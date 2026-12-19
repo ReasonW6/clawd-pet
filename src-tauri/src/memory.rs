@@ -108,7 +108,7 @@ const KNOWS_FEW: usize = 8;
 /// ask about then.
 const DREAM_EVERY: i64 = 3;
 /// What the pet makes of the user, at most, in characters; and what the user writes of
-/// themselves in its place (settings.js says so as they write): it goes at the start of every
+/// themselves in its place (settings-memory.js says so as they write): it goes at the start of every
 /// chat, as the notes do, so it can't be as long as they like.
 const PORTRAIT_MAX: usize = 400;
 const PORTRAIT_MINE_MAX: usize = 2000;
