@@ -21,8 +21,9 @@
 // again mid-flight carries on smoothly from wherever it is.
 
 import { MIN, now, pick, el, clamp } from "./util.js";
-import { cutAt, putShorter, foldedAfter, trimCount, replyKept, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn, quotesOf } from "./thread.js";
+import { cutAt, putShorter, foldedAfter, trimCount, replyKept, brokeOff, replyFate, unsay, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn, quotesOf } from "./thread.js";
 import { art, headWords, rowWords, detailOf, aboutAll, foundOf, stateOf, countOf, took, triedLast, online } from "./steps.js";
+import { addStepTo, passSteps, outOn, shortening, endSteps, failLooks, retryGoesOn, retried, settleClaude } from "./steps.js";
 import { chips, mayNameFile, nameOf } from "./files.js";
 import { labels, withLinks, pagesUsed, spotIn, atSpot } from "./cites.js";
 import { tell, report } from "./trouble.js";
@@ -1044,16 +1045,10 @@ function setHead(r, icon, words, more = "") {
 /** A step of the reply: something it went and did, from here on in what it says. `trip`: for
  *  one through Exa, which of those it is, as several may be out at once. */
 function addStep(r, how, what = [], at = r.full.length, trip = undefined) {
-  if (how !== "round") passSteps(r);
-  r.steps.push({ how, what, at, trip, state: how === "round" ? "done" : "busy" });
+  addStepTo(r.steps, how, what, at, trip);
   showReply(r);
   updateHead(r);
   layoutChat();
-}
-
-/** Steps that don't tell when they are over are, once anything else comes. */
-function passSteps(r) {
-  for (const s of r.steps) if (s.state === "busy" && ["look", "recall", "setting", "file", "retry"].includes(s.how)) s.state = "done";
 }
 
 /** A step changed: how it stands, or what it is about. */
@@ -1061,18 +1056,6 @@ function stepChanged(r) {
   showReply(r);
   updateHead(r);
   layoutChat();
-}
-
-/** The step under way that went online as `how`, on that `trip` if it has one. */
-const outOn = (r, how, trip) => r.steps.find((s) => s.how === how && s.trip === trip && s.state === "busy");
-
-/** The chat being put shorter for this reply, if it was. */
-const shortening = (r) => r.steps.find((s) => s.how === "shorten");
-
-/** Put shorter, but nothing came of it: the chat is as it was. */
-function dropShortening(r) {
-  const s = shortening(r);
-  if (s && !s.kept) r.steps.splice(r.steps.indexOf(s), 1);
 }
 
 export function onAi({ id, kind, text }) {
@@ -1083,10 +1066,10 @@ export function onAi({ id, kind, text }) {
       chat.phase = "typing";
       pet.render();
     }
-    passSteps(r);
+    passSteps(r.steps);
     // Put shorter, the answer is coming (the shorter chat took the old one's place with
     // "short", as soon as it was put shorter).
-    const short = shortening(r);
+    const short = shortening(r.steps);
     if (short) short.state = "done";
     r.full += text;
     r.buffer += text;
@@ -1097,11 +1080,7 @@ export function onAi({ id, kind, text }) {
     // What came last was the model thinking, unmarked until it ended: back to `text`,
     // which is what came before it.
     if (!r.full) return;
-    r.full = text;
-    for (const s of r.steps) s.at = Math.min(s.at, text.length);
-    r.shown = r.shown.slice(0, text.length);
-    r.buffer = text.slice(r.shown.length);
-    r.typedAt = 0;
+    unsay(r, text);
     if (!text) chat.phase = "waiting"; // nothing said yet after all
     if (r.buffer) {
       typing.add(r);
@@ -1119,11 +1098,7 @@ export function onAi({ id, kind, text }) {
     if (s) s.shot = text;
     stepChanged(r);
   } else if (kind === "look-fail" || kind === "blind") {
-    for (const s of r.steps) {
-      if (s.how !== "look" || (kind === "look-fail" && s.state !== "busy")) continue;
-      s.state = "fail";
-      if (kind === "blind") s.note = "这个模型看不了图";
-    }
+    failLooks(r.steps, kind === "blind");
     stepChanged(r);
   } else if (kind === "web-start") {
     // What it asked went out, whether or not anything comes back. The pet looks it up
@@ -1137,14 +1112,14 @@ export function onAi({ id, kind, text }) {
     if (s) s.what = text.what;
     stepChanged(r);
   } else if (kind === "web-done" || kind === "web-fail") {
-    const s = outOn(r, text.how, text.n);
+    const s = outOn(r.steps, text.how, text.n);
     if (s) s.state = kind === "web-done" ? "done" : "fail";
     stepChanged(r);
     pet.render();
   } else if (kind === "sources") {
     for (const s of text.pages) keepSource(chat.sources, s);
     // They come just before the search, or the reading, they are from is done (ai.rs).
-    const from = outOn(r, "search", text.n) ?? outOn(r, "read", text.n);
+    const from = outOn(r.steps, "search", text.n) ?? outOn(r.steps, "read", text.n);
     if (from) from.found = text.pages.map((s) => s.n);
     for (const row of r.els.values()) if (row.looked) relookSteps(row);
   } else if (kind === "asked-tail") {
@@ -1174,23 +1149,15 @@ export function onAi({ id, kind, text }) {
     // Only opened, with no work going to it (`bare`), that is what the step says.
     const how = text.bare ? "open" : "claude";
     if (!r.steps.some((s) => s.how === how && s.state === "busy")) addStep(r, how);
-    const s = r.steps.findLast((x) => x.how === how);
-    s.state = kind === "claude" ? "done" : "fail";
-    if (kind === "claude") s.what = [END_NAMES[text.end]];
-    else s.note = kind === "claude-no" ? "你说先不了" : text.why;
+    settleClaude(r.steps.findLast((x) => x.how === how), kind, END_NAMES[text.end], text.why);
     stepChanged(r);
     if (kind === "claude" && !text.bare) pet.playOnce(ANIMS.claudeHandoff[0], { force: true, minMs: 0 });
   } else if (kind === "retry") {
     // The same request gone wrong again, some words on or none: still the one step. What was
     // being said goes on from where it broke off, so the step goes before that.
-    let s = r.steps.at(-1);
-    if (s?.how !== "retry" || s.n >= text.n) {
-      addStep(r, "retry", [], s?.at ?? 0);
-      s = r.steps.at(-1);
-    }
-    s.state = "busy";
-    (s.tries ??= []).push({ n: text.n, why: text.why, secs: text.secs });
-    Object.assign(s, { n: text.n, of: text.of, what: [tell(text.why).title] });
+    if (!retryGoesOn(r.steps, text.n)) addStep(r, "retry", [], r.steps.at(-1)?.at ?? 0);
+    const s = r.steps.at(-1);
+    retried(s, text, tell(text.why).title);
     stepChanged(r);
     // Its card is up: with this one in it too.
     for (const line of r.body.querySelectorAll(".step .line")) if (line.tries === s.tries) relook(line);
@@ -1198,7 +1165,7 @@ export function onAi({ id, kind, text }) {
     addStep(r, "round");
   } else if (kind === "shorten") {
     // It may take a few goes: still the one step.
-    const short = shortening(r);
+    const short = shortening(r.steps);
     if (!short) return addStep(r, "shorten");
     short.state = "busy";
     stepChanged(r);
@@ -1209,7 +1176,7 @@ export function onAi({ id, kind, text }) {
     chat.history = putShorter(chat.history, text.history, text.kept);
     chat.folded = foldedAfter(chat.items, chat.history, text.kept, chat.folded);
     // Done, and stays done: the turn may still go wrong or be stopped after this.
-    const short = shortening(r);
+    const short = shortening(r.steps);
     if (short) [short.kept, short.state] = [true, "done"];
     stepChanged(r);
   } else if (kind === "halfway") {
@@ -1229,9 +1196,7 @@ export const END_NAMES = { desktop: "桌面版", cli: "命令行" };
 /** Nothing more is coming of the reply: whatever was under way came to nothing. */
 function endReply(r) {
   r.ended = true;
-  passSteps(r);
-  dropShortening(r);
-  for (const s of r.steps) if (s.state === "busy") s.state = "fail";
+  endSteps(r.steps);
 }
 
 // The reply is typed out at a steady pace, however the text arrives: faster when it
@@ -1723,28 +1688,22 @@ function finishReply(r) {
   r.overAt = now();
   clearTimeout(r.headTimer);
   // Gone wrong with something to show for it, it stays as it is, to go on from there.
-  const did = r.steps.some((s) => s.state === "done" && !["round", "retry", "shorten"].includes(s.how));
-  r.broke = Boolean(r.error) && (Boolean(r.full.trim()) || did);
-  if (r.broke) {
-    breakOff(r);
-  } else if (replyKept(r)) {
+  r.broke = brokeOff(r);
+  const fate = replyFate(r);
+  if (fate === "keep") {
     keepSaid(r);
-    // Stopped, what there is may be from a search its provider has yet to tell of.
-    if (r.stopped && r.searches) chat.searched = true;
-  } else if (r.stopped) {
-    // Before it answered, or where that may have been the model still thinking: the question
-    // stays in the chat, for the next message to go by, with nothing for an answer (ai.rs
-    // `Turn::words`). Memory doesn't go over it.
+  } else if (fate === "blank") {
+    // The question stays in the chat, for the next message to go by, with nothing for an
+    // answer; memory doesn't go over it.
     r.said = { role: "assistant", text: "" };
     chat.history.push(r.said);
     chat.log.pop();
   } else {
-    // Gone wrong, or declined: neither the question nor what it said goes on as context, nor
-    // to memory, and the time may have gone with them.
-    chat.history.pop();
-    chat.log.pop();
-    chat.saidAt = 0;
+    unask();
   }
+  if (r.broke) breakOff(r);
+  // Stopped, what there is may be from a search its provider has yet to tell of.
+  else if (fate === "keep" && r.stopped && r.searches) chat.searched = true;
   if (!r.broke && (r.error || !r.full.trim())) {
     // Nothing to show for it. Not answered, the question stays up, to be asked again as it was.
     r.failed = !r.stopped;
@@ -1798,18 +1757,18 @@ function keepSaid(r) {
   r.logged = logChat("assistant", text);
 }
 
+/** The question the reply was to goes neither on as context nor to memory, and the time may
+ *  have gone with it. */
+function unask() {
+  chat.history.pop();
+  chat.log.pop();
+  chat.saidAt = 0;
+}
+
 /** A reply went wrong halfway: what there is of it stays, as far as it got, in the chat as
- *  well, so that the next message has it to go by; under it, a way to have it go on. */
+ *  well (replyFate), so that the next message has it to go by; under it, a way to have it go on. */
 function breakOff(r) {
   r.failed = true; // the question stays up
-  if (r.full.trim()) {
-    keepSaid(r);
-  } else {
-    // Nothing said to answer the question with.
-    chat.history.pop();
-    chat.log.pop();
-    chat.saidAt = 0;
-  }
   showReply(r);
   setHead(r, "stopped", r.full.trim() ? "说到一半断了" : "做到一半断了");
   r.head.classList.remove("live");

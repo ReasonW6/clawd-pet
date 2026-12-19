@@ -86,6 +86,75 @@ export function took(ms) {
   return s % 60 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${s / 60} 分钟`;
 }
 
+// ---- how the steps of a reply (`r.steps`, oldest first) go, as the backend tells of them
+// (chat.js `onAi`). Each is { how, what, at, trip, state: "busy" | "done" | "fail", ... }:
+// `at`, where among the reply's words it came; `trip`, which trip online it was, for those
+// that go online.
+
+/** The steps that don't tell when they are over are, once anything else comes. */
+export function passSteps(steps) {
+  for (const s of steps) if (s.state === "busy" && ["look", "recall", "setting", "file", "retry"].includes(s.how)) s.state = "done";
+}
+
+/** A step begun. A round is done as it comes; anything else first ends those that don't tell
+ *  when they are over. */
+export function addStepTo(steps, how, what = [], at = 0, trip = undefined) {
+  if (how !== "round") passSteps(steps);
+  steps.push({ how, what, at, trip, state: how === "round" ? "done" : "busy" });
+}
+
+/** The step under way that went online as `how`, on that `trip` if it has one. */
+export const outOn = (steps, how, trip) => steps.find((s) => s.how === how && s.trip === trip && s.state === "busy");
+
+/** The step for the chat being put shorter, if it was. */
+export const shortening = (steps) => steps.find((s) => s.how === "shorten");
+
+/** Put shorter, but nothing came of it: the chat is as it was, and the step goes. */
+export function dropShortening(steps) {
+  const s = shortening(steps);
+  if (s && !s.kept) steps.splice(steps.indexOf(s), 1);
+}
+
+/** Nothing more is coming of the reply: whatever was under way came to nothing. */
+export function endSteps(steps) {
+  passSteps(steps);
+  dropShortening(steps);
+  for (const s of steps) if (s.state === "busy") s.state = "fail";
+}
+
+/** A look at the screen came to nothing: the one under way, or with the model unable to see
+ *  pictures at all (`blind`), every one, saying so. */
+export function failLooks(steps, blind) {
+  for (const s of steps) {
+    if (s.how !== "look" || (!blind && s.state !== "busy")) continue;
+    s.state = "fail";
+    if (blind) s.note = "这个模型看不了图";
+  }
+}
+
+/** Whether try `n` of a request that went wrong again goes on the retry step there is (the
+ *  last one), rather than a new one: it does while that one's tries count up. */
+export function retryGoesOn(steps, n) {
+  const s = steps.at(-1);
+  return s?.how === "retry" && !(s.n >= n);
+}
+
+/** Retry step `s` at try `n` of `of`, gone wrong `why` (said as `title`), `secs` before the
+ *  next; its tries, all of them, are kept for its card. */
+export function retried(s, { n, of, why, secs }, title) {
+  s.state = "busy";
+  (s.tries ??= []).push({ n, why, secs });
+  Object.assign(s, { n, of, what: [title] });
+}
+
+/** Handing work to Claude (or only opening it, `open`) as step `s` came to `kind`: "claude",
+ *  done, in `where`; "claude-no", the user said not now; "claude-fail", for reason `why`. */
+export function settleClaude(s, kind, where, why) {
+  s.state = kind === "claude" ? "done" : "fail";
+  if (kind === "claude") s.what = [where];
+  else s.note = kind === "claude-no" ? "你说先不了" : why;
+}
+
 // ---- the drawings: 9×9 pixels, like the pet's, each a few frames. The first is how it
 // stands still.
 

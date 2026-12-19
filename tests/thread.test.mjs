@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { turnsOf, cutAt, putShorter, foldedAfter, trimCount, replyKept, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, grouped, partsOf, answerIn, quotesOf, tidy } = await import("../ui/thread.js");
+const { turnsOf, cutAt, putShorter, foldedAfter, trimCount, replyKept, brokeOff, replyFate, unsay, boxHolds, keepPlace, wheelStop, settledText, replyText, fixInSettings, grouped, partsOf, answerIn, quotesOf, tidy } = await import("../ui/thread.js");
 
 const asks = (m) => m.kind === "me";
 const me = (n) => ({ kind: "me", n });
@@ -325,4 +325,43 @@ test("only the words quoted are taken out of what a message was given", () => {
 test("text out of the page has no stray spaces or blank lines", () => {
   assert.equal(tidy("\n\n一行  \n\n\n\n二\u00a0行\t\n  缩进\n"), "一行\n\n二 行\n  缩进");
   assert.equal(tidy(" \n "), "");
+});
+
+/** A reply that is over, with `full` said and `steps` done (by `how`). */
+const over = (full, more = {}, ...done) => ({ full, steps: done.map((how) => ({ how, state: "done" })), ...more });
+
+test("a reply gone wrong broke off only with something to show for it", () => {
+  assert.ok(brokeOff(over("说了一半", { error: "断了" })));
+  assert.ok(brokeOff(over("", { error: "断了" }, "search")));
+  // Getting on with the chat is nothing to show.
+  assert.ok(!brokeOff(over("  ", { error: "断了" }, "round", "retry", "shorten")));
+  assert.ok(!brokeOff(over("", { error: "断了", steps: [{ how: "search", state: "fail" }] })));
+  // Not gone wrong, it didn't break off.
+  assert.ok(!brokeOff(over("说完了", {}, "search")));
+});
+
+test("what a reply that is over leaves in the chat", () => {
+  assert.equal(replyFate(over("答案")), "keep");
+  // Broken off: what there is of it, if there are words; a step done is no answer.
+  assert.equal(replyFate(over("说了一半", { error: "断了" })), "keep");
+  assert.equal(replyFate(over("", { error: "断了" }, "search")), "drop");
+  // Stopped: what was said, unless it may be the model still thinking aloud.
+  assert.equal(replyFate(over("说了点", { stopped: true })), "keep");
+  assert.equal(replyFate(over("说了点", { stopped: true, aloud: true })), "blank");
+  assert.equal(replyFate(over("", { stopped: true })), "blank");
+  // Gone wrong with nothing to show for it, declined or empty: neither goes on.
+  assert.equal(replyFate(over("", { error: "错了" })), "drop");
+  assert.equal(replyFate(over("不行", { refused: true })), "drop");
+  assert.equal(replyFate(over("  ")), "drop");
+});
+
+test("taking words back leaves what is left of them to type", () => {
+  const r = { full: "开头想一想", shown: "开头想", buffer: "一想", typedAt: 5, steps: [{ at: 1 }, { at: 4 }] };
+  unsay(r, "开头");
+  assert.deepEqual(r, { full: "开头", shown: "开头", buffer: "", typedAt: 0, steps: [{ at: 1 }, { at: 2 }] });
+  const s = { full: "开头想一想", shown: "开", buffer: "头想一想", typedAt: 5, steps: [] };
+  unsay(s, "开头");
+  assert.deepEqual([s.shown, s.buffer], ["开", "头"]);
+  unsay(s, "");
+  assert.deepEqual([s.full, s.shown, s.buffer], ["", "", ""]);
 });

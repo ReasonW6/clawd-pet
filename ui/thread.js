@@ -104,6 +104,37 @@ export function trimCount(items, asks, max) {
  *  model still thinking, unmarked until that ends, rather than its answer. */
 export const replyKept = (r) => !r.error && Boolean(r.full?.trim()) && !r.refused && !(r.stopped && r.aloud);
 
+/** Whether reply `r`, gone wrong, broke off with something to show for it: words, or a step
+ *  done that is more than the chat getting on (a round, a retry, putting it shorter). Such a
+ *  reply stays as it is, to go on from there. */
+export function brokeOff(r) {
+  const did = r.steps.some((s) => s.state === "done" && !["round", "retry", "shorten"].includes(s.how));
+  return Boolean(r.error) && (Boolean(r.full.trim()) || did);
+}
+
+/** What becomes of the question and of reply `r` in the chat once the reply is over, in what
+ *  is sent with the next message and in what memory goes over: "keep", the reply goes on as
+ *  said (replyKept; or broken off, what there is of it); "blank", stopped before it answered,
+ *  or where that may have been the model still thinking, the question stays with nothing for
+ *  an answer (ai.rs `Turn::words`), and memory doesn't go over it; "drop", gone wrong or
+ *  declined, neither the question nor what it said goes on. */
+export function replyFate(r) {
+  if (brokeOff(r)) return r.full.trim() ? "keep" : "drop";
+  if (replyKept(r)) return "keep";
+  return r.stopped ? "blank" : "drop";
+}
+
+/** Reply `r` takes back what it said after `text`, its first words (what came last was the
+ *  model thinking, unmarked until it ended): what has been typed out of the rest goes, and
+ *  what hasn't is what is left to type of `text`. */
+export function unsay(r, text) {
+  r.full = text;
+  for (const s of r.steps) s.at = Math.min(s.at, text.length);
+  r.shown = r.shown.slice(0, text.length);
+  r.buffer = text.slice(r.shown.length);
+  r.typedAt = 0;
+}
+
 /** Whether an open box keeps the chat from closing itself: something typed in it (for a
  *  message being edited, something other than what it said), files in the one for the next
  *  message, or the pet has the focus. */
