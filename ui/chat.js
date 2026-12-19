@@ -22,8 +22,7 @@
 
 import { MIN, now, pick, el, clamp } from "./util.js";
 import { cutAt, putShorter, foldedAfter, trimCount, replyKept, brokeOff, replyFate, unsay, boxHolds, keepPlace, wheelStop, replyText, fixInSettings, partsOf, grouped, answerIn, quotesOf } from "./thread.js";
-import { art, headWords, rowWords, detailOf, aboutAll, foundOf, stateOf, countOf, took, triedLast, online } from "./steps.js";
-import { addStepTo, passSteps, outOn, shortening, endSteps, failLooks, retryGoesOn, retried, settleClaude } from "./steps.js";
+import { art, headWords, rowWords, detailOf, aboutAll, foundOf, stateOf, countOf, took, triedLast, online, addStepTo, passSteps, outOn, shortening, endSteps, failLooks, retryGoesOn, retried, settleClaude } from "./steps.js";
 import { chips, mayNameFile, nameOf } from "./files.js";
 import { labels, withLinks, pagesUsed, spotIn, atSpot } from "./cites.js";
 import { tell, report } from "./trouble.js";

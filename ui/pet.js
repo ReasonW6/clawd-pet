@@ -100,7 +100,6 @@ const nick = () => (config.nickname ? `，${config.nickname}` : "");
 const memOn = () => config.ai.enabled && config.memory.enabled;
 const todayText = () => new Date().toLocaleDateString("zh-CN", { dateStyle: "full" });
 
-
 /** Milestones reached, as what to say, until a quiet moment to celebrate them. */
 const celebrations = [];
 

@@ -43,6 +43,10 @@ function unsafe(html) {
 
 const ATTACKS = [
   "[x](javascript:alert(1))",
+  // An address only has to start right: one that merely holds a web address or mail further on isn't one.
+  "[x](javascript:alert(1)//https://a.b)",
+  "[x](javascript:alert(1)//mailto:a@b.c)",
+  "<javascript:alert(1)//https://a.b>",
   "[x](JAVASCRIPT:alert(1))",
   "[x](JaVaScRiPt:alert(1))",
   "[x](  javascript:alert(1))",

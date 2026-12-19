@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 const { PORTRAIT, NOTE_KINDS, LINE_MAX, NAME_MAX, kindOf, noteName, whereName, aboutOf, newNotePath, longLine, updatedAgo } = await import("../ui/notes.js");
 
 test("a new note's path is the one memory.rs `note_path` makes of it", () => {
-  // What note_path gives for "<kind>/<name>", the name as typed (checked against it).
+  // What note_path gives for "<kind>/<name>", the name as typed: worked out by running that
+  // function on them once. memory.rs has no such table, so a change there isn't caught here;
+  // change both together.
   const cases = [
     ["作息", "作息"],
     ["  小林  ", "小林"],

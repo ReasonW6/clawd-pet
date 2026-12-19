@@ -97,7 +97,8 @@ export function passSteps(steps) {
 }
 
 /** A step begun. A round is done as it comes; anything else first ends those that don't tell
- *  when they are over. */
+ *  when they are over. `at` is where among the reply's words it came: chat.js `addStep` passes
+ *  the length said so far, and so should any other caller (0 puts it before every word). */
 export function addStepTo(steps, how, what = [], at = 0, trip = undefined) {
   if (how !== "round") passSteps(steps);
   steps.push({ how, what, at, trip, state: how === "round" ? "done" : "busy" });

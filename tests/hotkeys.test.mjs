@@ -28,8 +28,9 @@ test("an action has its hotkey only while they are on, and only the first of two
   assert.equal(hotkeyFor(keys, "always"), "Ctrl+Alt+A");
   assert.equal(hotkeyFor({ ...keys, enabled: false }, "allow"), "");
   assert.equal(hotkeyFor({ ...keys, allow: "Y" }, "allow"), "");
-  // The one it can't hold doesn't keep the one after it from holding the same.
-  assert.equal(hotkeyFor({ ...keys, allow: "Y", deny: "Y" }, "deny"), "");
+  // One it can't hold takes nothing from the one after it, though both read the same once
+  // tidied up ("Ctrl+Ctrl+Y" has Ctrl twice, so hotkeys.rs holds none for it).
+  assert.equal(hotkeyFor({ ...keys, allow: "Ctrl+Ctrl+Y", deny: "Ctrl+Y" }, "deny"), "Ctrl+Y");
   assert.equal(hotkeyFor({ ...keys, allow: "" }, "deny"), "shift + ctrl + y");
   assert.equal(hotkeyFor(undefined, "allow"), "");
 });

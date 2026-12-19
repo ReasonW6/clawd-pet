@@ -1,4 +1,5 @@
-// Small helpers the main window's modules share. No page state in here.
+// Small helpers both windows' modules share (the pet's and the settings page's). No page state
+// in here.
 
 export const MIN = 60 * 1000;
 export const now = () => Date.now();
