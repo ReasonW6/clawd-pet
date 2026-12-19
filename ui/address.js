@@ -1,8 +1,9 @@
 // What is wrong with an API address typed in the settings (settings.js), said before the first
 // request does. The backend checks again on its own (ai/target.rs); nothing here sends a key.
 
-/** Hosts on this computer, where a model server without TLS (Ollama, LM Studio) is fine. */
-const LOCAL = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
+/** Hosts on this computer or the local network, where a model server without TLS (Ollama,
+ *  LM Studio, on this machine or another at home) is the usual thing, and mostly takes no key. */
+const LOCAL = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|[^.]+|.+\.(local|lan|home\.arpa))$/i;
 
 /** What is wrong with address `text`, in words; "" for nothing (or nothing typed, which is the
  *  provider's own address). */

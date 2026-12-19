@@ -3003,7 +3003,8 @@ function wrapCode(on) {
 export function startChat(p) {
   pet = p;
   chatEl.prepend(viewEl, moreEl);
-  chatEl.append(readOutEl);
+  // Not in the chat, which is hidden while a request is up: it would be read nothing from there.
+  document.body.append(readOutEl);
   try {
     chatEl.classList.toggle("nowrap", localStorage.getItem("codeWrap") === "false");
   } catch {}

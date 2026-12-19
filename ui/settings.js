@@ -96,12 +96,16 @@ $("saved-retry").onclick = () => save();
 
 /** Saves what is waiting to be saved now, for a command that goes by the saved config. */
 async function saveNow() {
-  if (saveTimer) {
-    clearTimeout(saveTimer);
-    saveTimer = 0;
-    saving = after(saving);
-  }
-  await saving;
+  // A save may ask for another as it ends (write, when the chat changed something meanwhile):
+  // that one too.
+  do {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = 0;
+      saving = after(saving);
+    }
+    await saving;
+  } while (saveTimer);
 }
 
 // ---------------------------------------------------------------- helpers
@@ -293,6 +297,9 @@ function openDropdown(select, button) {
   }
   pop.append(list);
   list.tabIndex = -1;
+  // Its border, padding and the gap over the list take no focus: pressed there, the focus
+  // would go to the page and close it.
+  pop.onmousedown = (e) => e.target === pop && e.preventDefault();
   // Tabbing away closes it; the button's own click does that itself.
   pop.addEventListener("focusout", (e) => {
     if (!pop.contains(e.relatedTarget) && e.relatedTarget !== button) closeDropdown();
