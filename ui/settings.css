@@ -1047,7 +1047,8 @@ select.native {
 }
 
 /* What went wrong: red, behind a red pixel mark, so that it isn't taken for a note. `.error` is a
-   strip of its own in a card, under the row it is about; `small.bad` a line among a row's notes. */
+   strip of its own in a card, under the row it is about; `small.bad` a line among a row's notes.
+   The corner's "没保存上" and the memory bar's "没改成" / "没撤销成" are drawn as `small.bad` is. */
 .error {
   display: flex;
   gap: 8px;
@@ -1077,7 +1078,9 @@ small.bad:not(:empty) {
 }
 
 .error::before,
-small.bad:not(:empty)::before {
+small.bad:not(:empty)::before,
+#saved.bad > span::before,
+.memory-notice:is(.failed, .unundone) .memory-words::before {
   content: "!";
   flex: none;
   display: inline-block;
@@ -1097,7 +1100,9 @@ small.bad:not(:empty)::before {
   margin-top: 2px;
 }
 
-small.bad:not(:empty)::before {
+small.bad:not(:empty)::before,
+#saved.bad > span::before,
+.memory-notice:is(.failed, .unundone) .memory-words::before {
   margin-right: 6px;
 }
 
@@ -1373,6 +1378,7 @@ small.bad:not(:empty)::before {
   overflow: hidden;
 }
 
+/* A .ghost button, as high as a line of capsules. */
 .fold-toggle {
   flex: none;
   display: inline-flex;
@@ -1380,12 +1386,7 @@ small.bad:not(:empty)::before {
   gap: 6px;
   height: 26px;
   padding: 0 10px;
-  border-radius: 999px;
   font-size: 12px;
-}
-
-.fold-toggle:hover {
-  background: var(--clawd-soft);
 }
 
 /* A chevron pointing down, or up while open. */
@@ -1840,28 +1841,15 @@ input.wide,
   color: var(--muted);
 }
 
+/* 替换 is .ghost, 移除 .danger: only made small enough for the box. */
 .vault-saved button {
-  padding: 2px 6px;
-  border: none;
-  border-radius: 4px;
-  box-shadow: none;
-  background: none;
-  color: var(--muted);
+  padding: 0 6px;
   font-size: 12px;
+  line-height: 19px;
 }
 
 .vault-saved button:first-of-type {
   margin-left: 2px;
-}
-
-.vault-saved button:hover {
-  background: var(--clawd-soft);
-  color: var(--ink);
-}
-
-.vault-saved button:active {
-  transform: none;
-  box-shadow: none;
 }
 
 /* A padlock: a shackle over a body with a keyhole, in the pet's orange. */
@@ -2658,11 +2646,6 @@ input.wide,
   margin-top: 6px;
 }
 
-#memory-text-note.over,
-#memory-new-note.over {
-  color: var(--bad);
-}
-
 .memory-before > summary {
   padding: 9px 14px;
   color: var(--muted);
@@ -2766,8 +2749,10 @@ input.wide,
   color: #1e7b3a;
 }
 
-.memory-notice.failed {
+.memory-notice:is(.failed, .unundone) {
   color: var(--bad);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .memory-notice b {

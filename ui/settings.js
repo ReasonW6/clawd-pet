@@ -2308,9 +2308,17 @@ function showRetired() {
     text.rows = Math.min(8, Math.max(2, value.split("\n").length));
     row.append(el("small", "", RETIRED_NOTES[key] ? `${name}（${RETIRED_NOTES[key]}）` : name), text);
   }
-  const done = el("button", "", "看过了，删掉它们");
-  done.onclick = () => {
-    for (const key of keys) {
+  const done = el("button", "danger", "看过了，删掉它们");
+  done.onclick = async () => {
+    const sure = await askFirst({
+      title: "删掉这几段？",
+      text: "你改过的写法一起删掉，不能恢复。还想要的话，先把用得着的话搬到「人设」或「自定义指令」里。",
+      ok: "删掉",
+    });
+    if (!sure) return;
+    // Only what was shown, and is still not sent (the page may have changed meanwhile).
+    const still = retiredPrompts();
+    for (const key of keys.filter((k) => still.includes(k))) {
       delete config.ai.prompts[key];
       delete config.ai.promptBases[key];
     }
@@ -2904,7 +2912,7 @@ function sayDone(next) {
 function sayLines(text, note) {
   const long = text.value.split("\n").findIndex((l) => [...l.trim()].length > LINE_MAX);
   note.textContent = long < 0 ? `一行一件事，每行最多 ${LINE_MAX} 字` : `第 ${long + 1} 行超过 ${LINE_MAX} 字，多出来的存不下`;
-  note.classList.toggle("over", long >= 0);
+  note.classList.toggle("bad", long >= 0);
 }
 
 const linesOf = (text) =>
@@ -3022,11 +3030,14 @@ function noticeParts(n) {
   } else if (n.kind === "none") {
     text.textContent = "没看出要改什么，换个说法试试？";
   } else if (n.kind === "failed") {
+    // Red behind a "!", as an error is (settings.css), not the info mark.
+    mark = "";
     text.textContent = `没改成：${n.error}`;
   } else if (n.kind === "undone") {
     mark = icon("undo");
     text.textContent = "撤销了刚才的改动";
   } else if (n.kind === "unundone") {
+    mark = "";
     text.textContent = `没撤销成：${n.error}`;
   } else if (n.kind === "dropped") {
     mark = icon("trash");
@@ -3163,7 +3174,7 @@ function showNew() {
     const there = `已经有「${noteName(path)}」了，存的时候接在它后面`;
     const note = $("memory-new-note");
     // A line too long is said first: it is what to fix before saving.
-    note.textContent = note.classList.contains("over") ? `${note.textContent}；${there}` : there;
+    note.textContent = note.classList.contains("bad") ? `${note.textContent}；${there}` : there;
   }
   $("memory-new-save").disabled = !path || !linesOf($("memory-new-text")).length;
 }
@@ -3204,7 +3215,7 @@ function initMemory() {
     // Not lines: one length for all of it, said only once it comes near that.
     const n = [...$("memory-text").value.trim()].length;
     note.textContent = n > PORTRAIT_MINE_MAX ? `超过 ${PORTRAIT_MINE_MAX} 字，多出来的存不下` : n > PORTRAIT_MINE_MAX * 0.8 ? `${n} / ${PORTRAIT_MINE_MAX} 字` : "";
-    note.classList.toggle("over", n > PORTRAIT_MINE_MAX);
+    note.classList.toggle("bad", n > PORTRAIT_MINE_MAX);
   };
   $("memory-cancel").onclick = () => {
     closeWrite();

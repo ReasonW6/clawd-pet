@@ -1311,9 +1311,9 @@ function drawText(box, text, r) {
   if (box.src === text) return;
   box.src = text;
   try {
-    drawBlocks(box, renderMarkdown(text, r.redraw, r.cites));
-    // Drawn wrapping; long lines may have been set not to (wrapCode).
-    if (chatEl.classList.contains("nowrap")) for (const b of box.querySelectorAll(".code-wrap")) b.setAttribute("aria-pressed", "false");
+    // Drawn as long lines are set to wrap (wrapCode): the blocks there already then compare
+    // the same, and aren't drawn again every frame.
+    drawBlocks(box, renderMarkdown(text, r.redraw, r.cites, !chatEl.classList.contains("nowrap")));
   } catch {
     box.textContent = text; // whatever trips the renderer, the reply still shows
   }

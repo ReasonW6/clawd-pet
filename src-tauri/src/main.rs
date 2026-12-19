@@ -964,7 +964,7 @@ fn safe_link(raw: &str) -> Option<String> {
 /// Lets the chat's text box take the keyboard.
 #[tauri::command]
 fn chat_focus(window: WebviewWindow) {
-    let _ = window.set_focus();
+    window.set_focus().or_log("focus the chat");
 }
 
 // ---------- menu & windows ----------
@@ -1035,7 +1035,7 @@ fn menu_pick(id: String, app: AppHandle) {
 
 fn refresh_tray(app: &AppHandle) {
     if let (Some(tray), Ok(menu)) = (app.tray_by_id("main"), build_menu(app, false)) {
-        let _ = tray.set_menu(Some(menu));
+        tray.set_menu(Some(menu)).or_log("refresh the tray menu");
     }
 }
 
@@ -1074,7 +1074,7 @@ fn toggle_visible(app: &AppHandle) {
             sysmon::set_shown(hwnd.0 as _, show);
         }
         #[cfg(not(windows))]
-        let _ = if show { w.show() } else { w.hide() };
+        (if show { w.show() } else { w.hide() }).or_log("show or hide the pet");
         tell_shown(app, show);
     }
 }
@@ -1086,8 +1086,13 @@ fn tell_shown(app: &AppHandle, shown: bool) {
 
 fn show_settings(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("settings") {
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+        w.unminimize().or_log("unminimize the settings");
+        w.set_focus().or_log("focus the settings");
+        return;
+    }
+    // Being made already (the tray's double click and its menu come close together): a
+    // second one with the same label would fail.
+    if SETTINGS_OPENING.swap(true, Ordering::SeqCst) {
         return;
     }
     // Webviews sharing a data folder must be started with the same browser arguments.
@@ -1100,7 +1105,7 @@ fn show_settings(app: &AppHandle) {
         if let Some(args) = &args {
             builder = builder.additional_browser_args(args);
         }
-        let _ = builder
+        builder
             .title("Clawd Pet 设置")
             // The page draws its own title bar.
             .decorations(false)
@@ -1112,9 +1117,14 @@ fn show_settings(app: &AppHandle) {
             // another site could read the clipboard too.
             .on_navigation(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"))
             .center()
-            .build();
+            .build()
+            .or_log("open the settings");
+        SETTINGS_OPENING.store(false, Ordering::SeqCst);
     });
 }
+
+/// The settings window is being made (`show_settings`).
+static SETTINGS_OPENING: AtomicBool = AtomicBool::new(false);
 
 /// Quitting from the menu, the pet on screen first plays a way of leaving ("farewell")
 /// and then calls `quit_now`; past this, or at a second "quit", it goes anyway.
@@ -1313,7 +1323,7 @@ fn set_chat_room(high: f64, wide: f64, window: WebviewWindow, state: State<'_, A
 }
 
 fn place_initially(w: &WebviewWindow, cfg: &Config) {
-    let _ = w.set_size(window_size(cfg));
+    w.set_size(window_size(cfg)).or_log("size the pet");
     if let (Some(x), Some(y)) = (cfg.x, cfg.y) {
         let scale = w.scale_factor().unwrap_or(1.0);
         let size = window_size(cfg).to_physical::<i32>(scale);
@@ -1327,7 +1337,7 @@ fn place_initially(w: &WebviewWindow, cfg: &Config) {
             px >= p.x && py >= p.y && px < p.x + s.width as i32 && py < p.y + s.height as i32
         });
         if on_screen {
-            let _ = w.set_position(PhysicalPosition::new(x, y));
+            w.set_position(PhysicalPosition::new(x, y)).or_log("place the pet where it was");
             return;
         }
     }
@@ -1338,7 +1348,7 @@ fn place_initially(w: &WebviewWindow, cfg: &Config) {
         // The status line just above the bottom of the work area.
         let y = area.position.y + area.size.height as i32
             - (feet(Layout::of(cfg), m.scale_factor()) + LABEL_SPACE * m.scale_factor()).round() as i32;
-        let _ = w.set_position(PhysicalPosition::new(x, y));
+        w.set_position(PhysicalPosition::new(x, y)).or_log("place the pet");
     }
 }
 
@@ -1462,12 +1472,14 @@ fn spawn_background_loop(app: AppHandle) {
                     let pet = w.clone();
                     app.run_on_main_thread(move || drops::cover(&pet)).or_log("get ready for files");
                 }
-                let _ = w.set_ignore_cursor_events(!inside);
-                through = Some(!inside);
-                // Click-through from here on, the page may never see the cursor leave
-                // what it is on: told, it can stop showing what goes with the cursor.
-                if !inside {
-                    w.emit_to("main", "cursor-out", ()).or_log("emit cursor-out");
+                // Not done: tried again the next time round, the cursor where it is.
+                if w.set_ignore_cursor_events(!inside).or_log("let clicks through or not").is_some() {
+                    through = Some(!inside);
+                    // Click-through from here on, the page may never see the cursor leave
+                    // what it is on: told, it can stop showing what goes with the cursor.
+                    if !inside {
+                        w.emit_to("main", "cursor-out", ()).or_log("emit cursor-out");
+                    }
                 }
             }
             let near = x > -NEAR_MARGIN && y > -NEAR_MARGIN && x < width + NEAR_MARGIN && y < height + NEAR_MARGIN;
@@ -1659,7 +1671,13 @@ fn main() {
             place_initially(&w, &cfg);
             edges::restore(cfg.peek);
             edges::install(&handle, &w);
+            // Straight to the system, as everywhere (toggle_visible): show() would take the
+            // keyboard focus, from whatever the user is typing in as the pet starts with Windows.
+            #[cfg(windows)]
+            sysmon::set_shown(w.hwnd()?.0 as _, true);
+            #[cfg(not(windows))]
             w.show()?;
+            tell_shown(&handle, true);
 
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().cloned().expect("icon"))

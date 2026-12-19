@@ -265,7 +265,7 @@
         const lang = langOf(i < lines.length - 1 ? line.slice(m[0].length) : "");
         for (i++; i < lines.length && !close.test(lines[i]); i++) code.push(lines[i]);
         // Over it, its language, and buttons for whether long lines wrap and to copy it (chat.js).
-        const bar = `<div class="code-bar"><span>${esc(lang)}</span><button class="code-wrap" type="button" title="自动换行" aria-pressed="true">${WRAP}</button><button class="code-copy" type="button" title="复制代码">${COPY}</button></div>`;
+        const bar = `<div class="code-bar"><span>${esc(lang)}</span><button class="code-wrap" type="button" title="自动换行" aria-pressed="${to.wrap !== false}">${WRAP}</button><button class="code-copy" type="button" title="复制代码">${COPY}</button></div>`;
         out += `<div class="code">${bar}<pre><code>${esc(code.join("\n"))}</code></pre></div>`;
       } else if ((m = MATH_OPEN.exec(line)) && (m = displayMath(lines, i, m))) {
         flush();
@@ -403,5 +403,8 @@
   /** `onReady`: called once if formulas showed as source while KaTeX loads, to draw again.
    *  `cites`: the marks that point at pages, and their labels (cites.js `labels`).
    *  A NUL in the source would pass for inline()'s marker, so none is let in. */
-  window.renderMarkdown = (src, onReady, cites = null) => blocks(src.replace(/\u0000/g, "\uFFFD").replace(/\r\n?/g, "\n").split("\n"), { onReady, cites });
+  // `wrap`: whether code blocks' long lines wrap, which their button shows (chat.js draws it
+  // as it is set, so that a reply typing out isn't drawn again for the button).
+  window.renderMarkdown = (src, onReady, cites = null, wrap = true) =>
+    blocks(src.replace(/\u0000/g, "\uFFFD").replace(/\r\n?/g, "\n").split("\n"), { onReady, cites, wrap });
 })();
