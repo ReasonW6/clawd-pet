@@ -37,6 +37,21 @@ pub fn open_link(url: String) {
     }
 }
 
+/// Whether a window may go to `url`: only to the pet's own pages. A link followed by mistake
+/// (a click the page didn't catch) would otherwise take the window elsewhere, where another
+/// site could call the pet's commands, or read the clipboard in the settings.
+pub fn own_page(url: &tauri::Url) -> bool {
+    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
+}
+
+/// A page asks for a new window, as a link clicked with the middle button or with Shift does:
+/// none is made. A web or mail link goes to the default browser instead, as a click on it
+/// does (`open_link`).
+pub fn no_new_window<R: tauri::Runtime>(url: tauri::Url, _: tauri::webview::NewWindowFeatures) -> tauri::webview::NewWindowResponse<R> {
+    open_link(url.into());
+    tauri::webview::NewWindowResponse::Deny
+}
+
 /// Opens a link or a file in the program Windows has for it. On a thread of its own:
 /// starting a browser or mail client can take a moment, and the main thread draws and
 /// drags the pet.

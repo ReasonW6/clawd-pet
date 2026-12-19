@@ -49,7 +49,8 @@ pub fn show_settings(app: &AppHandle) {
             .enable_clipboard_access()
             // So only its own pages: no link followed by mistake may take it elsewhere, where
             // another site could read the clipboard too.
-            .on_navigation(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"))
+            .on_navigation(crate::shell::own_page)
+            .on_new_window(crate::shell::no_new_window)
             .center()
             .build()
             .or_log("open the settings");
