@@ -89,3 +89,17 @@ mod imp {
         false
     }
 }
+
+// ---------- commands ----------
+
+/// (can be turned on in this build, is on)
+#[tauri::command]
+pub fn autostart_get() -> (bool, bool) {
+    (available(), enabled())
+}
+
+#[tauri::command]
+pub fn autostart_set(enable: bool) -> Result<bool, String> {
+    set(enable).inspect_err(|e| crate::log::error(format_args!("change autostart: {e}")))?;
+    Ok(enabled())
+}

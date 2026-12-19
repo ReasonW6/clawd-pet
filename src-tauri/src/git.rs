@@ -6,10 +6,12 @@
 //! Only the command name and the exit code are looked at.
 
 use crate::log::OrLog;
+use crate::state::AppState;
 use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, SystemTime};
+use tauri::State;
 
 /// The settings we add to the global git config, besides `trace2.eventTarget`.
 /// With `maxFiles`, git stops tracing by itself once that many unread files have
@@ -156,4 +158,18 @@ fn sweep(dir: &Path) {
             std::fs::remove_file(entry.path()).or_log("remove an old git trace");
         }
     }
+}
+
+// ---------- commands ----------
+
+#[tauri::command(async)]
+pub fn git_watch_get(state: State<AppState>) -> bool {
+    is_installed(&state.git_trace)
+}
+
+#[tauri::command(async)]
+pub fn git_watch_set(on: bool, state: State<AppState>) -> Result<bool, String> {
+    if on { install(&state.git_trace) } else { uninstall(&state.git_trace) }
+        .inspect_err(|e| crate::log::error(format_args!("change the git settings: {e}")))?;
+    Ok(is_installed(&state.git_trace))
 }

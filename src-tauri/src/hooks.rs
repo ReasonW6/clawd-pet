@@ -183,6 +183,19 @@ pub fn uninstall() -> Result<(), String> {
     write_settings(&v)
 }
 
+// ---------- commands ----------
+
+#[tauri::command(async)]
+pub fn hooks_installed() -> bool {
+    is_installed()
+}
+
+#[tauri::command(async)]
+pub fn hooks_set(install: bool) -> Result<bool, String> {
+    if install { self::install() } else { self::uninstall() }.inspect_err(|e| crate::log::error(format_args!("change the hooks: {e}")))?;
+    Ok(is_installed())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

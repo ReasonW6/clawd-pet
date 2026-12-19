@@ -16,7 +16,7 @@ pub const SEARCH_TOOL: &str = "web_search";
 pub const FETCH_TOOL: &str = "web_fetch";
 
 /// The tool that changes a few of the pet's settings on the user's word
-/// (`crate::change_setting`), for any model that does tools.
+/// (`crate::state::change_setting`), for any model that does tools.
 pub const SETTING_TOOL: &str = "change_setting";
 
 /// Reading whole notes of what the pet remembers, where the chat isn't told all there is to

@@ -242,6 +242,14 @@ fn quarter(stamp: &str) -> Option<u32> {
     (h < 24 && m < 60).then_some(day * QUARTERS_A_DAY + (h * 60 + m) / 15)
 }
 
+// ---------- commands ----------
+
+/// The tokens Claude Code used (`snapshot`). Off the main thread: it may read for a while.
+#[tauri::command(async)]
+pub fn tokens_get() -> serde_json::Value {
+    snapshot()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

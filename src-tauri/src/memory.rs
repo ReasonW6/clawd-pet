@@ -1744,7 +1744,7 @@ async fn tidy(config: &Config, day: &str) -> Result<(), String> {
         s.tidy(&text, &seen, day)?;
         let st = &mut s.state;
         st.last_dream = day.to_owned();
-        st.last_tidied = crate::epoch_ms();
+        st.last_tidied = crate::tray::epoch_ms();
         st.last_error.clear();
         s.save();
         Ok(())
@@ -1978,6 +1978,68 @@ impl Store {
             now.about = note.about;
         }
     }
+}
+
+// ---------- commands ----------
+
+/// Something memory counts (`event`). What the pet never slept on is put in order
+/// now.
+#[tauri::command]
+pub fn memory_event(kind: String, detail: serde_json::Value, day: String, app: AppHandle) -> Reply {
+    let reply = event(&kind, &detail, &day);
+    if reply.catch_up {
+        tauri::async_runtime::spawn(dream(app, day, Why::CatchUp));
+    }
+    reply
+}
+
+/// A chat closed: gone over once for what to remember (`reflect`). `history` is the
+/// chat as it was sent along, ending with a reply; `log`, all of it.
+#[tauri::command]
+pub fn memory_reflect(chat: u64, history: Vec<crate::ai::Turn>, log: ChatLog, day: String, app: AppHandle) {
+    // Now, before another chat's turns come in.
+    let last = crate::ai::last_of(chat);
+    tauri::async_runtime::spawn(reflect(app, chat, history, log, day, last));
+}
+
+/// The pet fell asleep for the first time in a sleep window (`why` "night" or "nap"), or
+/// the settings page asks ("manual"). Comes back once that dream is over, which the page
+/// waits for.
+#[tauri::command]
+pub async fn memory_dream(day: String, why: String, app: AppHandle) {
+    dream(app, day, Why::parse(&why)).await;
+}
+
+/// Something for the pet to bring up (`topic`).
+#[tauri::command]
+pub fn memory_topic(day: String, wonder: bool) -> Option<String> {
+    topic(&day, wonder)
+}
+
+#[tauri::command]
+pub fn memory_get(day: String) -> serde_json::Value {
+    snapshot(&day)
+}
+
+/// A change to the cards from the settings page.
+#[tauri::command(async)]
+pub fn memory_edit(edit: Edit, app: AppHandle) {
+    self::edit(&app, edit);
+}
+
+/// Undoes the last change asked for on the memory page; whether it did (not once something
+/// else changed the notes since).
+#[tauri::command(async)]
+pub fn memory_unchange(app: AppHandle) -> bool {
+    unchange(&app)
+}
+
+/// What to change, in the user's words on the memory page (`change`); `open`, the note
+/// they had open; `today`, the date as the chat is told it. Comes back with what was made, by
+/// kind.
+#[tauri::command]
+pub async fn memory_change(text: String, open: Option<String>, today: String, day: String, app: AppHandle) -> Result<Made, String> {
+    change(app, text, open, today, day).await
 }
 
 #[cfg(test)]

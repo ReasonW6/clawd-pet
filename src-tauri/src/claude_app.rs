@@ -133,3 +133,20 @@ mod imp {
         }
     }
 }
+
+// ---------- commands ----------
+
+/// Brings the Claude desktop app forward, on the session with this title if given.
+#[tauri::command]
+pub fn focus_claude(title: Option<String>) {
+    focus(title);
+}
+
+/// Whether the Claude desktop app is running; `claude-open` / `claude-quit` tell of changes.
+#[tauri::command(async)]
+pub fn claude_running() -> bool {
+    #[cfg(windows)]
+    return crate::sysmon::claude_app().is_some();
+    #[cfg(not(windows))]
+    false
+}

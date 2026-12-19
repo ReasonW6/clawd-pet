@@ -220,3 +220,31 @@ pub fn spawn(app: AppHandle, auto: impl Fn() -> bool + Send + 'static) {
         }
     });
 }
+
+// ---------- commands ----------
+
+#[tauri::command]
+pub fn update_get(app: AppHandle) -> Status {
+    status(&app)
+}
+
+#[tauri::command]
+pub async fn update_check(app: AppHandle) {
+    check(app).await
+}
+
+/// Whether an automatic install would cut nothing off (`idle`).
+#[tauri::command]
+pub fn update_idle(app: AppHandle) -> bool {
+    idle(&app)
+}
+
+/// Returns only if the installer didn't start. `auto`: put in by the pet on its own, which
+/// waits (`BUSY`) while something would be cut off; the About page's button doesn't.
+#[tauri::command]
+pub fn update_install(app: AppHandle, auto: bool) -> Result<(), String> {
+    if auto && !idle(&app) {
+        return Err(BUSY.into());
+    }
+    install(&app)
+}

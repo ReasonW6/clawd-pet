@@ -40,6 +40,7 @@
 //! reply used (`Turn::pages`), the paths of the files.
 
 mod brief;
+pub mod commands;
 mod exa;
 mod fail;
 pub mod files;

@@ -156,7 +156,7 @@ impl Going {
         if self.settings >= MAX_SETTINGS {
             return Err("这一轮已经改了好几项了，接着回复吧".into());
         }
-        let said = match crate::change_setting(job.app, input["key"].as_str().unwrap_or(""), &input["value"])? {
+        let said = match crate::state::change_setting(job.app, input["key"].as_str().unwrap_or(""), &input["value"])? {
             Some(said) => said,
             None => return Ok(Output::Text("本来就是这样，没有变。".into())),
         };
@@ -424,7 +424,7 @@ async fn hand_over(app: &AppHandle, id: u64, input: &Value, wary: bool) -> Resul
     let bare = task.is_empty();
     // Before the user is asked anything: the model can still put it right.
     let work = if bare { None } else { Some(handoff::Work::new(task, input["folder"].as_str())?) };
-    let chosen = End::parse(&app.state::<crate::AppState>().config.locked().claude_end);
+    let chosen = End::parse(&app.state::<crate::state::AppState>().config.locked().claude_end);
     let way = tauri::async_runtime::spawn_blocking(move || handoff::way(chosen)).await.map_err(|e| e.to_string())?;
     // Where it may go, and whether the user is asked: as the way to it says, or, settled as
     // it is, only to look the task over (`check`).

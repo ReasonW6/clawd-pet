@@ -508,6 +508,25 @@ pub fn clean_up(dir: &Path) -> Result<(), String> {
     uninstall_from(&dir.join(RELAY))
 }
 
+// ---------- commands ----------
+
+#[tauri::command]
+pub fn quota_get() -> Quota {
+    get()
+}
+
+#[tauri::command(async)]
+pub fn statusline_get() -> bool {
+    is_installed()
+}
+
+#[tauri::command(async)]
+pub fn statusline_set(install: bool) -> Result<bool, String> {
+    if install { self::install() } else { self::uninstall() }
+        .inspect_err(|e| crate::log::error(format_args!("change the status line relay: {e}")))?;
+    Ok(is_installed())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
