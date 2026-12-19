@@ -29,7 +29,7 @@
 - `read` / `read_text`：平时用，读不了、解析不了都报错，由调用方决定。
 - `write`：先写 `<文件名>.clawd-pet.tmp`，落盘（`sync_all`）后再 rename，断电也不会留下一半或全是零的文件。失败由它自己记日志；配置没写成的，下一轮保存再试。
 
-## 卸载（`main.rs` 的 `clean_up`、`installer/hooks.nsh`）
+## 卸载（`quit.rs` 的 `clean_up`、`installer/hooks.nsh`）
 
 - 卸载程序先请用户关掉桌宠（`CheckIfAppIsRunning`，点「取消」就什么都不动），再运行 `clawd-pet.exe --uninstall`：拿掉 settings.json 里桌宠的 hook 和状态栏中继（原来的状态栏换回去；它的备份读不出来就从中继脚本里取回命令，脚本也读不出来才都留着）、全局 git 配置里的 4 项，不建窗口、不占端口，做完就退出；再删掉自启动的注册表值。`~/.clawd-pet` 和凭据管理器里的密钥留着。
 - 更新也会跑卸载程序，那时不能拿掉：`$UpdateMode` 是 1 的不清理；安装包先卸旧版本时是在安装目录里直接运行卸载程序（`$EXEDIR` 就是 `$INSTDIR`，用户自己卸载时 NSIS 会先把它复制到临时目录），也不清理。

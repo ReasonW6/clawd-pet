@@ -321,13 +321,14 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 | [`ui/chat.js`](ui/chat.js) · [`thread.js`](ui/thread.js) · [`files.js`](ui/files.js) · [`quote.js`](ui/quote.js) · [`steps.js`](ui/steps.js) · [`cites.js`](ui/cites.js) · [`trouble.js`](ui/trouble.js) · [`peek.js`](ui/peek.js) · [`icons.js`](ui/icons.js) · [`boxes.js`](ui/boxes.js) · [`markdown.js`](ui/markdown.js) | AI 聊天的气泡、往回翻和编辑，给它的文件，引用选中的话，回复路上每一步的文字和小图标，引用来源的标签，出错的说明，悬停时的小卡片，回复框的三档大小，把回复的 Markdown 和公式画成 HTML |
 | [`ui/settings.html`](ui/settings.html) | 设置窗口 |
 | [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) · [`tokens.js`](ui/tokens.js) · [`heat.js`](ui/heat.js) · [`levels.js`](ui/levels.js) · [`blaze.js`](ui/blaze.js) | 时间等小工具、挑动画、额度计算、每天的 token、回顾的热力图怎么排、模型有哪几档推理、推理滑块上的火 |
-| [`src-tauri/src/main.rs`](src-tauri/src/main.rs) | 窗口、托盘、鼠标穿透、配置 |
-| [`src-tauri/src/server.rs`](src-tauri/src/server.rs) | 接收 hook 的本地 HTTP 服务，挂起权限请求 |
+| [`src-tauri/src/main.rs`](src-tauri/src/main.rs) · [`state.rs`](src-tauri/src/state.rs) · [`config.rs`](src-tauri/src/config.rs) | 启动、共用的状态、配置 |
+| [`src-tauri/src/layout.rs`](src-tauri/src/layout.rs) · [`cursor.rs`](src-tauri/src/cursor.rs) · [`shown.rs`](src-tauri/src/shown.rs) · [`tray.rs`](src-tauri/src/tray.rs) · [`quit.rs`](src-tauri/src/quit.rs) · [`settings_window.rs`](src-tauri/src/settings_window.rs) · [`shell.rs`](src-tauri/src/shell.rs) | 窗口大小和位置、鼠标穿透、显示和隐藏、托盘和菜单、退出、设置窗口、打开链接和文件 |
+| [`src-tauri/src/server.rs`](src-tauri/src/server.rs) · [`server/`](src-tauri/src/server) | 接收 hook 的本地 HTTP 服务，挂起权限请求 |
 | [`src-tauri/src/hooks.rs`](src-tauri/src/hooks.rs) · [`transcript.rs`](src-tauri/src/transcript.rs) · [`hotkeys.rs`](src-tauri/src/hotkeys.rs) | 安装 hook、读会话记录、审批快捷键 |
 | [`src-tauri/src/desktop_sessions.rs`](src-tauri/src/desktop_sessions.rs) · [`claude_app.rs`](src-tauri/src/claude_app.rs) · [`handoff.rs`](src-tauri/src/handoff.rs) | 桌面版的分支会话、切到会话、打开 Claude 和把活交过去 |
 | [`src-tauri/src/quota.rs`](src-tauri/src/quota.rs) | Claude 额度和状态栏中继 |
 | [`src-tauri/src/ai.rs`](src-tauri/src/ai.rs) · [`ai/`](src-tauri/src/ai) · [`secrets.rs`](src-tauri/src/secrets.rs) · [`screen.rs`](src-tauri/src/screen.rs) | AI 聊天和读文件、密钥、截屏 |
-| [`src-tauri/src/memory.rs`](src-tauri/src/memory.rs) · [`recap.rs`](src-tauri/src/recap.rs) · [`tokens.rs`](src-tauri/src/tokens.rs) · [`collection.rs`](src-tauri/src/collection.rs) | 记忆、回顾、数 token、动画图鉴 |
+| [`src-tauri/src/memory.rs`](src-tauri/src/memory.rs) · [`memory/`](src-tauri/src/memory) · [`recap.rs`](src-tauri/src/recap.rs) · [`tokens.rs`](src-tauri/src/tokens.rs) · [`collection.rs`](src-tauri/src/collection.rs) | 记忆、回顾、数 token、动画图鉴 |
 | [`src-tauri/src/sysmon.rs`](src-tauri/src/sysmon.rs) · [`git.rs`](src-tauri/src/git.rs) | 系统联动、Git 感知 |
 | [`src-tauri/src/edges.rs`](src-tauri/src/edges.rs) · [`gaze.rs`](src-tauri/src/gaze.rs) · [`drops.rs`](src-tauri/src/drops.rs) · [`autostart.rs`](src-tauri/src/autostart.rs) | 屏幕边缘和躲边、眼睛跟着鼠标、接住拖来的文件、开机自启 |
 | [`src-tauri/src/update.rs`](src-tauri/src/update.rs) · [`store.rs`](src-tauri/src/store.rs) | 检查、下载、安装更新；读写桌宠自己的文件 |
