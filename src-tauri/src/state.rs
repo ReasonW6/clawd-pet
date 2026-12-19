@@ -2,7 +2,6 @@
 //! config in place: from the settings page, or the few settings the chat may change.
 
 use crate::config::Config;
-use crate::layout::resize_anchored;
 use crate::lock::Locked;
 use crate::log::OrLog;
 use crate::server::Shared;
@@ -87,10 +86,8 @@ pub fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, setti
     state.shared.bubbles.store(config.bubbles, Ordering::SeqCst);
     crate::transcript::show_replies(config.replies);
     crate::hotkeys::configure(&config.hotkeys);
-    if old.size != config.size || old.ai.enabled != config.ai.enabled {
-        if let Some(w) = main_window(app) {
-            resize_anchored(&w, &old, &config);
-        }
+    if let Some(w) = main_window(app) {
+        crate::layout::refit(&w, &config);
     }
     // The tray's menu has "和它聊天" only with the chat on.
     if old.ai.enabled != config.ai.enabled {
