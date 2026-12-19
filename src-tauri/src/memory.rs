@@ -551,8 +551,6 @@ impl Store {
             self.dropped = None;
         }
         st.changes += 1;
-        // A note that had only 以前 left may have nothing now.
-        st.notes.retain(|n| !n.is_empty());
         self.forgot += 1;
         self.dirty = true;
     }
@@ -1931,8 +1929,6 @@ impl Store {
                 for line in std::mem::take(&mut note.before) {
                     self.forget_line(&line.text);
                 }
-                // Only 以前 was left in it: nothing is now.
-                self.state.notes.retain(|n| !n.is_empty());
             }
             Edit::Portrait { text, day } => {
                 let text: String = text.trim().chars().take(PORTRAIT_MINE_MAX).collect();
@@ -1958,6 +1954,10 @@ impl Store {
             },
             Edit::Forget => return self.forget(),
         }
+        // A note left with nothing in it: one that had only 以前 (cleared, or forgotten with a
+        // line it became). Looking back at a chat leaves this to `changed`, after all its
+        // steps: a line taken out and one added to the same note there keep its note.
+        self.state.notes.retain(|n| !n.is_empty());
         self.save();
     }
 
