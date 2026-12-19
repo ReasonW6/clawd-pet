@@ -48,9 +48,9 @@ pub fn show_settings(app: &AppHandle) {
             .min_inner_size(560.0, 480.0)
             // For "paste" in the page's own right-click menu; otherwise WebView2 asks first.
             .enable_clipboard_access()
-            // So only its own pages: no link followed by mistake may take it elsewhere, where
-            // another site could read the clipboard too.
-            .on_navigation(crate::shell::own_page)
+            // Only its own pages, as every window (the "own-pages" plugin in main.rs): no link
+            // followed by mistake may take it elsewhere, where another site could read the
+            // clipboard too. A link asking for a new window goes to the browser.
             .on_new_window(crate::shell::no_new_window)
             .center()
             .build()

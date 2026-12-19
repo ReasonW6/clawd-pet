@@ -81,6 +81,9 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // Every window kept to the pet's own pages (`shell::own_page`): the main window shows
+        // what models write, and a page elsewhere could call the pet's commands from there.
+        .plugin(tauri::plugin::Builder::<_, ()>::new("own-pages").on_navigation(|_, url| shell::own_page(url)).build())
         .invoke_handler(tauri::generate_handler![
             state::get_config,
             state::set_config,
@@ -238,10 +241,7 @@ fn main() {
             hotkeys::start(handle.clone(), &cfg.hotkeys);
             server::serve(listener, handle.clone(), shared);
 
-            let w = state::make_main_window(&handle).inspect_err(|e| {
-                log::error(format_args!("make the pet's window: {e}"));
-                log::flush();
-            })?;
+            let w = main_window(&handle).expect("main window");
             layout::place_initially(&w, &cfg);
             edges::restore(cfg.peek);
             edges::install(&handle, &w);
