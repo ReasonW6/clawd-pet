@@ -35,15 +35,17 @@ pub struct AppState {
 
 impl AppState {
     /// Not under the config's lock: the window's moves wait for that one, and a write
-    /// waits for the disk. One at a time, so that the newest comes last.
-    pub fn save(&self) {
+    /// waits for the disk. One at a time, so that the newest comes last. False if it didn't
+    /// go through: the next round of saving tries again.
+    pub fn save(&self) -> bool {
         static SAVING: Mutex<()> = Mutex::new(());
         let _saving = SAVING.locked();
         let config = self.config.locked().clone();
-        if !config.save(&self.config_path) {
-            // The next round of saving tries again.
+        let saved = config.save(&self.config_path);
+        if !saved {
             self.dirty.store(true, Ordering::SeqCst);
         }
+        saved
     }
 
     /// One at a time, each reading the config as it is by then: the first runs on a thread of
@@ -81,14 +83,20 @@ pub fn get_config(state: State<AppState>) -> Config {
 
 /// Off the main thread, as the other commands that write a file: it waits for the disk.
 #[tauri::command(async)]
+/// In place whether or not it went to disk; the page says so when it didn't, which a save
+/// every couple of seconds tries again meanwhile.
 pub fn set_config(config: Config, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    apply_config(&app, &state, config, false);
-    Ok(())
+    if apply_config(&app, &state, config, false) {
+        Ok(())
+    } else {
+        Err("写不进 config.json（可能被杀毒软件或同步程序占着），隔几秒会自己再试".into())
+    }
 }
 
 /// Puts a new config in place: the settings page's, or one the chat changed. The page
-/// hears of it only for the chat's (`settings`): it has what it saved itself.
-pub fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings: bool) {
+/// hears of it only for the chat's (`settings`): it has what it saved itself. Whether it was
+/// written to disk.
+pub fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, settings: bool) -> bool {
     config.size = config.size.clamp(SIZE_RANGE.0, SIZE_RANGE.1);
     let old = {
         let mut current = state.config.locked();
@@ -116,11 +124,12 @@ pub fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, setti
     if config.auto_update && !old.auto_update {
         tauri::async_runtime::spawn(crate::update::check(app.clone()));
     }
-    state.save();
+    let saved = state.save();
     if settings { app.emit("config", config) } else { app.emit_to("main", "config", config) }.or_log("emit config");
     if let Some(w) = main_window(app) {
         step_aside(app, state, &w);
     }
+    saved
 }
 
 /// Changes one of the few settings the chat may change (`ai::SETTING_TOOL`), checked as
@@ -185,6 +194,7 @@ pub fn change_setting(app: &AppHandle, key: &str, value: &serde_json::Value) -> 
     if serde_json::to_value(&config).ok() == serde_json::to_value(&old).ok() {
         return Ok(None);
     }
+    // Not written is tried again in a couple of seconds; the change is in place either way.
     apply_config(app, &state, config, true);
     Ok(Some(said))
 }
