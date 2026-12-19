@@ -200,17 +200,17 @@ window.TOOL_LABELS = {
 /** Whether a command line runs tests: a test runner at the start of one of its commands
  *  (after `&&`, `;`, a pipe…), not a word "test" anywhere (`ls tests/`, `npm i -D vitest`). */
 window.runsTests = function runsTests(cmd = "") {
-  // Before it: variables set for it, and a wrapper (`time`, `timeout 600`, `env`).
-  const wrapped = String.raw`^(?:\w+=\S*\s+|(?:env|time|nice)\s+(?:-\S+\s+)*|timeout\s+(?:-\S+\s+)*\S+\s+)*`;
-  /** A package manager's own options, some with a value (`pnpm --filter web test`). */
+  /** Options, some with a value (`pnpm --filter web test`, `nice -n 5`). */
   const opts = String.raw`(?:-\S+(?:\s+[^-\s]\S*)?\s+)*`;
+  // Before it: variables set for it, and a wrapper (`time`, `timeout -s KILL 60`, `env`).
+  const wrapped = String.raw`^(?:\w+=\S*\s+|(?:env|time|nice)\s+${opts}|timeout\s+${opts}\S+\s+)*`;
   const runner = new RegExp(
     wrapped +
       String.raw`(?:(?:npx|pnpx|bunx|uvx)\s+${opts})?` +
       "(?:" +
       [
         // `npm test`, `npm t`, `npm run test:unit`, `pnpm vitest`, `pnpm exec jest`, `yarn dlx mocha`
-        String.raw`(?:npm|pnpm|yarn|bun)\s+${opts}(?:(?:run|exec|dlx|x)\s+${opts})?(?:test|t|jest|vitest|mocha)\b`,
+        String.raw`(?:npm|pnpm|yarn|bun)\s+${opts}(?:workspace\s+\S+\s+${opts})?(?:(?:run|exec|dlx|x)\s+${opts})?(?:test|t|jest|vitest|mocha)\b`,
         String.raw`(?:cargo|go|dotnet|deno|mvn|gradle|\.\/gradlew|make)\s+test\b`,
         String.raw`(?:python3?\s+-m\s+|uv\s+run\s+)?pytest\b`,
         String.raw`(?:jest|vitest|mocha)\b`,

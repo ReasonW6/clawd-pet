@@ -414,7 +414,7 @@ test("only a command that runs tests counts as running them", () => {
   const cat = (command) => toolCategory("Bash", { command });
   for (const c of ["npm test", "cd app && npm run test:unit", "pytest -q", "python -m pytest", "cargo test --release", "node --test tests/a.mjs", "CI=1 npx vitest run", "go test ./...", "npm ci && npm test",
     // A test runner straight from the package manager, a shorthand, a wrapper, options before it.
-    "pnpm vitest", "yarn jest", "pnpm exec vitest", "npx --yes jest", "npm t", "timeout 600 npm test", "time npm test", "env CI=1 yarn test", "pnpm --filter web test"]) {
+    "pnpm vitest", "yarn jest", "pnpm exec vitest", "npx --yes jest", "npm t", "timeout 600 npm test", "time npm test", "env CI=1 yarn test", "pnpm --filter web test", "nice -n 5 npm test", "timeout -s KILL 60 cargo test", "yarn workspace web test"]) {
     assert.equal(cat(c), "test", c);
   }
   assert.equal(cat("ls tests/"), "bash");

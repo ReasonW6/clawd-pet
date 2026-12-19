@@ -3,7 +3,7 @@
 
 /** Hosts on this computer or the local network, where a model server without TLS (Ollama,
  *  LM Studio, on this machine or another at home) is the usual thing, and mostly takes no key. */
-const LOCAL = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|[^.]+|.+\.(local|lan|home\.arpa))$/i;
+const LOCAL = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|\[f[cd][0-9a-f]{0,2}:.*\]|\[fe[89ab][0-9a-f]:.*\]|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|[^.[\]]+|.+\.(local|lan|home\.arpa))$/i;
 
 /** What is wrong with address `text`, in words; "" for nothing (or nothing typed, which is the
  *  provider's own address). */
