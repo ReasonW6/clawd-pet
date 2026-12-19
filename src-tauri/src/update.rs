@@ -54,11 +54,32 @@ enum Held {
     Memory(Vec<u8>),
 }
 
+/// What runs a downloaded installer: the updater's `Update`, and a stand-in in the tests.
+trait Installer: Send {
+    fn version(&self) -> &str;
+    /// Whether `bytes` are the installer, as signed.
+    fn verify(&self, bytes: &[u8]) -> Result<(), String>;
+    /// Runs it. Returns only if it didn't start: on success the process exits in there.
+    fn install(&self, bytes: &[u8]) -> Result<(), String>;
+}
+
+impl Installer for tauri_plugin_updater::Update {
+    fn version(&self) -> &str {
+        &self.version
+    }
+    fn verify(&self, bytes: &[u8]) -> Result<(), String> {
+        tauri_plugin_updater::Update::verify(self, bytes).map_err(|e| e.to_string())
+    }
+    fn install(&self, bytes: &[u8]) -> Result<(), String> {
+        tauri_plugin_updater::Update::install(self, bytes).map_err(|e| e.to_string())
+    }
+}
+
 struct State {
     phase: Phase,
     checked: Option<u64>,
     /// The update downloaded and its installer, held until it is installed.
-    ready: Option<(tauri_plugin_updater::Update, Held)>,
+    ready: Option<(Box<dyn Installer>, Held)>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State { phase: Phase::Idle, checked: None, ready: None });
@@ -117,7 +138,7 @@ pub async fn check(app: AppHandle) {
     }
     {
         let mut st = STATE.locked();
-        if matches!(st.phase, Phase::Checking | Phase::Downloading { .. } | Phase::Ready { .. }) {
+        if !may_check(&st.phase) {
             return;
         }
         st.phase = Phase::Checking;
@@ -158,8 +179,7 @@ async fn fetch(app: &AppHandle) -> tauri_plugin_updater::Result<Phase> {
         .download(
             |chunk, total| {
                 got += chunk as u64;
-                let step = total.map_or(256 * 1024, |t| (t / 100).max(1));
-                if got / step != told / step {
+                if worth_telling(told, got, total) {
                     told = got;
                     set(app, Phase::Downloading { version: version.clone(), got, total });
                 }
@@ -168,8 +188,20 @@ async fn fetch(app: &AppHandle) -> tauri_plugin_updater::Result<Phase> {
         )
         .await?;
     let held = hold(bytes);
-    STATE.locked().ready = Some((update, held));
+    STATE.locked().ready = Some((Box::new(update), held));
     Ok(Phase::Ready { version, notes })
+}
+
+/// A check may start: none is under way, nothing is being downloaded or waits to be installed.
+fn may_check(phase: &Phase) -> bool {
+    !matches!(phase, Phase::Checking | Phase::Downloading { .. } | Phase::Ready { .. })
+}
+
+/// A download that had `told` bytes when the page last heard has `got` now, of `total`: worth
+/// telling every whole percent, or every 256 KiB when the size isn't known.
+fn worth_telling(told: u64, got: u64, total: Option<u64>) -> bool {
+    let step = total.map_or(256 * 1024, |t| (t / 100).max(1));
+    got / step != told / step
 }
 
 /// Whether an automatic install would cut nothing off: no rewrite of the memory note
@@ -179,33 +211,55 @@ pub fn idle(app: &AppHandle) -> bool {
     !crate::memory::busy() && app.get_webview_window("settings").is_none()
 }
 
+/// How running a held installer went, short of the process exiting in there.
+#[derive(Debug, PartialEq)]
+enum Ran {
+    /// It took over (on Windows the process exits in there, and this never comes back).
+    Started,
+    /// Gone from disk or changed there (cut short, or by another program): to be dropped, so
+    /// that the next check downloads it again instead of trying this one every time.
+    Broken(String),
+    /// The installer didn't start. It stays downloaded, to try again.
+    Failed(String),
+}
+
+/// Runs `update`'s installer as `held`: from disk, checked against its signature again first,
+/// as another program may have changed it there since; from memory as it came.
+fn run(update: &dyn Installer, held: &Held) -> Ran {
+    let bytes = match held {
+        Held::File(path) => match std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| update.verify(&b).map(|()| b)) {
+            Ok(bytes) => bytes,
+            Err(e) => return Ran::Broken(e),
+        },
+        Held::Memory(bytes) => bytes.clone(),
+    };
+    match update.install(&bytes) {
+        Ok(()) => Ran::Started,
+        Err(e) => Ran::Failed(e),
+    }
+}
+
 /// Runs the downloaded installer. On success the process exits in there, after `FLUSH`.
 pub fn install(app: &AppHandle) -> Result<(), String> {
     let Some((update, held)) = STATE.locked().ready.take() else {
         return Err("还没有下载好的新版本".into());
     };
-    let result = match &held {
-        // Gone from disk or changed there (cut short, or by another program): dropped, so
-        // that the next check downloads it again instead of trying this one every time.
-        Held::File(path) => {
-            match std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| update.verify(&b).map(|()| b).map_err(|e| e.to_string())) {
-                Ok(bytes) => update.install(&bytes),
-                Err(e) => {
-                    crate::log::error(format_args!("read the update download: {e}"));
-                    std::fs::remove_file(path).ok();
-                    set(app, Phase::Idle);
-                    return Err(format!("下载好的安装包读不出来或坏了，再检查一次更新就会重新下载：{e}"));
-                }
+    match run(update.as_ref(), &held) {
+        Ran::Started => Ok(()),
+        Ran::Broken(e) => {
+            crate::log::error(format_args!("read the update download: {e}"));
+            if let Held::File(path) = &held {
+                std::fs::remove_file(path).ok();
             }
+            set(app, Phase::Idle);
+            Err(format!("下载好的安装包读不出来或坏了，再检查一次更新就会重新下载：{e}"))
         }
-        Held::Memory(bytes) => update.install(bytes),
-    };
-    // Still here: the installer didn't start. It stays downloaded, to try again.
-    if let Err(e) = &result {
-        crate::log::error(format_args!("install update {}: {e}", update.version));
-        STATE.locked().ready = Some((update, held));
+        Ran::Failed(e) => {
+            crate::log::error(format_args!("install update {}: {e}", update.version()));
+            STATE.locked().ready = Some((update, held));
+            Err(e)
+        }
     }
-    result.map_err(|e| e.to_string())
 }
 
 /// The checks with `autoUpdate` on.
@@ -247,4 +301,82 @@ pub fn update_install(app: AppHandle, auto: bool) -> Result<(), String> {
         return Err(BUSY.into());
     }
     install(&app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Takes `good` as the signed installer; `starts`: whether running it takes over.
+    struct Fake {
+        good: Vec<u8>,
+        starts: bool,
+        ran: AtomicUsize,
+    }
+
+    impl Installer for Fake {
+        fn version(&self) -> &str {
+            "9.9.9"
+        }
+        fn verify(&self, bytes: &[u8]) -> Result<(), String> {
+            if bytes == self.good {
+                Ok(())
+            } else {
+                Err("signature".into())
+            }
+        }
+        fn install(&self, bytes: &[u8]) -> Result<(), String> {
+            assert_eq!(bytes, self.good);
+            self.ran.fetch_add(1, Ordering::SeqCst);
+            if self.starts {
+                Ok(())
+            } else {
+                Err("blocked".into())
+            }
+        }
+    }
+
+    fn fake(starts: bool) -> Fake {
+        Fake { good: b"installer".to_vec(), starts, ran: AtomicUsize::new(0) }
+    }
+
+    #[test]
+    fn an_installer_changed_or_gone_on_disk_is_not_run() {
+        let dir = std::env::temp_dir().join(format!("clawd-pet-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("update.bin");
+        let f = fake(false);
+        // Gone.
+        assert!(matches!(run(&f, &Held::File(path.clone())), Ran::Broken(_)));
+        // Changed since it was downloaded.
+        std::fs::write(&path, b"something else").unwrap();
+        assert_eq!(run(&f, &Held::File(path.clone())), Ran::Broken("signature".into()));
+        assert_eq!(f.ran.load(Ordering::SeqCst), 0);
+        // As downloaded: run, and kept when it doesn't start.
+        std::fs::write(&path, b"installer").unwrap();
+        assert_eq!(run(&f, &Held::File(path.clone())), Ran::Failed("blocked".into()));
+        assert_eq!(run(&f, &Held::Memory(b"installer".to_vec())), Ran::Failed("blocked".into()));
+        assert_eq!(f.ran.load(Ordering::SeqCst), 2);
+        assert_eq!(run(&fake(true), &Held::Memory(b"installer".to_vec())), Ran::Started);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_check_at_a_time_and_none_over_a_download() {
+        assert!(may_check(&Phase::Idle) && may_check(&Phase::Latest) && may_check(&Phase::Failed { error: String::new() }));
+        assert!(!may_check(&Phase::Checking));
+        assert!(!may_check(&Phase::Downloading { version: String::new(), got: 0, total: None }));
+        assert!(!may_check(&Phase::Ready { version: String::new(), notes: String::new() }));
+    }
+
+    #[test]
+    fn a_download_is_told_by_the_percent() {
+        assert!(!worth_telling(0, 99, Some(10_000)));
+        assert!(worth_telling(0, 100, Some(10_000)));
+        assert!(!worth_telling(100, 150, Some(10_000)));
+        // Size unknown: every 256 KiB. Tiny: every byte.
+        assert!(!worth_telling(0, 200 * 1024, None) && worth_telling(0, 256 * 1024, None));
+        assert!(worth_telling(0, 1, Some(50)));
+    }
 }
