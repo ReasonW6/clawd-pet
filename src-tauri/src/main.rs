@@ -238,7 +238,10 @@ fn main() {
             hotkeys::start(handle.clone(), &cfg.hotkeys);
             server::serve(listener, handle.clone(), shared);
 
-            let w = main_window(&handle).expect("main window");
+            let w = state::make_main_window(&handle).inspect_err(|e| {
+                log::error(format_args!("make the pet's window: {e}"));
+                log::flush();
+            })?;
             layout::place_initially(&w, &cfg);
             edges::restore(cfg.peek);
             edges::install(&handle, &w);
