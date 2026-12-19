@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-memory-dream"
+description = "Enables the memory_dream command without any pre-configured scope."
+commands.allow = ["memory_dream"]
+
+[[permission]]
+identifier = "deny-memory-dream"
+description = "Denies the memory_dream command without any pre-configured scope."
+commands.deny = ["memory_dream"]

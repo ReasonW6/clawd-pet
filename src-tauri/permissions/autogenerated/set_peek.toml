@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-peek"
+description = "Enables the set_peek command without any pre-configured scope."
+commands.allow = ["set_peek"]
+
+[[permission]]
+identifier = "deny-set-peek"
+description = "Denies the set_peek command without any pre-configured scope."
+commands.deny = ["set_peek"]

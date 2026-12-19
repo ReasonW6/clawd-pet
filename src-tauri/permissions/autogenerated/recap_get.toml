@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recap-get"
+description = "Enables the recap_get command without any pre-configured scope."
+commands.allow = ["recap_get"]
+
+[[permission]]
+identifier = "deny-recap-get"
+description = "Denies the recap_get command without any pre-configured scope."
+commands.deny = ["recap_get"]

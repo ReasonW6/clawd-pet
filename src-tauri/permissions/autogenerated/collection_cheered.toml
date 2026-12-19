@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-collection-cheered"
+description = "Enables the collection_cheered command without any pre-configured scope."
+commands.allow = ["collection_cheered"]
+
+[[permission]]
+identifier = "deny-collection-cheered"
+description = "Denies the collection_cheered command without any pre-configured scope."
+commands.deny = ["collection_cheered"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-statusline-set"
+description = "Enables the statusline_set command without any pre-configured scope."
+commands.allow = ["statusline_set"]
+
+[[permission]]
+identifier = "deny-statusline-set"
+description = "Denies the statusline_set command without any pre-configured scope."
+commands.deny = ["statusline_set"]

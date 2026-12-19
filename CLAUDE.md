@@ -32,7 +32,7 @@ python tools/preview/serve.py           # 在浏览器里打开 ui/ 的页面（
 
 ## 全貌
 
-Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。两边只靠 Tauri 的命令（`main.rs` 的 `generate_handler!`）和事件（`pet.js` 启动时的一串 `listen`）来往：
+Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。两边只靠 Tauri 的命令（`main.rs` 的 `generate_handler!`，哪个窗口能调哪些由 `capabilities/` 定）和事件（`pet.js` 启动时的一串 `listen`）来往：
 
 - Claude Code → hook 的 HTTP 请求 → `server.rs`（验口令、去掉正文）→ `hook-event` 事件 → `ui/sessions.js` 改会话状态 → `ui/pet.js` 挑动画、写状态标签。权限请求走 `permission-request`，`pet.js` 画成气泡，答案经命令回到 `server.rs` 里一直挂着的那个请求。
 - 系统的动静（截图、断网、前台应用、Git……）→ `sysmon.rs` / `git.rs` → `user-event` → `pet.js`，演什么查 `ui/anims.js`。
@@ -46,11 +46,11 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
 | 改什么 | 看 |
 |---|---|
-| hook、权限请求和问题卡、口令、会话状态、快捷键审批、桌面版的分支会话、把活交给 Claude、Claude 额度：`server.rs` `hooks.rs` `token.rs` `transcript.rs` `hotkeys.rs` `desktop_sessions.rs` `claude_app.rs` `handoff.rs` `quota.rs`，`ui/sessions.js` `ui/quota.js` `ui/ask.js` `ui/hotkeys.js` | [claude-code.md](docs/dev/claude-code.md) |
-| AI 聊天、提示词、读用户给的文件、看屏幕、推理档位、记忆、API 密钥：`ai.rs` `ai/` `screen.rs` `memory.rs` `secrets.rs`，`ui/chat.js` `ui/files.js` `ui/quote.js` `ui/thread.js` `ui/steps.js` `ui/cites.js` `ui/trouble.js` `ui/peek.js` `ui/icons.js` `ui/boxes.js` `ui/markdown.js` `ui/levels.js` `ui/blaze.js` `ui/notes.js` `ui/prompt-parts.js` | [ai.md](docs/dev/ai.md) |
+| hook、权限请求和问题卡、口令、会话状态、快捷键审批、桌面版的分支会话、把活交给 Claude、Claude 额度：`server.rs` `server/` `hooks.rs` `token.rs` `transcript.rs` `hotkeys.rs` `desktop_sessions.rs` `claude_app.rs` `handoff.rs` `quota.rs`，`ui/sessions.js` `ui/quota.js` `ui/ask.js` `ui/hotkeys.js` | [claude-code.md](docs/dev/claude-code.md) |
+| AI 聊天、提示词、读用户给的文件、看屏幕、推理档位、记忆、API 密钥：`ai.rs` `ai/` `screen.rs` `memory.rs` `memory/` `secrets.rs`，`ui/chat.js` `ui/files.js` `ui/quote.js` `ui/thread.js` `ui/steps.js` `ui/cites.js` `ui/trouble.js` `ui/peek.js` `ui/icons.js` `ui/boxes.js` `ui/markdown.js` `ui/levels.js` `ui/blaze.js` `ui/notes.js` `ui/prompt-parts.js` | [ai.md](docs/dev/ai.md) |
 | 动画和状态机、前后端的事件、回顾、图鉴：`ui/pet.js` `ui/anims.js` `ui/slug.js` `ui/util.js` `ui/tokens.js` `ui/heat.js` `ui/days.js` `ui/sleep.js`，设置页 `ui/settings.js` `ui/settings-*.js`，`recap.rs` `tokens.rs` `collection.rs` | [pet.md](docs/dev/pet.md) |
-| 窗口、鼠标穿透、靠边和躲边、全屏让开、接住拖来的文件：`main.rs` `edges.rs` `gaze.rs` `drops.rs` | [window.md](docs/dev/window.md) |
-| 系统联动、日志和锁、文件读写、卸载、更新、配置：`sysmon.rs` `git.rs` `log.rs` `lock.rs` `store.rs` `update.rs` `config.rs` | [system.md](docs/dev/system.md) |
+| 窗口、鼠标穿透、靠边和躲边、全屏让开、接住拖来的文件、托盘和菜单、退出：`layout.rs` `cursor.rs` `shown.rs` `tray.rs` `quit.rs` `settings_window.rs` `edges.rs` `gaze.rs` `drops.rs` | [window.md](docs/dev/window.md) |
+| 启动、共用的状态和改配置、系统联动、日志和锁、文件读写、打开链接和文件、卸载、更新、配置：`main.rs` `state.rs` `shell.rs` `sysmon.rs` `git.rs` `log.rs` `lock.rs` `clock.rs` `store.rs` `update.rs` `config.rs` | [system.md](docs/dev/system.md) |
 | CI、发布、预览、动画素材、开机自启（`autostart.rs`） | [tooling.md](docs/dev/tooling.md) |
 
 ## 硬规矩
@@ -69,6 +69,7 @@ Rust：
 - 读写桌宠的文件和 `settings.json` 一律走 `store`（坏掉、读不到的文件不会被默认值盖掉）。
 - std 的 `Mutex` 用 `.locked()`，不用 `lock().unwrap()`；失败了就算了的调用用 `.or_log("做什么")`，不写 `let _ =`（`store::write` 自己会记，除外）。
 - 事件驱动，尽量不轮询。
+- 命令写在它调的那个模块里（`hooks.rs` 的 `hooks_set`、`ai/commands.rs` 这样），`main.rs` 只管启动和注册。加一个命令要改三处：`main.rs` 的 `generate_handler!`、`build.rs` 的 `COMMANDS`，以及调它的那个窗口的 `capabilities/main.json` 或 `settings.json`（`allow-命令名`，下划线换成连字符）；`main.rs` 的测试会核对每个窗口的 capability 正好是它的页面调的那些。
 - 配置加字段自动取默认值，改名用 `#[serde(alias = ...)]`；`config.rs` 往外多引用一个 `crate::` 模块，要在 `tools/preview/config-dump` 里垫上。
 - 显示、隐藏主窗口走 `sysmon::set_shown` 再 `tell_shown`，不用 `w.hide()` / `w.show()`。唯一的例外是启动时第一次显示用 `w.show()`：tao 要记住窗口是显示的，否则之后任何改窗口标志的调用（比如切鼠标穿透）都会把它藏掉。设置窗口要在新线程里创建。WebView2 参数只写在 `tauri.conf.json` 一处。
 

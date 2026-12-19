@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-git-watch-get"
+description = "Enables the git_watch_get command without any pre-configured scope."
+commands.allow = ["git_watch_get"]
+
+[[permission]]
+identifier = "deny-git-watch-get"
+description = "Denies the git_watch_get command without any pre-configured scope."
+commands.deny = ["git_watch_get"]

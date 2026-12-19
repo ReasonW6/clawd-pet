@@ -2,8 +2,11 @@
 //! a new session where there is one. It goes by the links the two register: they fill the box
 //! in and leave sending it to the user, so nothing the chat's model makes up runs by itself.
 
+use crate::lock::Locked;
+use crate::state::{apply_config, AppState};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use tauri::{AppHandle, State};
 
 /// Where Claude can be opened.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,7 +103,7 @@ fn opens(_scheme: &str) -> bool {
 pub fn open(end: End) {
     match end {
         End::Desktop => crate::claude_app::focus(None),
-        End::Cli => crate::shell_open("claude-cli://open".into()),
+        End::Cli => crate::shell::shell_open("claude-cli://open".into()),
     }
 }
 
@@ -135,7 +138,7 @@ impl Work {
     pub fn give(&self, end: End) -> bool {
         let folder = self.folder.as_deref().filter(|f| Path::new(f).is_dir());
         if let Some(link) = link(end, &self.task, folder) {
-            crate::shell_open(link);
+            crate::shell::shell_open(link);
         }
         folder.is_some() || self.folder.is_none()
     }
@@ -159,6 +162,29 @@ fn encoded(text: &str) -> String {
     text.bytes()
         .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") })
         .collect()
+}
+
+// ---------- commands ----------
+
+/// The user said where to open Claude, or not to (`end`): for the work answer `id` wants to
+/// hand over, or with none for the menu's "打开 Claude". `remember`: there from now on. Off
+/// the main thread: remembering it waits for the disk.
+#[tauri::command(async)]
+pub fn claude_answer(id: Option<u64>, end: Option<End>, remember: bool, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(end) = end.filter(|_| remember) {
+        let mut config = state.config.locked().clone();
+        config.claude_end = end.name().into();
+        apply_config(&app, &state, config, true);
+    }
+    match id {
+        Some(id) => crate::ai::answer_claude(id, end),
+        None => {
+            if let Some(end) = end {
+                open(end);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

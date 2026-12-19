@@ -230,6 +230,27 @@ mod imp {
     }
 }
 
+// ---------- commands ----------
+
+/// The bubble shows a permission request (`on`), with an "always allow" button or not:
+/// the hotkeys that answer it are held only meanwhile.
+#[tauri::command]
+pub fn permission_hotkeys(on: bool, always: bool) {
+    bubble(on, always);
+}
+
+/// The settings page is taking a new hotkey: none are held meanwhile, so it gets the keys.
+#[tauri::command]
+pub fn hotkeys_pause(paused: bool) {
+    pause(paused);
+}
+
+/// Whether a hotkey can be had (`check`).
+#[tauri::command]
+pub fn hotkey_check(combo: String) -> Result<(), String> {
+    check(&combo)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-memory-topic"
+description = "Enables the memory_topic command without any pre-configured scope."
+commands.allow = ["memory_topic"]
+
+[[permission]]
+identifier = "deny-memory-topic"
+description = "Denies the memory_topic command without any pre-configured scope."
+commands.deny = ["memory_topic"]

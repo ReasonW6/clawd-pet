@@ -323,12 +323,17 @@ struct Found {
 /// the two may be written apart; after `SETTLE` with no interrupt it counts as it
 /// reads. `last`: the turn is over, so what waits counts as it reads.
 fn scan(path: &Path, session: &str, offset: &mut u64, unsettled: &mut Unsettled, last: bool) -> Found {
+    scan_with(path, || crate::server::asking(session), offset, unsettled, last)
+}
+
+/// `scan`, with the calls still waiting for permission in the session from `asking`,
+/// asked once the new lines are read (so the tests needn't hold requests).
+fn scan_with(path: &Path, asking: impl FnOnce() -> Vec<String>, offset: &mut u64, unsettled: &mut Unsettled, last: bool) -> Found {
     let mut found = Found::default();
     let text = read_from(path, offset).unwrap_or_default();
     let replies = REPLIES.load(Ordering::SeqCst);
     // A result names its call this way; the call itself has it as "id".
-    let asking: Vec<(String, String)> =
-        crate::server::asking(session).into_iter().map(|call| (format!(r#""tool_use_id":"{call}""#), call)).collect();
+    let asking: Vec<(String, String)> = asking().into_iter().map(|call| (format!(r#""tool_use_id":"{call}""#), call)).collect();
     for l in text.lines() {
         // The id may also turn up quoted in other text (a command, a file); only a
         // user message carrying the result counts. The substring is just the cheap check.
@@ -472,5 +477,73 @@ mod tests {
             assert!(!under(&project.join("out").join("secret.jsonl"), &root));
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A user message with the result of call `call`: `text`, an error or not.
+    fn result(call: &str, text: &str, error: bool) -> Value {
+        json!({ "type": "user", "message": { "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": call, "content": text, "is_error": error }
+        ] } })
+    }
+
+    #[test]
+    fn a_result_tells_how_the_call_was_answered() {
+        use crate::server::{ALLOWED, DENIED};
+        assert_eq!(answers(&result("c1", "file written", false), "c1"), Some(ALLOWED));
+        assert_eq!(answers(&result("c1", DENIALS[0], true), "c1"), Some(DENIED));
+        assert_eq!(answers(&result("c1", DENIALS[1], true), "c1"), Some(DENIED));
+        // An error that isn't a denial, and a denial corrected after it was allowed.
+        assert_eq!(answers(&result("c1", "Request timed out", true), "c1"), Some(None));
+        let corrected = format!("{} {CORRECTION}", DENIALS[0]);
+        assert_eq!(answers(&result("c1", &corrected, true), "c1"), Some(None));
+        // Another call's result, or no user message: nothing about this one.
+        assert_eq!(answers(&result("c2", "ok", false), "c1"), None);
+        assert_eq!(answers(&json!({ "type": "assistant", "message": { "content": [] } }), "c1"), None);
+        // Newer versions say why it didn't run.
+        let mut rejected = result("c1", DENIALS[0], true);
+        rejected["toolDenialKind"] = json!("user-rejected");
+        assert_eq!(answers(&rejected, "c1"), Some(DENIED));
+        rejected["toolDenialKind"] = json!("cancelled");
+        assert_eq!(answers(&rejected, "c1"), Some(None));
+    }
+
+    #[test]
+    fn a_result_counts_by_what_follows_it() {
+        use crate::server::ALLOWED;
+        let dir = std::env::temp_dir().join(format!("clawd-pet-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        let asking = || vec!["c1".to_string()];
+        let assistant = json!({ "type": "assistant", "message": { "role": "assistant", "content": [] } });
+        let interrupt = json!({ "type": "user", "message": { "role": "user", "content": format!("{MARKER} for tool use]") } });
+        let lines = |vs: &[&Value]| vs.iter().map(|v| v.to_string() + "\n").collect::<String>();
+
+        // Claude writing again after it: it counts as it reads.
+        std::fs::write(&path, lines(&[&result("c1", "ok", false), &assistant])).unwrap();
+        let (mut offset, mut unsettled) = (0, Vec::new());
+        let found = scan_with(&path, asking, &mut offset, &mut unsettled, false);
+        assert_eq!(found.answered, vec![("c1".to_string(), ALLOWED)]);
+        assert!(unsettled.is_empty() && found.interrupt.is_none());
+
+        // An interrupt after it: the interrupt wrote it, so it says nothing of the answer.
+        std::fs::write(&path, lines(&[&result("c1", DENIALS[0], true), &interrupt])).unwrap();
+        let (mut offset, mut unsettled) = (0, Vec::new());
+        let found = scan_with(&path, asking, &mut offset, &mut unsettled, false);
+        assert_eq!(found.answered, vec![("c1".to_string(), None)]);
+        assert!(found.interrupt.is_some());
+
+        // Nothing after it yet: it waits, and counts as it reads once the turn is over.
+        std::fs::write(&path, lines(&[&result("c1", "ok", false)])).unwrap();
+        let (mut offset, mut unsettled) = (0, Vec::new());
+        assert!(scan_with(&path, asking, &mut offset, &mut unsettled, false).answered.is_empty());
+        assert_eq!(unsettled.len(), 1);
+        let found = scan_with(&path, asking, &mut offset, &mut unsettled, true);
+        assert_eq!(found.answered, vec![("c1".to_string(), ALLOWED)]);
+
+        // A call nobody is asking about is passed over.
+        std::fs::write(&path, lines(&[&result("c9", "ok", false), &assistant])).unwrap();
+        let (mut offset, mut unsettled) = (0, Vec::new());
+        assert!(scan_with(&path, asking, &mut offset, &mut unsettled, true).answered.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

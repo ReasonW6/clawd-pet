@@ -190,7 +190,32 @@ pub fn open(app: &AppHandle, week: String) {
         // The page asks for it as it starts.
         *OPEN.locked() = Some(week);
     }
-    crate::show_settings(app);
+    crate::settings_window::show_settings(app);
+}
+
+// ---------- commands ----------
+
+/// Something the recap counts (`event`); `at` is the time of day, "HH:MM".
+#[tauri::command]
+pub fn recap_event(kind: String, detail: serde_json::Value, day: String, at: String) {
+    event(&kind, &detail, &day, &at);
+}
+
+#[tauri::command]
+pub fn recap_get() -> serde_json::Value {
+    snapshot()
+}
+
+/// The pet held up its weekly card for the week starting on Monday `week`.
+#[tauri::command]
+pub fn recap_card(week: String) {
+    card_shown(&week);
+}
+
+/// The weekly card was clicked: the settings open on that week's recap.
+#[tauri::command]
+pub fn recap_open(week: String, app: AppHandle) {
+    open(&app, week);
 }
 
 #[cfg(test)]

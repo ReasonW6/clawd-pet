@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-focus"
+description = "Enables the chat_focus command without any pre-configured scope."
+commands.allow = ["chat_focus"]
+
+[[permission]]
+identifier = "deny-chat-focus"
+description = "Denies the chat_focus command without any pre-configured scope."
+commands.deny = ["chat_focus"]

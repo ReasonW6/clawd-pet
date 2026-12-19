@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-memory-reflect"
+description = "Enables the memory_reflect command without any pre-configured scope."
+commands.allow = ["memory_reflect"]
+
+[[permission]]
+identifier = "deny-memory-reflect"
+description = "Denies the memory_reflect command without any pre-configured scope."
+commands.deny = ["memory_reflect"]

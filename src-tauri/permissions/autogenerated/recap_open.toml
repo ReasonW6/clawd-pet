@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recap-open"
+description = "Enables the recap_open command without any pre-configured scope."
+commands.allow = ["recap_open"]
+
+[[permission]]
+identifier = "deny-recap-open"
+description = "Denies the recap_open command without any pre-configured scope."
+commands.deny = ["recap_open"]

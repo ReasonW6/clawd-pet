@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recap-event"
+description = "Enables the recap_event command without any pre-configured scope."
+commands.allow = ["recap_event"]
+
+[[permission]]
+identifier = "deny-recap-event"
+description = "Denies the recap_event command without any pre-configured scope."
+commands.deny = ["recap_event"]

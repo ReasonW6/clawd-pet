@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recap-card"
+description = "Enables the recap_card command without any pre-configured scope."
+commands.allow = ["recap_card"]
+
+[[permission]]
+identifier = "deny-recap-card"
+description = "Denies the recap_card command without any pre-configured scope."
+commands.deny = ["recap_card"]

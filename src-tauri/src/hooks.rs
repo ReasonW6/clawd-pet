@@ -183,6 +183,19 @@ pub fn uninstall() -> Result<(), String> {
     write_settings(&v)
 }
 
+// ---------- commands ----------
+
+#[tauri::command(async)]
+pub fn hooks_installed() -> bool {
+    is_installed()
+}
+
+#[tauri::command(async)]
+pub fn hooks_set(install: bool) -> Result<bool, String> {
+    if install { self::install() } else { self::uninstall() }.inspect_err(|e| crate::log::error(format_args!("change the hooks: {e}")))?;
+    Ok(is_installed())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,5 +222,31 @@ mod tests {
         assert_eq!(v["Stop"][0]["hooks"][0].get("headers"), None);
         // Already there: nothing to write.
         assert!(!add_token(v.as_object_mut().unwrap()));
+    }
+
+    #[test]
+    fn taking_ours_out_leaves_the_users_hooks() {
+        let ours = |path: &str| json!({ "type": "http", "url": format!("{}{path}", base_url()) });
+        let mine = json!({ "type": "command", "command": "echo hi" });
+        let mut v = json!({
+            // Ours beside one of the user's: only ours goes.
+            "PreToolUse": [ { "matcher": "Bash", "hooks": [ ours("event"), mine.clone() ] } ],
+            // Only ours: the group goes, and the event with it.
+            "Stop": [ { "hooks": [ ours("event") ] } ],
+            // A group of ours and one of the user's: the user's stays.
+            "PermissionRequest": [ { "hooks": [ ours("permission") ] }, { "matcher": "Edit", "hooks": [ mine.clone() ] } ],
+            // Someone else's server, and a group that was empty already, stay as they are.
+            "Notification": [ { "hooks": [ { "type": "http", "url": "http://example.com/hook" } ] }, { "hooks": [] } ]
+        });
+        let before = v.clone();
+        strip(v.as_object_mut().unwrap());
+        assert_eq!(v["PreToolUse"], json!([ { "matcher": "Bash", "hooks": [ mine.clone() ] } ]));
+        assert!(v.get("Stop").is_none());
+        assert_eq!(v["PermissionRequest"], json!([ { "matcher": "Edit", "hooks": [ mine ] } ]));
+        assert_eq!(v["Notification"], before["Notification"]);
+        // Again: nothing more to take out.
+        let once = v.clone();
+        strip(v.as_object_mut().unwrap());
+        assert_eq!(v, once);
     }
 }
