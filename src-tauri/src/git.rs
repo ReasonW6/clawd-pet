@@ -5,6 +5,7 @@
 //! file per git process there; each is read once the process has ended and deleted.
 //! Only the command name and the exit code are looked at.
 
+use crate::log::OrLog;
 use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
@@ -76,7 +77,7 @@ pub fn uninstall(dir: &Path) -> Result<(), String> {
 /// Empties the trace folder: whatever is in it was written while nobody was reading.
 pub fn clear(dir: &Path) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let _ = std::fs::remove_file(entry.path());
+        std::fs::remove_file(entry.path()).or_log("clear the git trace folder");
     }
 }
 
@@ -85,7 +86,9 @@ pub fn clear(dir: &Path) {
 /// only commands the user ran themselves, and only when they succeeded.
 pub fn read(path: &Path) -> Option<&'static str> {
     if path.file_name()? == DISCARD {
-        let _ = std::fs::remove_file(path);
+        // Not logged: git may still be writing it, and its next write brings us back to try
+        // again. A line for every git command would bury the log.
+        std::fs::remove_file(path).ok();
         return None;
     }
     let text = std::fs::read_to_string(path).ok()?;
@@ -150,7 +153,7 @@ fn sweep(dir: &Path) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > STALE));
         if old {
-            let _ = std::fs::remove_file(entry.path());
+            std::fs::remove_file(entry.path()).or_log("remove an old git trace");
         }
     }
 }

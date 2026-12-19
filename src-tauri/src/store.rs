@@ -52,7 +52,21 @@ pub fn read_text(path: &Path) -> Result<Option<String>, String> {
 const BOM: &[u8] = "\u{FEFF}".as_bytes();
 
 fn json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
-    serde_json::from_slice(bytes.strip_prefix(BOM).unwrap_or(bytes)).map_err(|e| e.to_string())
+    serde_json::from_slice(bytes.strip_prefix(BOM).unwrap_or(bytes)).map_err(|e| why(&e))
+}
+
+/// What is wrong with a file, without what it says: serde's own words quote the value that
+/// didn't fit ("invalid type: string \"...\""), and the pet's files hold the user's notes,
+/// persona and instructions, which stay out of the log.
+fn why(e: &serde_json::Error) -> String {
+    use serde_json::error::Category;
+    let kind = match e.classify() {
+        Category::Io => "can't be read",
+        Category::Syntax => "isn't JSON",
+        Category::Data => "has a value of the wrong kind",
+        Category::Eof => "ends too soon",
+    };
+    format!("{kind} (line {}, column {})", e.line(), e.column())
 }
 
 /// The JSON in `path`, if there is such a file.
@@ -194,6 +208,15 @@ mod tests {
         // Only the file itself is left.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_a_file_says_stays_out_of_why_it_does_not_parse() {
+        // serde's own words would be: invalid type: string "我的秘密", expected u32.
+        let e = json::<u32>(r#""我的秘密""#.as_bytes()).unwrap_err();
+        assert!(!e.contains("我的秘密") && e.contains("line 1"), "{e}");
+        let e = json::<Vec<u32>>(b"[1, ").unwrap_err();
+        assert!(e.starts_with("ends too soon"), "{e}");
     }
 
     #[test]

@@ -180,6 +180,14 @@ pub struct Note {
     updated: String,
 }
 
+impl Note {
+    /// Nothing in it, and nothing under 以前 either: a note put away as over keeps what it
+    /// said there.
+    fn is_empty(&self) -> bool {
+        self.lines.is_empty() && self.before.is_empty()
+    }
+}
+
 /// What the pet makes of the user, in a paragraph, and the day it was written. `mine`: by the
 /// user, in the settings; only they change it from then on.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
@@ -563,8 +571,8 @@ impl Store {
             self.state.fresh = true;
             self.dirty = true;
         }
-        // A note with nothing left in it is gone.
-        self.state.notes.retain(|n| !n.lines.is_empty());
+        // A note with nothing left in it is gone; one with only 以前 left keeps it.
+        self.state.notes.retain(|n| !n.is_empty());
     }
 
     /// Counts of days long past go.
@@ -857,8 +865,8 @@ impl Store {
                 Step::Ask(..) => {}
             }
         }
-        // A note with nothing left in it is gone.
-        self.state.notes.retain(|n| !n.lines.is_empty());
+        // A note with nothing left in it is gone; one with only 以前 left keeps it.
+        self.state.notes.retain(|n| !n.is_empty());
         // What it has gone over is no longer new; what came in meanwhile is.
         let gone_over: Vec<&str> = seen.iter().map(|(_, t)| t.as_str()).collect();
         for line in self.state.notes.iter_mut().flat_map(|n| n.lines.iter_mut()) {
@@ -1946,6 +1954,10 @@ impl Store {
             },
             Edit::Forget => return self.forget(),
         }
+        // A note left with nothing in it: one that had only 以前 (cleared, or forgotten with a
+        // line it became). Looking back at a chat leaves this to `changed`, after all its
+        // steps: a line taken out and one added to the same note there keep its note.
+        self.state.notes.retain(|n| !n.is_empty());
         self.save();
     }
 
@@ -2396,6 +2408,20 @@ mod tests {
     }
 
     #[test]
+    fn a_note_with_only_before_goes_when_that_is_forgotten() {
+        let mut s = store_in("only-before");
+        let was = Line { became: "午睡".into(), ..Line::new("早睡", TODAY) };
+        let note = |path: &str, lines: Vec<Line>, before: Vec<Line>| Note { path: path.into(), lines, before, ..Note::default() };
+        s.state.notes = vec![note("习惯/作息", vec![], vec![was]), note("习惯/吃", vec![Line::new("午睡", TODAY)], vec![])];
+        // The line it said before is forgotten along with what it became, in another note.
+        s.edit(Edit::Write {
+            path: "习惯/吃".into(), lines: vec!["不吃香菜".into()], was: vec!["午睡".into()], day: TODAY.into()
+        });
+        assert_eq!(notes(&s), ["习惯/吃: 不吃香菜"]);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
     fn what_was_before_is_kept_for_a_while() {
         let mut s = store_in("before");
         look_back(&mut s, "加 习惯/作息：0", TODAY);
@@ -2486,8 +2512,17 @@ mod tests {
         let (_, seen) = s.numbered(true);
         let text = "并 1 2：在用 Godot 做独立游戏\n旧 3\n移 4 → 习惯/吃\n== 画像\n在做独立游戏的人。\n问 5：搬家顺利吗？\n问 1：a\n问 2：b";
         s.tidy(text, &seen, TODAY).unwrap();
-        let tidied = ["关于用户: 在用 Godot 做独立游戏", "在忙/搬家: 月底搬家", "我们: 一起熬过夜 | 一起修过 bug", "习惯/吃: 不吃香菜"];
+        let tidied = [
+            "关于用户: 在用 Godot 做独立游戏",
+            "在忙/近况: ",
+            "在忙/搬家: 月底搬家",
+            "我们: 一起熬过夜 | 一起修过 bug",
+            "习惯/吃: 不吃香菜",
+        ];
         assert_eq!(notes(&s), tidied);
+        // Put away as over, its only line is kept under 以前, and the note with it.
+        let recent = s.note("在忙/近况").unwrap();
+        assert_eq!(recent.before.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["12-01 面试"]);
         // Moved and put together, as noted on the day they were.
         assert!(s.state.notes.iter().all(|n| n.lines.iter().all(|l| l.day == "2026-12-01")));
         assert_eq!((s.state.portrait.text.as_str(), s.state.portrait.day.as_str()), ("在做独立游戏的人。", TODAY));
@@ -2497,10 +2532,10 @@ mod tests {
         // changed meanwhile stays as it is now. What to ask is picked anew, not what was asked.
         assert_eq!(s.topic("2026-12-05", false).as_deref(), Some("搬家顺利吗？"));
         let (_, seen) = s.numbered(true);
-        s.state.notes[3].lines[0].text = "改过了".into();
+        s.state.notes[4].lines[0].text = "改过了".into();
         s.tidy("并 1 2：x\n旧 1\n旧 5\n问 2：搬家顺利吗？\n问 3：熬夜还多吗？", &seen, TODAY).unwrap();
-        assert_eq!(notes(&s)[..3], tidied[..3]);
-        assert_eq!(notes(&s)[3], "习惯/吃: 改过了");
+        assert_eq!(notes(&s)[..4], tidied[..4]);
+        assert_eq!(notes(&s)[4], "习惯/吃: 改过了");
         let asks: Vec<&str> = s.state.asks.iter().map(|a| a.text.as_str()).collect();
         assert!(s.state.portrait.text == "在做独立游戏的人。" && asks == ["熬夜还多吗？"]);
         // Most of it moved is a misunderstanding.

@@ -70,7 +70,7 @@ Rust：
 - std 的 `Mutex` 用 `.locked()`，不用 `lock().unwrap()`；失败了就算了的调用用 `.or_log("做什么")`，不写 `let _ =`（`store::write` 自己会记，除外）。
 - 事件驱动，尽量不轮询。
 - 配置加字段自动取默认值，改名用 `#[serde(alias = ...)]`；`config.rs` 往外多引用一个 `crate::` 模块，要在 `tools/preview/config-dump` 里垫上。
-- 显示、隐藏主窗口走 `sysmon::set_shown` 再 `tell_shown`，不用 `w.hide()` / `w.show()`。设置窗口要在新线程里创建。WebView2 参数只写在 `tauri.conf.json` 一处。
+- 显示、隐藏主窗口走 `sysmon::set_shown` 再 `tell_shown`，不用 `w.hide()` / `w.show()`。唯一的例外是启动时第一次显示用 `w.show()`：tao 要记住窗口是显示的，否则之后任何改窗口标志的调用（比如切鼠标穿透）都会把它藏掉。设置窗口要在新线程里创建。WebView2 参数只写在 `tauri.conf.json` 一处。
 
 前端：
 

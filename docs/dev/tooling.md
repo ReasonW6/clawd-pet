@@ -11,7 +11,7 @@
 
 ```bash
 xvfb-run -a python3 tools/preview/shoot.py <目录> [场景...]   # Linux 上用 WebKitGTK 打开 ui/ 的页面，演几个场景各截一张图
-pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out <目录>   # 启动构建好的 exe，往 23490 端口发几个 hook 事件，每步截一张桌面，并检查权限请求在 Stop 时被放掉
+pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out <目录>   # 启动构建好的 exe，往 23490 端口发几个 hook 事件，每步截一张桌面（截之前查一下标题为 Clawd Pet 的主窗口显示着，没显示就失败），并检查权限请求在 Stop 时被放掉
 ```
 
 - `smoke.ps1` 在已有桌宠在跑时拒绝开始；本机跑会像真会话一样往 `~/.clawd-pet` 的回顾、图鉴里记一笔，平常交给 CI 跑。

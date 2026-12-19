@@ -1268,9 +1268,12 @@ function clearToast() {
   queueHitRects();
 }
 
+/** The line the permission bubble shows for a call's arguments. server.rs (`SHOWN_ARGS`,
+ *  `CONTENT_ARGS`) sends only the one picked here, or the rest cut short. */
 function summarize(input = {}) {
   if (input.command) return String(input.command);
   if (input.file_path) return String(input.file_path);
+  if (input.notebook_path) return String(input.notebook_path);
   if (input.url) return String(input.url);
   if (input.query) return String(input.query);
   if (input.pattern) return String(input.pattern);

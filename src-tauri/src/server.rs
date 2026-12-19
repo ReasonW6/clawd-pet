@@ -801,6 +801,64 @@ fn emit_hook(app: &AppHandle, mut payload: Value) {
     app.emit("hook-event", payload).or_log("emit hook-event");
 }
 
+/// The arguments the bubble shows for a tool: the first of these the call has, in this
+/// order (`summarize` in pet.js, which goes by the same list).
+const SHOWN_ARGS: &[&str] = &["command", "file_path", "notebook_path", "url", "query", "pattern"];
+
+/// Arguments that hold what goes into a file, of any other tool (an MCP server's that writes
+/// files, say): named in the bubble, but what they hold stays here.
+const CONTENT_ARGS: &[&str] = &["content", "file_text", "new_source", "new_string", "old_string", "edits"];
+
+/// How much of the other arguments the bubble shows, as "key: value" lines (pet.js cuts
+/// them there too).
+const SHOWN_ARGS_CHARS: usize = 400;
+
+/// A permission request as the bubble gets it: the fields a hook event carries, the
+/// suggested rules, and of `tool_input` only what the bubble shows. File contents and
+/// replacements stay here (a Write's `content`, an Edit's `new_string`...), as they do
+/// for a hook event. A question keeps its whole `tool_input`: the answer has to give it
+/// back unchanged, or Claude Code turns it down.
+fn for_bubble(payload: &Value) -> Value {
+    let Some(mut o) = payload.as_object().cloned() else { return payload.clone() };
+    let input = o.remove("tool_input");
+    o.retain(|key, _| key.starts_with('_') || key == "permission_suggestions" || EVENT_FIELDS.contains(&key.as_str()));
+    let ask = o.get("tool_name").and_then(Value::as_str) == Some("AskUserQuestion");
+    let shown = match input {
+        Some(input) if ask => input,
+        Some(Value::Object(args)) => shown_args(args),
+        _ => json!({}),
+    };
+    o.insert("tool_input".into(), shown);
+    Value::Object(o)
+}
+
+fn shown_args(mut args: serde_json::Map<String, Value>) -> Value {
+    // Only the one it shows, as pet.js picks it: there, "" (and null, false, 0) is none.
+    let truthy = |v: &Value| !matches!(v, Value::Null | Value::Bool(false)) && v != "" && v.as_f64() != Some(0.0);
+    if let Some(key) = SHOWN_ARGS.iter().find(|k| args.get(**k).is_some_and(truthy)) {
+        let value = args.remove(*key).unwrap_or_default();
+        return Value::Object([((*key).to_string(), value)].into_iter().collect());
+    }
+    // Anything else (MCP tools mostly): each argument as text, cut where the bubble
+    // stops showing them.
+    let mut left = SHOWN_ARGS_CHARS + 1;
+    let mut cut = serde_json::Map::new();
+    for (key, value) in args {
+        if left == 0 {
+            break;
+        }
+        let text = match value {
+            _ if CONTENT_ARGS.contains(&key.as_str()) => "…".to_string(),
+            Value::String(s) => s,
+            v => v.to_string(),
+        };
+        let text: String = text.chars().take(left).collect();
+        left = left.saturating_sub(key.chars().count() + 3 + text.chars().count());
+        cut.insert(key, Value::String(text));
+    }
+    Value::Object(cut)
+}
+
 fn permission(stream: TcpStream, app: &AppHandle, shared: &Shared, payload: Value) -> io::Result<()> {
     let tool = payload["tool_name"].as_str().unwrap_or_default();
     // Approving a plan is left to the native UI. AskUserQuestion is answered in the
@@ -825,7 +883,7 @@ fn permission(stream: TcpStream, app: &AppHandle, shared: &Shared, payload: Valu
     let session = held.session.clone();
     shared.pending.locked().insert(id, held);
     let mut runs = SHELL_TOOLS.contains(&tool).then(|| ShellRuns::new(&session, shared, claimed.map(|(_, n)| n), id));
-    app.emit("permission-request", json!({ "id": id, "payload": payload })).or_log("emit permission-request");
+    app.emit("permission-request", json!({ "id": id, "payload": for_bubble(&payload) })).or_log("emit permission-request");
 
     let started = Instant::now();
     stream.set_nonblocking(true)?;
@@ -879,6 +937,57 @@ mod tests {
 
     fn head(text: &str) -> HashMap<String, String> {
         read_head(&mut Cursor::new(text.as_bytes())).unwrap().2
+    }
+
+    #[test]
+    fn the_bubble_gets_no_file_contents() {
+        let write = json!({
+            "session_id": "s", "cwd": "C:/p", "tool_name": "Write", "transcript_path": "t.jsonl",
+            "permission_mode": "default", "_entry": "cli",
+            "permission_suggestions": [{ "type": "setMode", "mode": "acceptEdits" }],
+            "tool_input": { "file_path": "C:/p/a.txt", "content": "secret text" }
+        });
+        let shown = for_bubble(&write);
+        assert_eq!(shown["tool_input"], json!({ "file_path": "C:/p/a.txt" }));
+        assert_eq!(shown["permission_suggestions"], write["permission_suggestions"]);
+        assert_eq!(shown["_entry"], "cli");
+        assert!(shown.get("transcript_path").is_none() && shown.get("permission_mode").is_none());
+
+        let edit = json!({ "tool_name": "Edit", "tool_input": { "file_path": "a", "old_string": "x", "new_string": "y" } });
+        assert_eq!(for_bubble(&edit)["tool_input"], json!({ "file_path": "a" }));
+        let bash = json!({ "tool_name": "Bash", "tool_input": { "command": "ls", "description": "list" } });
+        assert_eq!(for_bubble(&bash)["tool_input"], json!({ "command": "ls" }));
+    }
+
+    #[test]
+    fn a_question_keeps_all_it_asks() {
+        let input = json!({ "questions": [{ "question": "Which?", "options": [{ "label": "A" }] }], "title": "t" });
+        let ask = json!({ "tool_name": "AskUserQuestion", "session_id": "s", "tool_input": input });
+        assert_eq!(for_bubble(&ask)["tool_input"], input);
+    }
+
+    #[test]
+    fn other_tools_arguments_are_cut_where_the_bubble_stops() {
+        let long = "x".repeat(5000);
+        let mcp = json!({ "tool_name": "mcp__x__y", "tool_input": { "path": "a.md", "text": long, "more": { "n": 1 } } });
+        let shown = for_bubble(&mcp)["tool_input"].clone();
+        let total: usize = shown.as_object().unwrap().iter().map(|(k, v)| k.len() + 3 + v.as_str().unwrap().chars().count()).sum();
+        assert!(total > SHOWN_ARGS_CHARS && total < SHOWN_ARGS_CHARS + 50, "{total}");
+        let small = json!({ "tool_name": "mcp__x__y", "tool_input": { "id": 7, "tags": ["a"] } });
+        assert_eq!(for_bubble(&small)["tool_input"], json!({ "id": "7", "tags": "[\"a\"]" }));
+        // What goes into a file is named, not shown.
+        let write = json!({ "tool_name": "mcp__github__create_file", "tool_input": { "path": "a.md", "content": long } });
+        assert_eq!(for_bubble(&write)["tool_input"], json!({ "path": "a.md", "content": "…" }));
+    }
+
+    #[test]
+    fn the_argument_shown_is_the_one_pet_js_picks() {
+        let notebook =
+            json!({ "tool_name": "NotebookEdit", "tool_input": { "notebook_path": "a.ipynb", "new_source": "x = 1", "cell_id": "c" } });
+        assert_eq!(for_bubble(&notebook)["tool_input"], json!({ "notebook_path": "a.ipynb" }));
+        // An empty one is none, there as here.
+        let grep = json!({ "tool_name": "Grep", "tool_input": { "command": "", "pattern": "todo", "path": "src" } });
+        assert_eq!(for_bubble(&grep)["tool_input"], json!({ "pattern": "todo" }));
     }
 
     #[test]

@@ -35,3 +35,11 @@ test("a code block has buttons to wrap and to copy it, and its code as written",
   assert.match(html, /class="code-copy"/);
   assert.match(html, /<pre><code>echo &lt;b&gt;\n  x<\/code><\/pre>/);
 });
+
+test("a code block's wrap button shows how long lines are set to wrap", () => {
+  const src = "```sh\necho a\n```\n\ntext";
+  assert.match(window.renderMarkdown(src, () => {}, null, false), /class="code-wrap" type="button" title="自动换行" aria-pressed="false"/);
+  assert.match(window.renderMarkdown(src, () => {}, null, true), /aria-pressed="true"/);
+  // Drawn again as it is set, it is the same, so the chat keeps the block it drew.
+  assert.equal(window.renderMarkdown(src, () => {}, null, false), window.renderMarkdown(src + " more", () => {}, null, false).replace(" more", ""));
+});
