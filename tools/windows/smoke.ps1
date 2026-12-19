@@ -3,8 +3,8 @@
 #
 #   pwsh tools/windows/smoke.ps1 -Exe src-tauri/target/release/clawd-pet.exe -Out shots
 #
-# Fails when the pet doesn't answer on 127.0.0.1:23490, exits on the way, or holds the
-# permission request past the turn's Stop. Refuses to start while another pet answers on
+# Fails when the pet doesn't answer on 127.0.0.1:23490, exits on the way, isn't on screen
+# when a shot is taken, or holds the permission request past the turn's Stop. Refuses to start while another pet answers on
 # the port (it doubles as the single-instance lock, so the events would go to that one).
 # Run on a dev machine, it records a session and a finished task in ~/.clawd-pet like a
 # real one would (recap, collection).
@@ -14,10 +14,34 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# Whether a process has a window titled so that is shown: the pet's answers on the port
+# don't tell whether it is on screen.
+Add-Type -Namespace Smoke -Name Win -MemberDefinition @'
+[DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr p);
+[DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+[DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+delegate bool EnumProc(IntPtr h, IntPtr p);
+public static bool Shown(int pid, string title) {
+  bool found = false;
+  EnumWindows((h, p) => {
+    uint owner;
+    GetWindowThreadProcessId(h, out owner);
+    if (owner != pid || !IsWindowVisible(h)) return true;
+    var s = new System.Text.StringBuilder(256);
+    GetWindowText(h, s, 256);
+    if (s.ToString() == title) { found = true; return false; }
+    return true;
+  }, IntPtr.Zero);
+  return found;
+}
+'@
 New-Item -ItemType Directory -Force $Out | Out-Null
 $base = 'http://127.0.0.1:23490/clawd-pet'
 
 function Shot([string] $name) {
+  # Hidden again by something, it would answer every request and show in no picture.
+  if (-not [Smoke.Win]::Shown($pet.Id, 'Clawd Pet')) { throw "the pet isn't on screen at $name" }
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bmp = [System.Drawing.Bitmap]::new($b.Width, $b.Height)
   $g = [System.Drawing.Graphics]::FromImage($bmp)

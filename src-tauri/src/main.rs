@@ -1095,12 +1095,21 @@ fn show_settings(app: &AppHandle) {
     if SETTINGS_OPENING.swap(true, Ordering::SeqCst) {
         return;
     }
+    // Let go however the thread ends, a panic too: the settings could never open again.
+    struct Opening;
+    impl Drop for Opening {
+        fn drop(&mut self) {
+            SETTINGS_OPENING.store(false, Ordering::SeqCst);
+        }
+    }
+    let opening = Opening;
     // Webviews sharing a data folder must be started with the same browser arguments.
     // The pet's (software rendering, no separate GPU process) save some 20 MB of memory.
     let args = app.config().app.windows.iter().find(|w| w.label == "main").and_then(|w| w.additional_browser_args.clone());
     // Creating a window from an event handler on the main thread deadlocks on Windows.
     let app = app.clone();
     std::thread::spawn(move || {
+        let _opening = opening;
         let mut builder = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("settings.html".into()));
         if let Some(args) = &args {
             builder = builder.additional_browser_args(args);
@@ -1119,7 +1128,6 @@ fn show_settings(app: &AppHandle) {
             .center()
             .build()
             .or_log("open the settings");
-        SETTINGS_OPENING.store(false, Ordering::SeqCst);
     });
 }
 
@@ -1430,6 +1438,8 @@ fn spawn_background_loop(app: AppHandle) {
 
         let st = app.state::<AppState>();
         let mut through: Option<bool> = None;
+        // The last switch of click-through failed, and the log says so already.
+        let mut through_failed = false;
         // Where the pet would look for the cursor, as last told to the page.
         let mut gazed: Option<gaze::Gaze> = None;
         let mut nap = POLL_NEAR;
@@ -1472,14 +1482,23 @@ fn spawn_background_loop(app: AppHandle) {
                     let pet = w.clone();
                     app.run_on_main_thread(move || drops::cover(&pet)).or_log("get ready for files");
                 }
-                // Not done: tried again the next time round, the cursor where it is.
-                if w.set_ignore_cursor_events(!inside).or_log("let clicks through or not").is_some() {
-                    through = Some(!inside);
-                    // Click-through from here on, the page may never see the cursor leave
-                    // what it is on: told, it can stop showing what goes with the cursor.
-                    if !inside {
-                        w.emit_to("main", "cursor-out", ()).or_log("emit cursor-out");
+                // Not done: tried again the next time round, the cursor where it is; said in
+                // the log once, not at every turn while it keeps failing.
+                match w.set_ignore_cursor_events(!inside) {
+                    Ok(()) => {
+                        through = Some(!inside);
+                        through_failed = false;
+                        // Click-through from here on, the page may never see the cursor leave
+                        // what it is on: told, it can stop showing what goes with the cursor.
+                        if !inside {
+                            w.emit_to("main", "cursor-out", ()).or_log("emit cursor-out");
+                        }
                     }
+                    Err(e) if !through_failed => {
+                        through_failed = true;
+                        log::error(format_args!("let clicks through or not: {e}"));
+                    }
+                    Err(_) => {}
                 }
             }
             let near = x > -NEAR_MARGIN && y > -NEAR_MARGIN && x < width + NEAR_MARGIN && y < height + NEAR_MARGIN;
@@ -1671,13 +1690,11 @@ fn main() {
             place_initially(&w, &cfg);
             edges::restore(cfg.peek);
             edges::install(&handle, &w);
-            // Straight to the system, as everywhere (toggle_visible): show() would take the
-            // keyboard focus, from whatever the user is typing in as the pet starts with Windows.
-            #[cfg(windows)]
-            sysmon::set_shown(w.hwnd()?.0 as _, true);
-            #[cfg(not(windows))]
+            // The one show() (everywhere else it is sysmon::set_shown): tao has to note the
+            // window as shown. Made hidden (tauri.conf.json), it would otherwise hide it again
+            // at whatever next changes the window's flags, which the cursor loop's first
+            // switch of click-through does, and the pet would be gone as it starts.
             w.show()?;
-            tell_shown(&handle, true);
 
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().cloned().expect("icon"))

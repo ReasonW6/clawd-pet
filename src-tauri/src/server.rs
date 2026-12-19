@@ -801,9 +801,13 @@ fn emit_hook(app: &AppHandle, mut payload: Value) {
     app.emit("hook-event", payload).or_log("emit hook-event");
 }
 
-/// The arguments the bubble shows for a tool: one of these when the call has it, read in
-/// this order (`summarize` in pet.js).
-const SHOWN_ARGS: &[&str] = &["command", "file_path", "url", "query", "pattern"];
+/// The arguments the bubble shows for a tool: the first of these the call has, in this
+/// order (`summarize` in pet.js, which goes by the same list).
+const SHOWN_ARGS: &[&str] = &["command", "file_path", "notebook_path", "url", "query", "pattern"];
+
+/// Arguments that hold what goes into a file, of any other tool (an MCP server's that writes
+/// files, say): named in the bubble, but what they hold stays here.
+const CONTENT_ARGS: &[&str] = &["content", "file_text", "new_source", "new_string", "old_string", "edits"];
 
 /// How much of the other arguments the bubble shows, as "key: value" lines (pet.js cuts
 /// them there too).
@@ -829,10 +833,11 @@ fn for_bubble(payload: &Value) -> Value {
 }
 
 fn shown_args(mut args: serde_json::Map<String, Value>) -> Value {
-    let named: serde_json::Map<String, Value> =
-        SHOWN_ARGS.iter().filter_map(|k| args.get_mut(*k).filter(|v| !v.is_null()).map(|v| ((*k).to_string(), v.take()))).collect();
-    if !named.is_empty() {
-        return Value::Object(named);
+    // Only the one it shows, as pet.js picks it: there, "" (and null, false, 0) is none.
+    let truthy = |v: &Value| !matches!(v, Value::Null | Value::Bool(false)) && v != "" && v.as_f64() != Some(0.0);
+    if let Some(key) = SHOWN_ARGS.iter().find(|k| args.get(**k).is_some_and(truthy)) {
+        let value = args.remove(*key).unwrap_or_default();
+        return Value::Object([((*key).to_string(), value)].into_iter().collect());
     }
     // Anything else (MCP tools mostly): each argument as text, cut where the bubble
     // stops showing them.
@@ -843,6 +848,7 @@ fn shown_args(mut args: serde_json::Map<String, Value>) -> Value {
             break;
         }
         let text = match value {
+            _ if CONTENT_ARGS.contains(&key.as_str()) => "…".to_string(),
             Value::String(s) => s,
             v => v.to_string(),
         };
@@ -963,12 +969,25 @@ mod tests {
     #[test]
     fn other_tools_arguments_are_cut_where_the_bubble_stops() {
         let long = "x".repeat(5000);
-        let mcp = json!({ "tool_name": "mcp__github__create_file", "tool_input": { "path": "a.md", "content": long, "more": { "n": 1 } } });
+        let mcp = json!({ "tool_name": "mcp__x__y", "tool_input": { "path": "a.md", "text": long, "more": { "n": 1 } } });
         let shown = for_bubble(&mcp)["tool_input"].clone();
         let total: usize = shown.as_object().unwrap().iter().map(|(k, v)| k.len() + 3 + v.as_str().unwrap().chars().count()).sum();
         assert!(total > SHOWN_ARGS_CHARS && total < SHOWN_ARGS_CHARS + 50, "{total}");
         let small = json!({ "tool_name": "mcp__x__y", "tool_input": { "id": 7, "tags": ["a"] } });
         assert_eq!(for_bubble(&small)["tool_input"], json!({ "id": "7", "tags": "[\"a\"]" }));
+        // What goes into a file is named, not shown.
+        let write = json!({ "tool_name": "mcp__github__create_file", "tool_input": { "path": "a.md", "content": long } });
+        assert_eq!(for_bubble(&write)["tool_input"], json!({ "path": "a.md", "content": "…" }));
+    }
+
+    #[test]
+    fn the_argument_shown_is_the_one_pet_js_picks() {
+        let notebook =
+            json!({ "tool_name": "NotebookEdit", "tool_input": { "notebook_path": "a.ipynb", "new_source": "x = 1", "cell_id": "c" } });
+        assert_eq!(for_bubble(&notebook)["tool_input"], json!({ "notebook_path": "a.ipynb" }));
+        // An empty one is none, there as here.
+        let grep = json!({ "tool_name": "Grep", "tool_input": { "command": "", "pattern": "todo", "path": "src" } });
+        assert_eq!(for_bubble(&grep)["tool_input"], json!({ "pattern": "todo" }));
     }
 
     #[test]

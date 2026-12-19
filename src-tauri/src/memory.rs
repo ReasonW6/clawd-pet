@@ -551,6 +551,8 @@ impl Store {
             self.dropped = None;
         }
         st.changes += 1;
+        // A note that had only 以前 left may have nothing now.
+        st.notes.retain(|n| !n.is_empty());
         self.forgot += 1;
         self.dirty = true;
     }
@@ -2402,6 +2404,20 @@ mod tests {
         let (_, seen) = s.numbered(true);
         s.tidy("并 1 3：常熬夜到两点", &seen, TODAY).unwrap();
         assert_eq!(notes(&s), ["习惯/作息: 常熬夜到两点 | 早上起不来"]);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn a_note_with_only_before_goes_when_that_is_forgotten() {
+        let mut s = store_in("only-before");
+        let was = Line { became: "午睡".into(), ..Line::new("早睡", TODAY) };
+        let note = |path: &str, lines: Vec<Line>, before: Vec<Line>| Note { path: path.into(), lines, before, ..Note::default() };
+        s.state.notes = vec![note("习惯/作息", vec![], vec![was]), note("习惯/吃", vec![Line::new("午睡", TODAY)], vec![])];
+        // The line it said before is forgotten along with what it became, in another note.
+        s.edit(Edit::Write {
+            path: "习惯/吃".into(), lines: vec!["不吃香菜".into()], was: vec!["午睡".into()], day: TODAY.into()
+        });
+        assert_eq!(notes(&s), ["习惯/吃: 不吃香菜"]);
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
