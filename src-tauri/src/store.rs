@@ -212,9 +212,10 @@ mod tests {
 
     #[test]
     fn what_a_file_says_stays_out_of_why_it_does_not_parse() {
-        let e = json::<Config>(r#"{ "size": "我的秘密" }"#.as_bytes()).unwrap_err();
+        // serde's own words would be: invalid type: string "我的秘密", expected u32.
+        let e = json::<u32>(r#""我的秘密""#.as_bytes()).unwrap_err();
         assert!(!e.contains("我的秘密") && e.contains("line 1"), "{e}");
-        let e = json::<Config>(br#"{ "nickname": "#).unwrap_err();
+        let e = json::<Vec<u32>>(b"[1, ").unwrap_err();
         assert!(e.starts_with("ends too soon"), "{e}");
     }
 
