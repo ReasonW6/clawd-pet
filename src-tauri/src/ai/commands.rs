@@ -164,10 +164,23 @@ pub fn ai_key_page(provider: String) {
     }
 }
 
-/// Which API keys there are, for the settings page (`secrets::status`).
+/// Which API keys there are, for the settings page (`secrets::status`), each provider's with
+/// `moved` when the address set for it isn't the one it was saved for any more: it isn't sent
+/// until it is filled in again, and the page can say so before a request fails on it.
 #[tauri::command]
-pub fn ai_keys() -> serde_json::Value {
-    crate::secrets::status()
+pub fn ai_keys(state: State<'_, AppState>) -> serde_json::Value {
+    keys_status(&state)
+}
+
+fn keys_status(state: &AppState) -> serde_json::Value {
+    let mut status = crate::secrets::status();
+    let ai = state.config.locked().ai.clone();
+    for (which, key) in status["keys"].as_object_mut().into_iter().flatten() {
+        if which != crate::secrets::EXA {
+            key["moved"] = (!super::target::key_goes(&ai, which)).into();
+        }
+    }
+    status
 }
 
 /// Saves the API key for `which` (a provider id, or "exa") in the Credential Manager;
@@ -186,5 +199,5 @@ pub fn ai_key_set(which: String, key: String, state: State<'_, AppState>) -> Res
         Some(address) if !key.trim().is_empty() => crate::secrets::bind(&which, &address),
         _ => crate::secrets::unbind(&which),
     }
-    Ok(crate::secrets::status())
+    Ok(keys_status(&state))
 }
