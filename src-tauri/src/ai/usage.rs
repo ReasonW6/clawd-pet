@@ -57,6 +57,8 @@ pub struct Month {
 }
 
 static MONTH: Mutex<Option<(PathBuf, Month)>> = Mutex::new(None);
+/// Writes usage.json out of `MONTH`'s lock.
+static SAVER: store::Saver = store::Saver::new();
 
 pub fn load(path: PathBuf) {
     let month = store::load(&path);
@@ -108,16 +110,20 @@ pub fn add(kind: Kind, usage: &Value) {
     if !usage.is_object() {
         return;
     }
-    let mut kept = MONTH.locked();
-    let Some((path, month)) = kept.as_mut() else { return };
-    let now = this_month();
-    if month.month != now {
-        *month = Month { month: now, ..Default::default() };
-    }
-    month.add(kind, usage);
-    if let Ok(text) = serde_json::to_string(month) {
-        // Not written, it goes along with the next.
-        let _ = store::write(path, &text);
+    let job = {
+        let mut kept = MONTH.locked();
+        let Some((path, month)) = kept.as_mut() else { return };
+        let now = this_month();
+        if month.month != now {
+            *month = Month { month: now, ..Default::default() };
+        }
+        month.add(kind, usage);
+        serde_json::to_string(month).ok().map(|text| (path.clone(), SAVER.number(), text))
+    };
+    // Out of the lock: the settings page's `ai_usage` reads it. Not written, it goes along
+    // with the next (logged in `store::write`).
+    if let Some((path, n, text)) = job {
+        SAVER.write(n, &path, &text);
     }
 }
 

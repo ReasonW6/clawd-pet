@@ -90,13 +90,18 @@ pub fn unbind(which: &str) {
     });
 }
 
+/// Written out of `BOUND`'s lock, which every request with a key waits for.
 fn change_bindings(f: impl FnOnce(&mut Map<String, Value>)) {
-    let mut bound = BOUND.locked();
-    let Some((path, map)) = bound.as_mut() else { return };
-    f(map);
-    if let Ok(text) = serde_json::to_string_pretty(map) {
-        // A failure is logged there; the bindings in memory still hold.
-        let _ = crate::store::write(path, &text);
+    static SAVER: crate::store::Saver = crate::store::Saver::new();
+    let job = {
+        let mut bound = BOUND.locked();
+        let Some((path, map)) = bound.as_mut() else { return };
+        f(map);
+        serde_json::to_string_pretty(map).ok().map(|text| (path.clone(), SAVER.number(), text))
+    };
+    // A failure is logged there; the bindings in memory still hold.
+    if let Some((path, n, text)) = job {
+        SAVER.write(n, &path, &text);
     }
 }
 

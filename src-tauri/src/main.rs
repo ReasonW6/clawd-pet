@@ -235,6 +235,7 @@ fn main() {
             tray::create(app)?;
 
             cursor::spawn_background_loop(handle.clone());
+            cursor::spawn_saver(handle.clone());
             sysmon::watch_foreground(events, config, move || {
                 if let Some(w) = main_window(&handle) {
                     shown::step_aside(&handle, &handle.state::<AppState>(), &w);

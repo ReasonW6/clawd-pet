@@ -78,6 +78,7 @@ struct Store {
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
+static SAVER: crate::store::Saver = crate::store::Saver::new();
 /// The day of the week to show, for a settings page that is about to open on it.
 static OPEN: Mutex<Option<String>> = Mutex::new(None);
 
@@ -86,14 +87,21 @@ pub fn load(path: PathBuf) {
     *STORE.locked() = Some(Store { path, state, dirty: false });
 }
 
-/// Writes the file if it changed, whole or not at all. Called every couple of seconds
-/// and on quitting.
+/// Writes the file if it changed, whole or not at all, after letting go of the lock: the
+/// main thread's `recap_event` waits for it. Called every couple of seconds and on quitting.
 pub fn flush() {
-    let mut store = STORE.locked();
-    let Some(s) = store.as_mut().filter(|s| s.dirty) else { return };
-    let Ok(text) = serde_json::to_string(&s.state) else { return };
-    // Kept dirty if it doesn't go through: the next flush tries again.
-    s.dirty = crate::store::write(&s.path, &text).is_err();
+    let job = STORE.locked().as_mut().filter(|s| s.dirty).and_then(|s| {
+        let text = serde_json::to_string(&s.state).ok()?;
+        s.dirty = false;
+        Some((s.path.clone(), SAVER.number(), text))
+    });
+    let Some((path, n, text)) = job else { return };
+    // Kept to be written again if it doesn't go through: the next flush tries again.
+    if !SAVER.write(n, &path, &text) {
+        if let Some(s) = STORE.locked().as_mut() {
+            s.dirty = true;
+        }
+    }
 }
 
 /// Minutes after 05:00 for "HH:MM": the order times come in within one day.

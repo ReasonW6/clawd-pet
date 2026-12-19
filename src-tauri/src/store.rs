@@ -6,9 +6,12 @@
 //! and while one can't be read (held by a virus scan or a sync), the pet doesn't start
 //! (`held`).
 
+use crate::lock::Locked;
 use serde::de::DeserializeOwned;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Whatever holds a file is usually done with it in a moment: tried again this often, this
@@ -177,6 +180,42 @@ pub fn write(path: &Path, text: &str) -> std::io::Result<()> {
     result
 }
 
+/// Saves a file whose data is kept under a lock that others wait on, the main thread's
+/// commands among them: the text is made under that lock, numbered there (`number`), and
+/// written once the lock is let go (`write`), so that nobody waits on the disk for it. Writes
+/// go one at a time, and a text older than one already written is left out: two saves made
+/// in one order may reach the disk in the other. `AppState::save` does the same for the
+/// config.
+pub struct Saver {
+    made: AtomicU64,
+    written: Mutex<u64>,
+}
+
+impl Saver {
+    pub const fn new() -> Self {
+        Self { made: AtomicU64::new(0), written: Mutex::new(0) }
+    }
+
+    /// The number of a text made now, under the data's lock.
+    pub fn number(&self) -> u64 {
+        self.made.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Writes text number `n` to `path` unless a newer one is there already. False if it
+    /// didn't go through: the data is to be saved again (logged in `write`).
+    pub fn write(&self, n: u64, path: &Path, text: &str) -> bool {
+        let mut written = self.written.locked();
+        if n <= *written {
+            return true;
+        }
+        let ok = write(path, text).is_ok();
+        if ok {
+            *written = n;
+        }
+        ok
+    }
+}
+
 /// Deletes `path`, if it is there. A failure is logged here.
 pub fn remove(path: &Path) {
     if let Err(e) = std::fs::remove_file(path) {
@@ -207,6 +246,21 @@ mod tests {
         assert_eq!(load::<Config>(&path).nickname, "小王");
         // Only the file itself is left.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_older_save_never_goes_over_a_newer_one() {
+        let dir = dir("saver");
+        let path = dir.join("state.json");
+        let saver = Saver::new();
+        let (older, newer) = (saver.number(), saver.number());
+        assert!(saver.write(newer, &path, "new"));
+        // Made first, written last: left out, and nothing to try again.
+        assert!(saver.write(older, &path, "old"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert!(saver.write(saver.number(), &path, "newest"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "newest");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

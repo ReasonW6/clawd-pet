@@ -171,10 +171,10 @@ pub fn ai_keys() -> serde_json::Value {
 /// an empty one removes it. Gives back the keys there are then.
 #[tauri::command(async)]
 pub fn ai_key_set(which: String, key: String, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let cfg = state.config.locked();
     // The key goes only to the address set when it was filled in (the Exa key has no
-    // address to set). Without one there's nothing to tie it to.
-    let address = (which != crate::secrets::EXA).then(|| super::key_address(&cfg.ai, &which));
+    // address to set). Without one there's nothing to tie it to. The config's lock let go at
+    // once: the vault and the disk may take a while, and moving the pet waits for that lock.
+    let address = (which != crate::secrets::EXA).then(|| super::key_address(&state.config.locked().ai, &which));
     if !key.trim().is_empty() && address == Some(None) {
         return Err("先填上 API 地址，再存密钥吧～".into());
     }

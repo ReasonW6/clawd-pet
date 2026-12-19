@@ -1,12 +1,13 @@
 //! The cursor loop: click-through only off the pet and its bubbles, where the pet looks,
-//! the end of a drag, and saving what changed every couple of seconds.
+//! and the end of a drag. Saving what changed every couple of seconds is a loop of its own
+//! (`spawn_saver`), so that a slow disk doesn't hold up click-through.
 
 use crate::lock::Locked;
 use crate::log::OrLog;
 use crate::shown::step_aside;
 use crate::state::{main_window, AppState};
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// How often the cursor is looked at: often while it is near the pet, rarely otherwise.
@@ -16,7 +17,7 @@ const POLL_FAR: Duration = Duration::from_millis(200);
 const NEAR_MARGIN: f64 = 200.0;
 
 /// Watches the cursor and toggles click-through so only the pet and its bubbles
-/// catch the mouse. Also notices the end of a drag and flushes the config to disk.
+/// catch the mouse. Also notices the end of a drag.
 pub fn spawn_background_loop(app: AppHandle) {
     std::thread::spawn(move || {
         let Some(w) = main_window(&app) else { return };
@@ -45,18 +46,8 @@ pub fn spawn_background_loop(app: AppHandle) {
         // Where the pet would look for the cursor, as last told to the page.
         let mut gazed: Option<crate::gaze::Gaze> = None;
         let mut nap = POLL_NEAR;
-        let mut saved = Instant::now();
         loop {
             std::thread::sleep(nap);
-            if saved.elapsed() >= Duration::from_secs(2) {
-                saved = Instant::now();
-                if st.dirty.swap(false, Ordering::SeqCst) {
-                    st.save();
-                }
-                crate::memory::flush();
-                crate::recap::flush();
-                crate::collection::flush(false);
-            }
             let dragging = st.dragging.load(Ordering::SeqCst);
             if dragging && !crate::sysmon::left_button_down() {
                 st.dragging.store(false, Ordering::SeqCst);
@@ -108,3 +99,23 @@ pub fn spawn_background_loop(app: AppHandle) {
         }
     });
 }
+
+/// Writes what changed every couple of seconds: the config (not while the pet is dragged:
+/// once, where it is let go), what the pet remembers, the recap and the collection.
+pub fn spawn_saver(app: AppHandle) {
+    std::thread::spawn(move || {
+        let st = app.state::<AppState>();
+        loop {
+            std::thread::sleep(SAVE_EVERY);
+            if !st.dragging.load(Ordering::SeqCst) && st.dirty.swap(false, Ordering::SeqCst) {
+                st.save();
+            }
+            crate::memory::flush();
+            crate::recap::flush();
+            crate::collection::flush(false);
+        }
+    });
+}
+
+/// How often what changed is written.
+const SAVE_EVERY: Duration = Duration::from_secs(2);
