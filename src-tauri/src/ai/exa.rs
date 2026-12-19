@@ -40,7 +40,7 @@ pub const TURN_CHARS: usize = 60000;
 
 /// Left of the turn's characters, below which the web tools don't run any more.
 pub const TURN_FLOOR: usize = 2000;
-pub const ENOUGH: &str = "这一轮查到的资料已经够多了，用现有的回答吧";
+pub const ENOUGH: &str = "这一轮查到的资料已经够多了，搜索和读网页不再执行";
 
 /// The pages `FETCH_TOOL` may open in a chat, with that chat's number: those its search
 /// results gave and those the user's messages have (`true`), and those written out in
@@ -176,27 +176,26 @@ pub fn seen_open(chat: u64) {
             *s = (chat, Vec::new());
         }
     }
-    if let Ok(mut s) = SEEN.lock() {
-        if s.0 != chat {
-            *s = (chat, BTreeMap::new());
-        }
+    let mut s = SEEN.locked();
+    if s.0 != chat {
+        *s = (chat, BTreeMap::new());
     }
 }
 
 /// `sure`: from search results or the user, rather than from a page.
 pub fn seen_add(chat: u64, urls: Vec<String>, sure: bool) {
-    if let Ok(mut s) = SEEN.lock() {
-        if s.0 == chat {
-            for u in urls {
-                *s.1.entry(u).or_insert(sure) |= sure;
-            }
+    let mut s = SEEN.locked();
+    if s.0 == chat {
+        for u in urls {
+            *s.1.entry(u).or_insert(sure) |= sure;
         }
     }
 }
 
 /// Whether `url` (as `norm` gives it) may open; `looked`: the chat has looked at the screen.
 pub fn seen_has(chat: u64, url: &str, looked: bool) -> bool {
-    SEEN.lock().is_ok_and(|s| s.0 == chat && s.1.get(url).is_some_and(|sure| *sure || !looked))
+    let s = SEEN.locked();
+    s.0 == chat && s.1.get(url).is_some_and(|sure| *sure || !looked)
 }
 
 /// A link as it is kept and compared: http or https only, with the scheme and the host
@@ -579,10 +578,10 @@ pub async fn exa_fetch(key: &str, chat: u64, urls: &[String], each: usize) -> Re
 fn fetched(text: &str, chat: u64, urls: &[String], each: usize) -> Result<(String, Vec<String>, Vec<Source>), WebFail> {
     let read = pages_read(text, urls);
     if text.trim().is_empty() {
-        return Err(WebFail::new("网页是空的，什么也没读到。照实告诉用户这次没读到。", "empty"));
+        return Err(WebFail::new("网页是空的，什么也没读到。", "empty"));
     }
     if read.is_empty() {
-        return Err(WebFail::new(format!("读网页失败了：{}。照实告诉用户这次没读到。", clip(text.trim(), 200)), "crawl"));
+        return Err(WebFail::new(format!("读网页失败了：{}。", clip(text.trim(), 200)), "crawl"));
     }
     let whole = text;
     let text = clip(text, each * urls.len());
@@ -686,15 +685,16 @@ fn lay_out_results(v: &Value, chat: u64, limit: usize) -> Found {
     found
 }
 
-/// What the model is told when Exa turns the key down, and when it is asked too often.
-const NO_KEY: &str = "Exa 不认这个 API key。告诉用户去设置的「AI 聊天」里检查 Exa API key。";
-const TOO_OFTEN: &str = "Exa 说查得太频繁，或者账户额度用完了。告诉用户稍后再试，或者看看 Exa 账户的额度。";
+/// What the model is told when Exa turns the key down, and when it is asked too often: what
+/// happened, not what to say about it (that is the persona's and the user's).
+const NO_KEY: &str = "Exa 不认这个 API key（用户在设置的「AI 聊天」里填的那个）。";
+const TOO_OFTEN: &str = "Exa 说查得太频繁，或者账户额度用完了。";
 
 /// One of Exa's deep searches, through its API with the user's key.
 async fn exa_rest(key: &str, body: &Value) -> Result<Value, WebFail> {
     let failed = |e: reqwest::Error| {
         let kind = net_kind(&e);
-        WebFail::new(format!("搜索失败了：{}。照实告诉用户这次没查到。", describe(net(e))), kind)
+        WebFail::new(format!("搜索失败了：{}。", describe(net(e))), kind)
     };
     let resp = client(EXA_REST)
         .post(EXA_REST)
@@ -709,13 +709,11 @@ async fn exa_rest(key: &str, body: &Value) -> Result<Value, WebFail> {
     let text = resp.text().await.map_err(failed)?;
     let code = format!("status {status}");
     match status {
-        200..=299 => {
-            serde_json::from_str(&text).map_err(|_| WebFail::new("搜索失败了：Exa 回的内容看不懂。照实告诉用户这次没查到。", "unreadable"))
-        }
+        200..=299 => serde_json::from_str(&text).map_err(|_| WebFail::new("搜索失败了：Exa 回的内容看不懂。", "unreadable")),
         401 | 403 => Err(WebFail::new(NO_KEY, code)),
-        402 => Err(WebFail::new("Exa 账户的额度用完了。告诉用户去 Exa 账户里看看，或者这次先用 auto 搜。", code)),
+        402 => Err(WebFail::new("Exa 账户的额度用完了（auto 搜索不走这个账户，还能用）。", code)),
         429 => Err(WebFail::new(TOO_OFTEN, code)),
-        _ => Err(WebFail::new(format!("搜索失败了（{status}）：{}。照实告诉用户这次没查到。", error_message(&text)), code)),
+        _ => Err(WebFail::new(format!("搜索失败了（{status}）：{}。", error_message(&text)), code)),
     }
 }
 
@@ -743,32 +741,30 @@ async fn exa_tool(key: &str, name: &str, args: Value, what: &str) -> Result<Stri
     }
     let msg = match result {
         Ok((_, Some(msg))) => msg,
-        Ok((_, None)) => return Err(WebFail::new(format!("{what}失败了：Exa 回的内容看不懂。照实告诉用户这次没查到。"), "unreadable")),
+        Ok((_, None)) => return Err(WebFail::new(format!("{what}失败了：Exa 回的内容看不懂。"), "unreadable")),
         Err(RpcFail { status: 429, again, .. }) if key.is_empty() => {
             let said = if again.is_some_and(|secs| secs <= SOON) {
-                "Exa 说查得太频繁了。告诉用户稍后再查，或者在设置的「AI 聊天」里填一个 Exa API key。"
+                "Exa 说查得太频繁了：没有 Exa API key 时次数有限，设置的「AI 聊天」里可以填一个。"
             } else {
-                "Exa 的免费额度今天用完了（每个 IP 每天几十次）。告诉用户可以在设置的「AI 聊天」里填一个 Exa API key，或者明天再查。"
+                "Exa 的免费额度今天用完了（每个 IP 每天几十次，明天恢复；设置的「AI 聊天」里填了 Exa API key 就不受这个限制）。"
             };
             return Err(WebFail::new(said, "status 429"));
         }
         Err(RpcFail { status: 429, .. }) => return Err(WebFail::new(TOO_OFTEN, "status 429")),
         Err(RpcFail { status: code @ (401 | 403), .. }) if !key.is_empty() => return Err(WebFail::new(NO_KEY, format!("status {code}"))),
-        Err(RpcFail { status: 0, said, kind, .. }) => {
-            return Err(WebFail::new(format!("{what}失败了：{said}。照实告诉用户这次没查到。"), kind))
-        }
+        Err(RpcFail { status: 0, said, kind, .. }) => return Err(WebFail::new(format!("{what}失败了：{said}。"), kind)),
         Err(RpcFail { status, said, .. }) => {
-            return Err(WebFail::new(format!("{what}失败了（{status}）：{said}。照实告诉用户这次没查到。"), format!("status {status}")))
+            return Err(WebFail::new(format!("{what}失败了（{status}）：{said}。"), format!("status {status}")))
         }
     };
     if let Some(e) = msg.get("error") {
-        let said = format!("{what}失败了：{}。照实告诉用户这次没查到。", e["message"].as_str().unwrap_or(""));
+        let said = format!("{what}失败了：{}。", e["message"].as_str().unwrap_or(""));
         return Err(WebFail::new(said, "rpc error"));
     }
     let text =
         msg["result"]["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n\n");
     if msg["result"]["isError"] == true {
-        return Err(WebFail::new(format!("{what}失败了：{}。照实告诉用户这次没查到。", clip(&text, 200)), "tool error"));
+        return Err(WebFail::new(format!("{what}失败了：{}。", clip(&text, 200)), "tool error"));
     }
     Ok(text)
 }

@@ -851,7 +851,8 @@ pub fn start(app: AppHandle, ai: AiConfig, id: u64, talk: Talk, history: Vec<Tur
             Err(_) => {}
         }
     });
-    if let Some(old) = TASK.lock().ok().and_then(|mut t| t.replace(task)) {
+    let old = TASK.locked().replace(task);
+    if let Some(old) = old {
         old.abort();
     }
 }
@@ -1035,7 +1036,8 @@ async fn answer(
 pub fn stop() {
     CURRENT.store(0, Ordering::SeqCst);
     HALF.locked().take();
-    if let Some(old) = TASK.lock().ok().and_then(|mut t| t.take()) {
+    let old = TASK.locked().take();
+    if let Some(old) = old {
         old.abort();
     }
 }
@@ -1198,6 +1200,25 @@ mod tests {
         // Left to the model: nothing about it goes out (a gateway turned "none" down).
         assert!(!asked("").contains("reasoning_effort"));
         assert!(asked("high").contains(r#""reasoning_effort":"high""#));
+    }
+
+    #[test]
+    fn a_stream_that_just_stops_or_is_filtered_is_no_answer() {
+        let round = |body: &'static str| {
+            let (port, _rx) = answer(move |_| http("200 OK", body));
+            let t = target(&at(port, ""), "test-local", true).unwrap();
+            let mut out = Speaker::default();
+            tauri::async_runtime::block_on(send(&t, &System::plain("s"), &[], Kit::default(), false, &mut out))
+        };
+        // Neither [DONE] nor why it ended, as a relay whose upstream failed may leave it.
+        let cut = "data: {\"choices\":[{\"delta\":{\"content\":\"写到一半\"}}]}\n\n";
+        assert!(matches!(round(cut), Err(Fail::Midway(m)) if m == wire::UNENDED));
+        // Why it ended is enough, and a null error in every piece is none.
+        let done = "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"好\"},\"finish_reason\":\"stop\"}]}\n\n";
+        assert!(round(done).is_ok_and(|r| !r.refused));
+        // The provider's moderation: as a refusal, with nothing of it kept as said.
+        let filtered = "data: {\"choices\":[{\"delta\":{\"content\":\"一半\"},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n";
+        assert!(round(filtered).is_ok_and(|r| r.refused && r.assistant["content"].is_null()));
     }
 
     #[test]
