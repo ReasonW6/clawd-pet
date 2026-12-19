@@ -526,6 +526,21 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::settle;
+    use std::path::Path;
+
+    /// The lines of `pub enum Side`, from its derive to its closing brace, trimmed.
+    fn side_in(text: &str) -> Vec<String> {
+        let start = text.find("#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]\n").expect("derive");
+        let lines = text[start..].lines().map(str::trim);
+        lines.take_while(|l| *l != "}").filter(|l| !l.starts_with("//")).map(str::to_owned).collect()
+    }
+
+    /// tools/preview/config-dump keeps a copy of `Side` (config.rs takes it from here).
+    #[test]
+    fn the_preview_dumps_the_config_with_the_same_side() {
+        let dump = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/preview/config-dump/src/main.rs");
+        assert_eq!(side_in(&std::fs::read_to_string(dump).unwrap()), side_in(include_str!("edges.rs")));
+    }
 
     /// The body 396..512 down a window, on a 0..1040 work area.
     const BODY: (i32, i32) = (396, 512);
