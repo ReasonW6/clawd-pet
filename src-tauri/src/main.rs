@@ -238,7 +238,7 @@ fn main() {
             hotkeys::start(handle.clone(), &cfg.hotkeys);
             server::serve(listener, handle.clone(), shared);
 
-            let w = state::make_main_window(&handle)?;
+            let w = main_window(&handle).expect("main window");
             layout::place_initially(&w, &cfg);
             edges::restore(cfg.peek);
             edges::install(&handle, &w);

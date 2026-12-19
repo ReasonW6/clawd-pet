@@ -66,6 +66,7 @@ pub fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
 /// Makes the pet's window, as tauri.conf.json has it (`"create": false` there, so that it is
 /// made here): kept to its own pages, as the settings window is, since it shows what models
 /// write. A link it doesn't catch goes to the browser, not over the pet.
+#[allow(dead_code)] // TEMP bisect
 pub fn make_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let config = app.config().app.windows.iter().find(|w| w.label == "main").cloned().ok_or(tauri::Error::WindowNotFound)?;
     tauri::WebviewWindowBuilder::from_config(app, &config)?

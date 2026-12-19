@@ -534,7 +534,8 @@ mod tests {
 
     /// The lines of `pub enum Side`, from its derive to its closing brace, trimmed.
     fn side_in(text: &str) -> Vec<String> {
-        let start = text.find("#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]\n").expect("derive");
+        // Not up to the line's end: a checkout on Windows may end lines with "\r\n".
+        let start = text.find("#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]").expect("derive");
         let lines = text[start..].lines().map(str::trim);
         lines.take_while(|l| *l != "}").filter(|l| !l.starts_with("//")).map(str::to_owned).collect()
     }
