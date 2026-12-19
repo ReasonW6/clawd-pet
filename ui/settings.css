@@ -996,6 +996,7 @@ select.native {
   position: relative;
   overflow-y: auto;
   overscroll-behavior: contain;
+  outline: none; /* has the focus while open: the marked item shows where it is */
 }
 
 .dropdown-group {
@@ -2957,9 +2958,8 @@ button.danger:not(:disabled):hover {
   padding: 0;
 }
 
+/* Faded as any disabled button is (button:disabled), without its lift. */
 .recap-nav button:disabled {
-  opacity: 0.35;
-  cursor: default;
   transform: none;
   box-shadow: none;
 }
@@ -3423,9 +3423,8 @@ button.danger:not(:disabled):hover {
 
 /* ------------------------------------------------ about */
 
+/* Faded as any disabled button is (button:disabled). */
 #update-button:disabled {
-  opacity: 0.45;
-  cursor: default;
   transform: none;
   box-shadow: 2px 2px 0 var(--drop);
 }

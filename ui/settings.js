@@ -7,6 +7,7 @@ import { windowName, overlap } from "./sleep.js";
 import { ymd, memDay, longDay } from "./days.js";
 import { PORTRAIT, NOTE_KINDS, NOTE_GROUPS, LINE_MAX, PORTRAIT_MINE_MAX, kindOf, noteName, whereName, aboutOf, newNotePath, longLine, updatedAgo as updatedAgoOn } from "./notes.js";
 import { promptHash, keptPart, stalePart, syncBases } from "./prompt-parts.js";
+import { addressTrouble } from "./address.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -32,13 +33,21 @@ let known;
 /** The save in flight, if any. */
 let saving = null;
 
-function save() {
+/** Saves a moment after the last change; `ms` later for words being typed (TYPING_MS). */
+function save(ms = 150) {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = 0;
     saving = after(saving);
-  }, 150);
+  }, ms);
 }
+
+/** A long text box (a persona, the instructions, a prompt) saves once typing pauses this
+ *  long, or as soon as it is left: not to disk, and to the pet, at every pause between words. */
+const TYPING_MS = 600;
+document.addEventListener("focusout", (e) => {
+  if (saveTimer && e.target.matches?.("textarea, input[type=text]")) saveNow().catch(() => {});
+});
 
 /** A write once the one before it is through: the backend takes them on threads of its
  *  own, where a later one could otherwise land first and be overwritten. */
@@ -66,6 +75,9 @@ async function write() {
     throw e;
   }
   if (changes === chatChanges) known = sent;
+  // The chat changed a setting while this was on its way, which this may have written over:
+  // again, with the chat's change in it (onConfig put it in `config`).
+  else save();
   showSaved();
 }
 
@@ -80,16 +92,20 @@ function showSaved(error = "") {
   if (!error) savedTimer = setTimeout(() => box.classList.remove("show"), 1500);
 }
 
-$("saved-retry").onclick = save;
+$("saved-retry").onclick = () => save();
 
 /** Saves what is waiting to be saved now, for a command that goes by the saved config. */
 async function saveNow() {
-  if (saveTimer) {
-    clearTimeout(saveTimer);
-    saveTimer = 0;
-    saving = after(saving);
-  }
-  await saving;
+  // A save may ask for another as it ends (write, when the chat changed something meanwhile):
+  // that one too.
+  do {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = 0;
+      saving = after(saving);
+    }
+    await saving;
+  } while (saveTimer);
 }
 
 // ---------------------------------------------------------------- helpers
@@ -120,9 +136,11 @@ function askFirst({ title, text, ok }) {
   );
 }
 
-function removeButton(onClick) {
+/** `what`: what it takes away, for its name as a screen reader says it. */
+function removeButton(onClick, what = "") {
   const b = el("button", "icon");
   b.title = "移除";
+  b.ariaLabel = what ? `移除${what}` : "移除";
   b.append(el("i", "glyph-x"));
   b.onclick = onClick;
   return b;
@@ -138,15 +156,23 @@ const selectValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,
 /** The list that is open: { select, button, pop }. */
 let dropped = null;
 
+/** For the ids of the items, which a screen reader is pointed at as the arrows go. */
+let dropdownIds = 0;
+
 function dropdown(select) {
   const button = el("button", "dropdown");
   const label = el("span");
   button.append(label, el("i", "chevron"));
+  // Read out as what the select stands for, and what is picked.
+  button.setAttribute("aria-haspopup", "listbox");
+  button.setAttribute("aria-expanded", "false");
+  const name = select.getAttribute("aria-label") || select.labels?.[0]?.textContent.trim() || select.closest(".row")?.querySelector(".text b")?.textContent.trim() || "";
   select.classList.add("native");
   select.after(button);
   const show = () => {
     const option = select.selectedOptions[0];
     label.textContent = option?.textContent ?? "";
+    if (name) button.setAttribute("aria-label", `${name}：${label.textContent || "未选"}`);
     button.classList.toggle("placeholder", !option || option.hidden);
     button.hidden = select.hidden;
   };
@@ -177,6 +203,9 @@ function openDropdown(select, button) {
   closeDropdown();
   const pop = el("div", "dropdown-pop");
   const list = el("div", "dropdown-list");
+  list.id = `dropdown-${++dropdownIds}`;
+  list.setAttribute("role", "listbox");
+  if (button.hasAttribute("aria-label")) list.setAttribute("aria-label", button.getAttribute("aria-label").split("：")[0]);
   /** Each group's heading and items, to hide the heading of one filtered empty. */
   const groups = [];
   const items = [];
@@ -190,6 +219,9 @@ function openDropdown(select, button) {
   const add = (option, group) => {
     if (option.hidden || option.disabled) return;
     const item = el("div", "dropdown-item", option.textContent);
+    item.id = `${list.id}-${items.length}`;
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", String(option.selected));
     item.classList.toggle("selected", option.selected);
     item.onclick = () => pick(option.value);
     // Without scrolling: an item scrolled under a still mouse would mark the next one.
@@ -207,6 +239,7 @@ function openDropdown(select, button) {
       continue;
     }
     const group = { head: el("div", "dropdown-group", child.label), items: [] };
+    group.head.setAttribute("role", "presentation");
     groups.push(group);
     list.append(group.head);
     for (const option of child.children) add(option, group);
@@ -214,11 +247,14 @@ function openDropdown(select, button) {
   // Keyboard: the arrows move a mark, Enter picks it.
   // Unshown at first, but the arrows move on from the selected one.
   let marked = items.findIndex((item) => item.classList.contains("selected"));
+  /** What has the focus, and so tells a screen reader which item is marked. */
+  let focused = list;
   const mark = (i, scroll = true) => {
     items[marked]?.classList.remove("marked");
     marked = i;
     const item = items[i];
-    if (!item) return;
+    if (!item) return focused.removeAttribute("aria-activedescendant");
+    focused.setAttribute("aria-activedescendant", item.id);
     item.classList.add("marked");
     if (!scroll) return;
     if (item.offsetTop < list.scrollTop) list.scrollTop = item.offsetTop;
@@ -245,6 +281,11 @@ function openDropdown(select, button) {
     search = el("input");
     search.type = "search";
     search.placeholder = "搜索…";
+    search.setAttribute("role", "combobox");
+    search.setAttribute("aria-controls", list.id);
+    search.setAttribute("aria-expanded", "true");
+    search.setAttribute("aria-autocomplete", "list");
+    focused = search;
     search.oninput = () => {
       const q = search.value.trim().toLowerCase();
       for (const item of items) item.hidden = !!q && !item.keep && !item.textContent.toLowerCase().includes(q);
@@ -255,7 +296,10 @@ function openDropdown(select, button) {
     pop.append(search);
   }
   pop.append(list);
-  pop.tabIndex = -1;
+  list.tabIndex = -1;
+  // Its border, padding and the gap over the list take no focus: pressed there, the focus
+  // would go to the page and close it.
+  pop.onmousedown = (e) => e.target === pop && e.preventDefault();
   // Tabbing away closes it; the button's own click does that itself.
   pop.addEventListener("focusout", (e) => {
     if (!pop.contains(e.relatedTarget) && e.relatedTarget !== button) closeDropdown();
@@ -275,8 +319,10 @@ function openDropdown(select, button) {
   else pop.style.top = `${r.bottom + 4}px`;
   const selected = list.querySelector(".selected");
   if (selected) list.scrollTop = selected.offsetTop - (list.clientHeight - selected.offsetHeight) / 2;
-  (search || pop).focus();
+  focused.focus();
+  if (items[marked]) focused.setAttribute("aria-activedescendant", items[marked].id);
   button.classList.add("open");
+  button.setAttribute("aria-expanded", "true");
   dropped = { select, button, pop };
 }
 
@@ -288,6 +334,7 @@ function closeDropdown(refocus = false) {
   dropped = null;
   pop.remove();
   button.classList.remove("open");
+  button.setAttribute("aria-expanded", "false");
   if (refocus) button.focus();
 }
 
@@ -416,7 +463,17 @@ document.addEventListener(
 // ---------------------------------------------------------------- window
 
 $("win-min").onclick = () => getCurrentWindow().minimize();
-$("win-close").onclick = () => getCurrentWindow().close();
+// Closed with words still being typed, they're saved first; a note not yet put away is
+// asked about, as it would be lost.
+$("win-close").onclick = async () => {
+  if (unsaved() && !(await askFirst({ title: "还有没保存的笔记", text: "正在写的笔记还没保存，关掉窗口它就没了。", ok: "不要了，关掉" }))) return;
+  try {
+    await saveNow();
+  } catch {
+    return; // "没保存上" stays up, with 重试
+  }
+  getCurrentWindow().close();
+};
 
 // ---------------------------------------------------------------- tabs
 
@@ -528,13 +585,15 @@ function bindFields() {
       if (isNumber) {
         value = Math.round(Number(input.value));
         if (input.value === "" || Number.isNaN(value)) return;
-        value = Math.min(Number(input.max), Math.max(Number(input.min), value));
+        value = Math.min(input.max === "" ? Infinity : Number(input.max), Math.max(input.min === "" ? -Infinity : Number(input.min), value));
       }
       set(key, value);
       refreshOutputs();
       if (isCheck) showNeeds();
       save();
     });
+    // Left emptied, or past its limits, a number box shows what was really kept.
+    if (input.type === "number") input.addEventListener("change", () => (input.value = get(key)));
   }
 
   showClaudeEnd();
@@ -667,6 +726,9 @@ function onConfig(c) {
 function showOverlap() {
   const list = config.sleepEnabled ? config.sleepWindows : [];
   let said = "";
+  // Starting when it ends, it takes no time at all, and is never on.
+  const empty = list.findIndex((w) => w.start === w.end);
+  if (empty >= 0) said = `第 ${empty + 1} 段开始和结束是同一个时间，这段不会生效`;
   for (let i = 0; i < list.length && !said; i++) {
     for (let j = i + 1; j < list.length && !said; j++) {
       if (overlap(list[i], list[j])) said = `第 ${i + 1} 段和第 ${j + 1} 段时间重叠了，重叠的那会儿按第 ${i + 1} 段算`;
@@ -687,8 +749,10 @@ function renderSleepWindows() {
       const input = el("input");
       input.type = "time";
       input.value = w[field];
+      input.ariaLabel = `第 ${i + 1} 段${field === "start" ? "开始" : "结束"}时间`;
       input.onchange = () => {
-        if (!input.value) return;
+        // Emptied, it shows again what is kept.
+        if (!input.value) return void (input.value = w[field]);
         w[field] = input.value;
         name.textContent = windowName(w);
         showOverlap();
@@ -706,7 +770,7 @@ function renderSleepWindows() {
         config.sleepWindows.splice(i, 1);
         renderSleepWindows();
         save();
-      }),
+      }, `第 ${i + 1} 段`),
     );
     box.append(row);
   });
@@ -735,7 +799,7 @@ function pathList(boxId, addId, list) {
           list().splice(i, 1);
           render();
           save();
-        }),
+        }, ` ${path}`),
       );
       box.append(row);
     });
@@ -765,6 +829,7 @@ function initFullscreenExclude() {
     for (const c of box.children) c.inert = !open && c.offsetTop > first;
     toggle.hidden = below === 0;
     toggle.firstElementChild.textContent = open ? "收起" : `还有 ${below} 个`;
+    toggle.ariaExpanded = String(open);
   };
   $("fs-fold-toggle").onclick = () => {
     $("fs-fold").classList.toggle("open");
@@ -781,7 +846,7 @@ function initFullscreenExclude() {
           list.splice(i, 1);
           render();
           save();
-        }),
+        }, ` ${name}`),
       );
       $("fs-exclude").append(capsule);
     });
@@ -912,7 +977,7 @@ function initHotkeys() {
     const err = el("div", "error");
     err.hidden = true;
     $("hotkey-list").append(row, err);
-    hotkeyRows[action] = { keys, small, note, err };
+    hotkeyRows[action] = { keys, small, note, err, name };
     drawKeys(action);
   }
   for (const key of ["bubbles", "hotkeys.enabled"]) document.querySelector(`[data-key="${key}"]`).addEventListener("input", showHotkeys);
@@ -973,6 +1038,9 @@ function drawKeys(action) {
   } else if (!parts.length) {
     keys.append(el("span", "none", "点这里设置"));
   }
+  // Key caps read out one by one say little: what it is for, and the combo.
+  const { name } = hotkeyRows[action];
+  keys.ariaLabel = live ? `${name}的快捷键：请按下组合键` : `${name}的快捷键：${parts.length ? parts.join(" + ") : "没设置"}，点一下重设`;
 }
 
 function startCapture(action) {
@@ -1091,6 +1159,9 @@ async function initAi() {
     };
   };
   field("ai-base", "baseUrl");
+  // What is wrong with the address is said once it is left, not at every key.
+  $("ai-base").addEventListener("change", () => showAddressTrouble());
+  $("ai-base").addEventListener("input", () => showAddressTrouble(false));
   $("ai-name").oninput = () => {
     provider().mine.name = $("ai-name").value.trim();
     $("ai-provider").selectedOptions[0].textContent = provider().name;
@@ -1232,6 +1303,7 @@ function showAi() {
   providerVault.reset();
   $("ai-key-link").hidden = !p.keyUrl;
   $("ai-base").value = mine.baseUrl;
+  showAddressTrouble();
   $("ai-base").placeholder = p.baseUrl || "必填，如 https://example.com/v1";
   $("ai-fetch").disabled = false; // a fetch for the provider before is ignored when it comes back
   $("ai-model-note").textContent = "";
@@ -1252,6 +1324,16 @@ function showSummary() {
   $("ai-setup").hidden = !missing;
   $("ai-setup-open").textContent = `${missing}，聊不起来，去填上 ›`;
   showWeb();
+}
+
+/** Under "API 地址": what is wrong with the one typed in, if anything. `look`: false to
+ *  only take a note away once it is put right, while it is still being typed. */
+function showAddressTrouble(look = true) {
+  const said = addressTrouble($("ai-base").value);
+  const note = $("ai-base-bad");
+  if (!look && said) return;
+  note.textContent = said;
+  note.hidden = !said;
 }
 
 /** What the provider still needs before a chat can work, in words; "" when nothing. Not a
@@ -1417,7 +1499,7 @@ function levelTip({ name, value }) {
   const sent = value.trim();
   const tokens = name === "off" ? null : levelKit.tokensOf(sent);
   if (tokens === 0) return `${name} · 不思考`;
-  if (tokens) return `${name} · 最多约 ${tokens >= 1000 ? `${+(tokens / 1000).toFixed(1)}k` : tokens} token`;
+  if (tokens) return `${name} · 最多约 ${tokens >= 1000 ? `${+(tokens / 1000).toFixed(1)}k` : tokens} Token`;
   return sent && sent !== name ? `${name} · ${sent}` : name;
 }
 
@@ -1437,7 +1519,7 @@ async function showUsage() {
   const share = (p) => `${Math.round((p.cached / p.sent) * 100)}%`;
   const kinds = USAGE_KINDS.filter(([k]) => u?.kinds?.[k]?.sent).map(([k, name]) => `${name} ${share(u.kinds[k])}`);
   $("ai-usage").textContent = u?.sent
-    ? `这个月发出 ${many(u.sent)} token，其中 ${share(u)} 命中缓存（便宜很多）；收到 ${many(u.back)}。` + (kinds.length ? `命中缓存按请求分：${kinds.join("，")}。` : "")
+    ? `这个月发出 ${many(u.sent)} Token，其中 ${share(u)} 命中缓存（便宜很多）；收到 ${many(u.back)}。` + (kinds.length ? `命中缓存按请求分：${kinds.join("，")}。` : "")
     : "";
 }
 
@@ -1594,7 +1676,8 @@ function showEffort(list, picked) {
   side.hidden = !list.length;
   side.querySelector(".effort").hidden = list.length < 2;
   if (anew) {
-    const chips = ["default", ...(list.length === 1 ? [list[0].name] : [])].map((name, i) => {
+    // The model's own default isn't a level that is sent, so it is called what it is.
+    const chips = ["默认", ...(list.length === 1 ? [list[0].name] : [])].map((name, i) => {
       const chip = el("button", "", name);
       chip.onclick = () => pickLevel(i - 1);
       return chip;
@@ -1605,7 +1688,7 @@ function showEffort(list, picked) {
     layStops();
   }
   input.value = Math.max(0, effort.at);
-  input.setAttribute("aria-valuetext", effort.at < 0 ? "default，按模型自己的默认" : levelTip(list[effort.at]));
+  input.setAttribute("aria-valuetext", effort.at < 0 ? "默认，按模型自己的" : levelTip(list[effort.at]));
   // Other levels are another slider: the knob is simply there.
   if (anew) putKnob();
   else if (effort.grip === null) goTo(effort.at);
@@ -1883,7 +1966,7 @@ function setLevels(list) {
  *  `fresh`: the one just added, which comes in. */
 function renderLevels(fresh) {
   const { list, budget } = levels();
-  const what = budget ? "最多想多少 token" : "发给接口的值";
+  const what = budget ? "最多想多少 Token" : "发给接口的值";
   $("ai-levels-head").textContent = what;
   const rows = list.map((level, i) => {
     const row = el("div", "level-row");
@@ -1936,7 +2019,7 @@ function renderLevels(fresh) {
       const left = $("ai-levels-list").querySelectorAll("button.icon");
       (left[Math.min(i, left.length - 1)] ?? $("ai-level-add")).focus();
     });
-    remove.title = `去掉 ${level.name}`;
+    remove.title = remove.ariaLabel = `去掉 ${level.name}`;
     row.append(name, value, remove);
     dropdown(name);
     return row;
@@ -1954,7 +2037,7 @@ function markBudget(input, level, budget) {
 function showLevelsFoot() {
   const { list, mine, budget } = levels();
   const bad = budget ? list.filter((l) => l.name !== "off" && levelKit.tokensOf(l.value || l.name) === null) : [];
-  $("ai-levels-bad").textContent = bad.length ? `${bad.map((l) => l.name).join("、")} 写的不是 token 数，会原样当档位名发出去：写成 8k 或 8000 这样` : "";
+  $("ai-levels-bad").textContent = bad.length ? `${bad.map((l) => l.name).join("、")} 写的不是 Token 数，会原样当档位名发出去：写成 8k 或 8000 这样` : "";
   $("ai-level-add").disabled = !levelKit.nextLevel(list);
   $("ai-levels-reset").hidden = !mine;
   $("ai-levels-note").textContent = `只对 ${modelInUse()} 生效`;
@@ -2055,7 +2138,7 @@ function initInstructions() {
     config.ai.instructions = box.value;
     showInstructionsNote();
     personaSummary();
-    save();
+    save(TYPING_MS);
   };
   showInstructionsNote();
 }
@@ -2248,6 +2331,7 @@ const stalePrompt = (p) => stalePart(config.ai.prompts, config.ai.promptBases, p
 function foldPrompts(open) {
   $("prompts-box").hidden = !open;
   $("prompts-toggle").classList.toggle("open", open);
+  $("prompts-toggle").ariaExpanded = String(open);
   promptsSummary();
 }
 
@@ -2306,7 +2390,7 @@ function promptPart(p) {
       prompts[p.key] = text.value;
     }
     show();
-    save();
+    save(TYPING_MS);
   };
   keep.onclick = () => {
     bases[p.key] = hash;
@@ -2353,7 +2437,7 @@ async function initPersonas() {
     if (!custom) return;
     custom.name = $("ai-persona-name").value.trim();
     renderPersonas();
-    save();
+    save(TYPING_MS);
   };
   $("ai-persona-prompt").oninput = () => {
     const text = $("ai-persona-prompt").value;
@@ -2363,7 +2447,7 @@ async function initPersonas() {
     else if (!text.trim() || text.trim() === preset.prompt.trim()) delete config.ai.personaPrompts[preset.id];
     else config.ai.personaPrompts[preset.id] = text;
     showPersonaNote();
-    save();
+    save(TYPING_MS);
   };
   $("ai-persona-reset").onclick = () => {
     delete config.ai.personaPrompts[currentPersona().preset.id];
@@ -2382,6 +2466,7 @@ function renderPersonas() {
   box.innerHTML = "";
   for (const p of [...personas, ...config.ai.customPersonas]) {
     const chip = el("button", p.id === active ? "active" : "", p.name || "未命名");
+    chip.ariaPressed = String(p.id === active);
     chip.onclick = () => {
       config.ai.persona = p.id;
       showPersona();

@@ -13,7 +13,7 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 
 - `anims.js` 是「剧本」：全部用 `window.XXX = ...` 定义成全局（`ANIMS`、`LIFE`、`ROUTINE`、`MOODS`、`SYS_EVENTS` 等），按 slug 引用 clawd-400 的动画。`scripts/gen-triggers.mjs` 用 `node:vm` 执行这个文件来读取这些全局，所以它必须保持为普通脚本，不能改成 ES module。`gen-triggers.mjs` 里还有手写的说明表（`MOOD_INFO`、`SYS_INFO`、各个 `row({ how: ... })` 文案），写着时长、阈值这类数字，改了时长或触发条件要更新。
 - `pet.js` 管桌宠自己（动画、空闲生活、睡眠、情绪、气泡、拖动）；`sessions.js` 是 Claude Code 的会话和 `onHook`（每个 hook 事件让会话变成什么状态、桌宠做什么），`chat.js` 是 AI 聊天。这两个不 `import` `pet.js`，要它做的事都走它给的 `pet` 对象（在 `pet.js` 里 boot 之前定义），所以 `sessions.js` 不碰页面，`tests/sessions.test.mjs` 用一个只记账的 `pet` 测它；改 `onHook` 时改那里的测试。
-- 不碰页面的计算按主题放在各自的 ES module 里，`tests/` 直接 `import` 来测，页面脚本只管画和接事件：`days.js`（记忆和回顾的「一天」、周和月、每周小结卡片）、`sleep.js`（睡眠时段：落在哪段、午睡还是夜里、有没有重叠）、`hotkeys.js`（审批快捷键，和 `hotkeys.rs` 的 `parse` 一致）、`ask.js`（权限气泡上怎么写一个请求、问题卡的答案、回给 Claude Code 的正文）、`notes.js`（记忆笔记的种类、名字，新笔记的路径要和 `memory.rs` 的 `note_path` 对得上）、`prompt-parts.js`（提示词各段的哈希，看默认改没改）。聊天回复的步骤怎么变在 `steps.js`，一条回复结束后问答怎么进 `history` 和 `chat.log` 在 `thread.js` 的 `replyFate`。
+- 不碰页面的计算按主题放在各自的 ES module 里，`tests/` 直接 `import` 来测，页面脚本只管画和接事件：`days.js`（记忆和回顾的「一天」、周和月、每周小结卡片）、`sleep.js`（睡眠时段：落在哪段、午睡还是夜里、有没有重叠）、`hotkeys.js`（审批快捷键，和 `hotkeys.rs` 的 `parse` 一致）、`ask.js`（权限气泡上怎么写一个请求、问题卡的答案、回给 Claude Code 的正文）、`notes.js`（记忆笔记的种类、名字，新笔记的路径要和 `memory.rs` 的 `note_path` 对得上）、`prompt-parts.js`（提示词各段的哈希，看默认改没改）、`address.js`（设置页填的 API 地址哪里不对，离开输入框时写在那一行下面；本机和局域网的 http 地址不算；密钥绑定的是不是这个地址要后端说，还没做）。聊天回复的步骤怎么变在 `steps.js`，一条回复结束后问答怎么进 `history` 和 `chat.log` 在 `thread.js` 的 `replyFate`。
 - 设置页（`settings.html`）的入口是 `settings.js`，回顾、动画图鉴两页分在 `settings-recap.js`、`settings-gallery.js`，几页共用的 `$`、像素小图标在 `settings-kit.js`。
 - 状态机：
   - 此刻该演哪个动画由 `ui/slug.js` 的纯函数 `pickSlug` 按优先级决定（离场 > 拖动 > 权限请求 > 躲边 > 强制的单次动画 > 聊天 > 会话 > 单次动画 > 睡觉 > 看鼠标 / 待机；不强制的单次动画只在没有会话忙时演），`pet.js` 的 `desiredSlug` 把当前状态交给它；改优先级时改它和 `tests/pick-slug.test.mjs`。
@@ -33,7 +33,11 @@ Rust 只负责「感知」和窗口，所有「演什么」都在前端决定。
 - Claude 完成一轮：最后一句话（或「搞定啦」）带着勾留 15 秒（`DONE_SHOW_MS`），这一轮不到 1 分钟的只留 5 秒（`DONE_SHORT_MS`）：多半是看着它做完的。`StopFailure` 的气泡用 `sessions.js` 的 `errorText` 把常见错误翻成中文、写上怎么办，留 12 秒，点它切到那个会话；`toast` 的 `error` 让它带一个红色的「!」。
 - 请求提示音（`permSound`，默认关）：`permission-request` 到来、窗口显示、不在安静中时调 `chime`，后端用 `PlaySoundW` 放声音方案里的 `Notification.Default`（`SND_NODEFAULT`：方案里关掉了就不响）。
 - 单击先给 `#sprite` 加 `.squish`（0.18 秒的回弹），点击的反应要等 `CLICK_SETTLE_MS` 确认不是双击才播。开了 AI 聊天时也一样：点 2–4 下、停住 `CLICK_SETTLE_MS` 才打开聊天，不在第 2 下就打开，所以连点 5 下照样生气（聊天开着时点击都交给 `chatPoke`，不计数）。
-- 隐藏时暂停：WebView2 对隐藏的窗口照样渲染，所以收到 `shown: false` 后 `setShown` 会停掉 `tick`、撤下 `sprite` 的 `src`；会话状态照常跟踪，显示时恢复。
+- 隐藏时暂停：WebView2 对隐藏的窗口照样渲染，所以收到 `shown: false` 后 `setShown` 会停掉 `tick`、撤下 `sprite` 的 `src`；会话状态照常跟踪，显示时恢复。`tick` 的定时器只有一个（`ticker`）：启动中途来了 `shown`，`boot` 末尾就不再另开，隐藏着也不开。
+- 每秒一次的 `render` 不重复写页面：`--content-top`、状态标签的字只在变了时才写；气泡按「这是哪张气泡、窗口多大、画面多高、躲边的样子」记着上次放的位置（`placedFor`），没变就不再量高度（量高度要先改 `max-height` 再读，会逼浏览器同步排版），大小变了由 ResizeObserver 重新放，窗口或屏幕变了由 `roomAsked` 清空触发。ResizeObserver 挪了气泡也马上报点击区（`queueHitRects`）。
+- 离场那几秒（`leaving`）不持有审批快捷键（`syncHotkeys`），快捷键答不了看不见的请求，新来的请求也不响提示音。允许、拒绝、提交答案都只认一次（请求已经不在 `perms` 里就不再处理），快速双击不会重复记账和播动画。
+- 系统打开「减少动态效果」时，宠物窗口里的弹出、回弹、菜单、额度红条的闪烁也都停下（`style.css` 的 `prefers-reduced-motion`），红条照样是红的。
+- `liveliness` 被手改成范围外的数时，按最接近的一档算，不会让启动出错。
 
 ## 回顾（`recap.rs`）
 

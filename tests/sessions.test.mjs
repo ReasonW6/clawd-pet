@@ -321,6 +321,47 @@ test("a permission asked in the bubble isn't waited for twice", () => {
   assert.equal(state(), "waiting");
 });
 
+test("while a request is up in the bubble, other calls of the session don't end the wait", () => {
+  hook("UserPromptSubmit");
+  hook("PreToolUse", { tool_name: "Bash", tool_input: { command: "rm -rf build" } });
+  pet.perms.push({ payload: { session_id: "a" } });
+  sessions.get("a").state = "waiting"; // as pet.js does when the request comes
+  // A subagent, or a call made in parallel, reports meanwhile.
+  hook("PreToolUse", { tool_name: "Read", agent_id: "sub" });
+  hook("PostToolUse", { tool_name: "Read", agent_id: "sub" });
+  hook("PostToolUseFailure", { tool_name: "Grep" });
+  assert.equal(state(), "waiting");
+  // Once it is answered, the next call is work again.
+  pet.perms.length = 0;
+  hook("PostToolUse", { tool_name: "Bash", tool_input: { command: "rm -rf build" } });
+  assert.equal(state(), "working");
+  // Another session's request doesn't hold this one.
+  pet.perms.push({ payload: { session_id: "b" } });
+  sessions.get("a").state = "waiting";
+  hook("PreToolUse", { tool_name: "Read" });
+  assert.equal(state(), "working");
+});
+
+test("a turn that starts without a prompt is timed from its first call", () => {
+  hook("SessionStart", { source: "startup" });
+  mock.timers.tick(60 * 1000);
+  // A background task comes back, or the desktop app wakes the session.
+  hook("PreToolUse", { tool_name: "Read" });
+  mock.timers.tick(LONG_TASK_MS);
+  hook("Stop");
+  assert.deepEqual(all("recap", "task"), [["recap", "task", { project: "shop", minutes: 5 }]]);
+  assert.match(all("toast")[0][1], /跑了 5 分钟/);
+});
+
+test("a session given up on as stale starts its next turn afresh", () => {
+  hook("UserPromptSubmit");
+  mock.timers.tick(STALE_BUSY_MS + 1);
+  tidySessions(Date.now());
+  assert.equal(sessions.get("a").turnStart, 0);
+  hook("PreToolUse", { tool_name: "Read" });
+  assert.equal(sessions.get("a").turnStart, Date.now());
+});
+
 test("work wakes the pet with a start", () => {
   pet.asleep = true;
   hook("PostToolUse", { tool_name: "Read" });
@@ -367,4 +408,24 @@ test("a session goes by its title, else by where it runs", () => {
   assert.equal(sessionName(sessions.get("b")), "桌面版 · shop");
   hook("PreToolUse", { tool_name: "Read", _title: "修好结账" });
   assert.equal(sessionName(sessions.get("a")), "修好结账");
+});
+
+test("only a command that runs tests counts as running them", () => {
+  const cat = (command) => toolCategory("Bash", { command });
+  for (const c of ["npm test", "cd app && npm run test:unit", "pytest -q", "python -m pytest", "cargo test --release", "node --test tests/a.mjs", "CI=1 npx vitest run", "go test ./...", "npm ci && npm test",
+    // A test runner straight from the package manager, a shorthand, a wrapper, options before it.
+    "pnpm vitest", "yarn jest", "pnpm exec vitest", "npx --yes jest", "npm t", "timeout 600 npm test", "time npm test", "env CI=1 yarn test", "pnpm --filter web test", "nice -n 5 npm test", "timeout -s KILL 60 cargo test", "yarn workspace web test"]) {
+    assert.equal(cat(c), "test", c);
+  }
+  assert.equal(cat("ls tests/"), "bash");
+  assert.equal(cat("cat tests/x.mjs"), "bash");
+  assert.equal(cat("echo test"), "bash");
+  assert.equal(cat("npm i -D vitest"), "install");
+  assert.equal(cat("yarn add -D jest"), "install");
+  // Looking at tests isn't running them: no "tests passed" when it's done.
+  hook("UserPromptSubmit");
+  hook("PostToolUse", { tool_name: "Bash", tool_input: { command: "ls tests/" } });
+  assert.ok(!played(ANIMS.testPassed));
+  hook("PostToolUse", { tool_name: "Bash", tool_input: { command: "npm test" } });
+  assert.ok(played(ANIMS.testPassed));
 });
