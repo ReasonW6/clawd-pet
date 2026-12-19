@@ -20,8 +20,15 @@ fn quit(app: &AppHandle) {
     if QUITTING.swap(true, Ordering::SeqCst) {
         return;
     }
-    save_all(app);
+    before_exit(app);
     app.exit(0);
+}
+
+/// Before the process ends, by quitting or for an update's installer: everything saved, and
+/// what the pet registered with the shell taken out.
+pub fn before_exit(app: &AppHandle) {
+    save_all(app);
+    crate::sysmon::leave();
 }
 
 /// The way of leaving has played out. Taken from the pet's own window only, and only after

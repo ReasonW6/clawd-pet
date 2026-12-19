@@ -199,11 +199,11 @@ mod imp {
         GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
     };
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetWindowRect, SetWindowPos, MINMAXINFO, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WINDOWPOS, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVING, WM_SETTINGCHANGE,
-        WM_WINDOWPOSCHANGING,
+        WINDOWPOS, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVING, WM_NCDESTROY,
+        WM_SETTINGCHANGE, WM_WINDOWPOSCHANGING,
     };
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -232,6 +232,10 @@ mod imp {
     unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
         let result = DefSubclassProc(h, msg, wp, lp);
         match msg {
+            // The window is going: a subclass has to be taken off before it is gone.
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(h, Some(subclass), 1);
+            }
             WM_ENTERSIZEMOVE => *DRAGGED.locked() = None,
             // Let go, or called off with Esc: the drag is over, whichever button the user
             // drags with. Off this thread, in the middle of the window's own messages.

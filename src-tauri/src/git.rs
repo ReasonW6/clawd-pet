@@ -54,13 +54,36 @@ pub fn install(dir: &Path) -> Result<(), String> {
     if !current.is_empty() && current != target(dir) {
         return Err(format!("全局 git 配置里的 trace2.eventTarget 已经指向 {current}，为了不影响它，这里没有改动"));
     }
+    // The user's own trace2 settings are theirs: ours would change what they trace.
+    let mut had = vec![!current.is_empty()];
+    for (key, value) in SETTINGS {
+        let current = global(key)?;
+        if !current.is_empty() && current != *value {
+            return Err(format!("全局 git 配置里已经有 {key} = {current}，为了不影响它，这里没有改动"));
+        }
+        had.push(!current.is_empty());
+    }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     clear(dir);
     let dir = target(dir);
-    for (key, value) in SETTINGS.iter().copied().chain([(TARGET, dir.as_str())]) {
-        let out = git(&["config", "--global", key, value])?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    let mut set = Vec::new();
+    // Ours first, the target last (as `had` has them the other way round).
+    had.rotate_left(1);
+    for ((key, value), had) in SETTINGS.iter().copied().chain([(TARGET, dir.as_str())]).zip(had) {
+        let failed = match git(&["config", "--global", key, value]) {
+            Ok(out) if out.status.success() => None,
+            Ok(out) => Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+            Err(e) => Some(e),
+        };
+        if let Some(e) = failed {
+            // Not left half in: what this put in goes again.
+            for key in set {
+                git(&["config", "--global", "--unset", key]).map(drop).or_log("take a git setting out again");
+            }
+            return Err(e);
+        }
+        if !had {
+            set.push(key);
         }
     }
     Ok(())

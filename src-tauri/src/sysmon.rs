@@ -173,6 +173,12 @@ fn classify(e: &notify::Event, downloads: Option<&Path>) -> Option<&'static str>
 #[cfg(not(windows))]
 pub fn spawn_poller(_events: Events, _config: Arc<Mutex<Config>>) {}
 
+/// As the pet quits: what it registered with the shell goes (`win::remove_appbar`).
+pub fn leave() {
+    #[cfg(windows)]
+    win::remove_appbar();
+}
+
 #[cfg(not(windows))]
 pub fn main_button_down() -> bool {
     false
@@ -273,9 +279,18 @@ pub fn claude_app() -> Option<u32> {
 /// Follows the Claude desktop app's process: when it ends, the app has quit (closing
 /// its window may only send it to the tray). Waiting on the process costs nothing.
 #[cfg(windows)]
+///
+/// False if it can't be followed, or is followed already: the foreground and `claude_app` may
+/// find it at once, and one thread waits on it.
 fn follow_claude_app(events: &Events, pid: u32) -> bool {
+    if CLAUDE_APP.load(Ordering::SeqCst) == pid {
+        return false;
+    }
     let Some(process) = win::wait_handle(pid) else { return false };
-    CLAUDE_APP.store(pid, Ordering::SeqCst);
+    if CLAUDE_APP.swap(pid, Ordering::SeqCst) == pid {
+        win::close(process);
+        return false;
+    }
     let events = events.clone();
     std::thread::spawn(move || {
         win::wait_exit(process);
@@ -395,7 +410,7 @@ mod win {
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_NEW, ABN_FULLSCREENAPP, APPBARDATA};
+    use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_NEW, ABM_REMOVE, ABN_FULLSCREENAPP, APPBARDATA};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowRect,
         GetWindowThreadProcessId, IsWindowVisible, KillTimer, RegisterClassW, SetTimer, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
@@ -495,7 +510,9 @@ mod win {
             bar.cbSize = size_of::<APPBARDATA>() as u32;
             bar.hWnd = hwnd;
             bar.uCallbackMessage = SHELL_NOTICE;
-            SHAppBarMessage(ABM_NEW, &mut bar);
+            if SHAppBarMessage(ABM_NEW, &mut bar) != 0 {
+                BAR.store(hwnd as usize, std::sync::atomic::Ordering::SeqCst);
+            }
 
             settle();
             // The hooks call back from inside GetMessageW, on this thread.
@@ -508,6 +525,23 @@ mod win {
                 } else {
                     DispatchMessageW(&msg);
                 }
+            }
+        }
+    }
+
+    /// The window registered as an application bar (`foreground_loop`), 0 for none.
+    static BAR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Takes the application bar out of the shell's list, as the pet quits: the shell keeps
+    /// one whose program went without that.
+    pub fn remove_appbar() {
+        let hwnd = BAR.swap(0, std::sync::atomic::Ordering::SeqCst);
+        if hwnd != 0 {
+            unsafe {
+                let mut bar: APPBARDATA = zeroed();
+                bar.cbSize = size_of::<APPBARDATA>() as u32;
+                bar.hWnd = hwnd as HWND;
+                SHAppBarMessage(ABM_REMOVE, &mut bar);
             }
         }
     }
@@ -620,6 +654,10 @@ mod win {
     pub fn wait_handle(pid: u32) -> Option<usize> {
         let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
         (!process.is_null()).then_some(process as usize)
+    }
+
+    pub fn close(process: usize) {
+        unsafe { CloseHandle(process as *mut c_void) };
     }
 
     /// Blocks until the process ends, then closes the handle.

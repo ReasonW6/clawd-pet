@@ -228,7 +228,7 @@ fn main() {
             let watching = handle.clone();
             std::thread::spawn(move || watching.state::<AppState>().rewatch());
             autostart::refresh();
-            update::init(&data_dir, quit::save_all);
+            update::init(&data_dir, quit::before_exit);
             update::spawn(handle.clone(), {
                 let config = config.clone();
                 move || config.locked().auto_update

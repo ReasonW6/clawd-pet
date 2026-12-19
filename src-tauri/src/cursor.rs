@@ -13,6 +13,8 @@ use tauri::{AppHandle, Emitter, Manager};
 /// How often the cursor is looked at: often while it is near the pet, rarely otherwise.
 const POLL_NEAR: Duration = Duration::from_millis(40);
 const POLL_FAR: Duration = Duration::from_millis(200);
+/// While the pet is hidden there is nothing to look at but the end of a drag, which can't be.
+const POLL_HIDDEN: Duration = Duration::from_secs(1);
 /// "Near" is within this many logical pixels of the pet's window.
 const NEAR_MARGIN: f64 = 200.0;
 
@@ -55,7 +57,7 @@ pub fn spawn_background_loop(app: AppHandle) {
                 drag_ended(&app);
             }
             let Some((x, y, width, height)) = pointer() else {
-                nap = POLL_FAR;
+                nap = POLL_HIDDEN;
                 gazed = None;
                 continue;
             };
