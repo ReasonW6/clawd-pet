@@ -117,18 +117,25 @@ pub fn flush(all: bool) {
             return None;
         }
         let text = serde_json::to_string_pretty(&s.record).ok()?;
-        let was = (s.dirty, s.counted);
+        let was = (s.dirty, s.counted, s.last_write);
         (s.dirty, s.counted, s.last_write) = (false, false, Instant::now());
         Some((s.path.clone(), SAVER.number(), text, was))
     });
-    let Some((path, n, text, (dirty, counted))) = job.flatten() else { return };
-    // Kept to be written again if it doesn't go through: the next flush tries again.
-    if !SAVER.write(n, &path, &text) {
+    let Some((path, n, text, (dirty, counted, last_write))) = job.flatten() else { return };
+    // Kept to be written again if it doesn't go through, the counts at the next flush too.
+    SAVER.write(n, &path, &text, || {
         with(|s| {
             s.dirty |= dirty;
             s.counted |= counted;
+            s.last_write = s.last_write.min(last_write);
         });
-    }
+    });
+}
+
+/// As the pet quits: a write under way is waited for, then whatever is still to be written is.
+pub fn settle() {
+    SAVER.settle();
+    flush(true);
 }
 
 /// From the pet, as it starts: the animations there are. Gives the milestone still to

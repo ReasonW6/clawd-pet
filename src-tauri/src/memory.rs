@@ -209,11 +209,18 @@ pub fn load(dir: PathBuf, config: Arc<Mutex<Config>>) {
 /// written again if it doesn't go through (a virus scanner holding the file).
 pub fn flush() {
     let Some((path, n, text)) = STORE.locked().as_mut().and_then(Store::take_text) else { return };
-    if !SAVER.write(n, &path, &text) {
+    SAVER.write(n, &path, &text, || {
         if let Some(s) = STORE.locked().as_mut() {
             s.dirty = true;
         }
-    }
+    });
+}
+
+/// As the pet quits: a write under way is waited for (`store::Saver::settle`), then whatever
+/// is still to be written is.
+pub fn settle() {
+    SAVER.settle();
+    flush();
 }
 
 /// Tells the settings page to show the memory again.

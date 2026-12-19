@@ -101,7 +101,7 @@ fn change_bindings(f: impl FnOnce(&mut Map<String, Value>)) {
     };
     // A failure is logged there; the bindings in memory still hold.
     if let Some((path, n, text)) = job {
-        SAVER.write(n, &path, &text);
+        SAVER.write(n, &path, &text, || {});
     }
 }
 

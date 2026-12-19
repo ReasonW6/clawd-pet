@@ -99,8 +99,10 @@ pub fn apply_config(app: &AppHandle, state: &AppState, mut config: Config, setti
     state.shared.bubbles.store(config.bubbles, Ordering::SeqCst);
     crate::transcript::show_replies(config.replies);
     crate::hotkeys::configure(&config.hotkeys);
+    // On the main thread, as every refit (layout.rs says why).
     if let Some(w) = main_window(app) {
-        crate::layout::refit(&w, &config);
+        let config = config.clone();
+        app.run_on_main_thread(move || crate::layout::refit(&w, &config)).or_log("resize for the new settings");
     }
     // The tray's menu has "和它聊天" only with the chat on.
     if old.ai.enabled != config.ai.enabled {

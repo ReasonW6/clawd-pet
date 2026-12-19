@@ -83,8 +83,25 @@ static SAVER: crate::store::Saver = crate::store::Saver::new();
 static OPEN: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn load(path: PathBuf) {
-    let state: State = crate::store::load(&path);
-    *STORE.locked() = Some(Store { path, state, dirty: false });
+    let mut state: State = crate::store::load(&path);
+    let dirty = state.prune();
+    *STORE.locked() = Some(Store { path, state, dirty });
+}
+
+impl State {
+    /// As the pet starts: days ahead of the clock go (kept while the clock was set wrong),
+    /// and so do days long before the latest of the rest. Only then, not as a new day comes
+    /// in: a day from a clock set wrong would otherwise take all the others with it the
+    /// moment it came, for good; this way they are lost only if the clock is still wrong when
+    /// the pet starts again. Whether anything went.
+    fn prune(&mut self) -> bool {
+        let n = self.days.len();
+        self.days.retain(|d, _| day_number(d).is_some_and(crate::clock::not_ahead));
+        if let Some(latest) = self.days.keys().filter_map(|d| day_number(d)).max() {
+            self.days.retain(|d, _| day_number(d).is_some_and(|d| d > latest - KEEP_DAYS));
+        }
+        self.days.len() < n
+    }
 }
 
 /// Writes the file if it changed, whole or not at all, after letting go of the lock: the
@@ -97,11 +114,17 @@ pub fn flush() {
     });
     let Some((path, n, text)) = job else { return };
     // Kept to be written again if it doesn't go through: the next flush tries again.
-    if !SAVER.write(n, &path, &text) {
+    SAVER.write(n, &path, &text, || {
         if let Some(s) = STORE.locked().as_mut() {
             s.dirty = true;
         }
-    }
+    });
+}
+
+/// As the pet quits: a write under way is waited for, then whatever is still to be written is.
+pub fn settle() {
+    SAVER.settle();
+    flush();
 }
 
 /// Minutes after 05:00 for "HH:MM": the order times come in within one day.
@@ -115,8 +138,8 @@ fn day_minute(hm: &str) -> Option<u32> {
 /// seconds at work since the last one, which also marks the hour as seen), "task"
 /// ({ project, minutes }), "session" ({ id }, once a day each), "approval", "error".
 pub fn event(kind: &str, detail: &Value, day: &str, at: &str) {
-    // A day ahead (a clock set wrong) would take the days kept with it as it starts.
-    let (Some(n), Some(_)) = (day_number(day).filter(|&n| crate::clock::not_ahead(n)), day_minute(at)) else { return };
+    // A day the page has ahead of the pet's own clock counts for nothing.
+    let (Some(_), Some(_)) = (day_number(day).filter(|&n| crate::clock::not_ahead(n)), day_minute(at)) else { return };
     let hour = at[..at.find(':').unwrap_or(0)].parse::<usize>().unwrap_or(0);
     let mut store = STORE.locked();
     let Some(s) = store.as_mut() else { return };
@@ -132,9 +155,8 @@ pub fn event(kind: &str, detail: &Value, day: &str, at: &str) {
         c.ids.push(id);
     }
     let new_day = !s.state.days.contains_key(day);
+    // The oldest days go as the pet starts (`State::prune`).
     if new_day {
-        // A new day: the oldest go.
-        s.state.days.retain(|d, _| day_number(d).is_some_and(|d| d > n - KEEP_DAYS));
         crate::tokens::new_day();
     }
     let d = s.state.days.entry(day.to_owned()).or_default();
@@ -295,14 +317,20 @@ mod tests {
         event("session", &json!({ "id": "b" }), "2025-11-21", "12:00");
         assert_eq!(day("2025-11-21").sessions, 2);
 
-        // Half a year on, the old days are gone.
+        // Half a year on, the old days go as the pet starts.
         event("session", &json!({ "id": "a" }), "2026-07-01", "09:00");
+        assert_ne!(day("2025-11-20"), Day::default());
+        assert!(STORE.locked().as_mut().unwrap().state.prune());
         assert_eq!(day("2025-11-20"), Day::default());
         assert_eq!(day("2026-07-01").sessions, 1);
 
-        // A day ahead, from a clock set wrong, counts for nothing and takes none along.
+        // A day ahead of the clock counts for nothing and takes none along; one kept from a
+        // clock that was set ahead goes as the pet starts, and the days before it stay.
         event("session", &json!({ "id": "a" }), "2099-07-01", "09:00");
         assert_eq!(day("2099-07-01"), Day::default());
+        STORE.locked().as_mut().unwrap().state.days.insert("2099-07-01".into(), Day::default());
+        assert!(STORE.locked().as_mut().unwrap().state.prune());
         assert_eq!(day("2026-07-01").sessions, 1);
+        assert!(!STORE.locked().as_ref().unwrap().state.days.contains_key("2099-07-01"));
     }
 }

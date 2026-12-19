@@ -1209,6 +1209,46 @@ mod tests {
         // The provider's moderation: as a refusal, with nothing of it kept as said.
         let filtered = "data: {\"choices\":[{\"delta\":{\"content\":\"一半\"},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n";
         assert!(round(filtered).is_ok_and(|r| r.refused && r.assistant["content"].is_null()));
+        // Zhipu's names for the two.
+        let sensitive = "data: {\"choices\":[{\"delta\":{\"content\":\"一半\"},\"finish_reason\":\"sensitive\"}]}\n\n";
+        assert!(round(sensitive).is_ok_and(|r| r.refused));
+        let broke = "data: {\"choices\":[{\"delta\":{\"content\":\"一半\"},\"finish_reason\":\"network_error\"}]}\n\n";
+        assert!(matches!(round(broke), Err(Fail::Midway(_))));
+        // [DONE] with no line break after it still ends it.
+        let last = "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\ndata: [DONE]";
+        assert!(round(last).is_ok());
+    }
+
+    #[test]
+    fn an_anthropic_stream_ends_by_its_stop_reason() {
+        let round = |body: String| {
+            let (port, _rx) = answer(move |_| http("200 OK", &body));
+            let mut ai = at(port, "");
+            ai.custom_providers[0].kind = "custom-anthropic".into();
+            let t = target(&ai, "test-local", true).unwrap();
+            let mut out = Speaker::default();
+            tauri::async_runtime::block_on(send(&t, &System::plain("s"), &[], Kit::default(), false, &mut out))
+        };
+        let event = |v: Value| format!("data: {v}\n\n");
+        let start = event(json!({ "type": "message_start", "message": { "usage": { "input_tokens": 3 } } }));
+        let text = event(json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }))
+            + &event(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "好" } }))
+            + &event(json!({ "type": "content_block_stop", "index": 0 }));
+        let stopped = event(json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 1 } }));
+        let done = event(json!({ "type": "message_stop" }));
+        assert!(round(format!("{start}{text}{stopped}{done}")).is_ok());
+        // A relay that leaves out message_stop: why it stopped is enough.
+        assert!(round(format!("{start}{text}{stopped}")).is_ok());
+        // Neither: cut off midway.
+        assert!(matches!(round(format!("{start}{text}")), Err(Fail::Midway(_))));
+        // A tool call whose block never ended has only part of its input.
+        let call = event(
+            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "t", "name": "x", "input": {} } }),
+        ) + &event(
+            json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{\"a\":" } }),
+        );
+        let tools = event(json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" } }));
+        assert!(matches!(round(format!("{start}{text}{call}{tools}{done}")), Err(Fail::Midway(_))));
     }
 
     #[test]

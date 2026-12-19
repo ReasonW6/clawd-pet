@@ -88,7 +88,7 @@ pub fn snapshot() -> Value {
     };
     // Not written, it goes along with the next (logged in `store::write`).
     if let Some((path, n, text)) = job {
-        SAVER.write(n, &path, &text);
+        SAVER.write(n, &path, &text, || {});
     }
     json!({ "slots": slots })
 }

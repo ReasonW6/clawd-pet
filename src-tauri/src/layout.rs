@@ -206,27 +206,31 @@ static FITTED: Mutex<Option<(LogicalSize<f64>, Layout)>> = Mutex::new(None);
 /// page's commands, on the main thread) may all come at once: one at a time, each from the
 /// size the window was last given rather than one it works out for itself from what it read,
 /// which another may have changed meanwhile. Whoever comes last fits the window to all of it.
+///
+/// Only on the main thread (the page's commands are; `apply_config` hands it there): asking
+/// for the window's position and scale off it waits for the main thread, which may itself be
+/// waiting for `FITTED` in a command, and the pet would hang.
 pub fn refit(w: &WebviewWindow, cfg: &Config) {
     let mut fitted = FITTED.locked();
     let Some(old) = *fitted else { return };
     let new = (window_size(cfg), Layout::of(cfg));
-    if new != old {
-        move_anchored(w, old, new);
+    if new != old && move_anchored(w, old, new) {
         *fitted = Some(new);
     }
 }
 
-/// From one window size and layout to another, the pet's bottom-center staying put.
-fn move_anchored(w: &WebviewWindow, old: (LogicalSize<f64>, Layout), new: (LogicalSize<f64>, Layout)) {
-    crate::edges::widened((new.0.width - old.0.width) / 2.0);
+/// From one window size and layout to another, the pet's bottom-center staying put. False
+/// if the window's place couldn't be read: nothing changed, and the size it has is the old one.
+fn move_anchored(w: &WebviewWindow, old: (LogicalSize<f64>, Layout), new: (LogicalSize<f64>, Layout)) -> bool {
     let scale = w.scale_factor().unwrap_or(1.0);
-    if let Ok(pos) = w.outer_position() {
-        let x = pos.x + half_shift(old.0.width, new.0.width, scale);
-        let y = pos.y as f64 + feet(old.1, scale) - feet(new.1, scale);
-        w.set_size(new.0).or_log("resize the window");
-        w.set_position(PhysicalPosition::new(x, y.round() as i32)).or_log("move the resized window");
-    }
+    let Some(pos) = w.outer_position().or_log("read where the window is, to resize it") else { return false };
+    crate::edges::widened((new.0.width - old.0.width) / 2.0);
+    let x = pos.x + half_shift(old.0.width, new.0.width, scale);
+    let y = pos.y as f64 + feet(old.1, scale) - feet(new.1, scale);
+    w.set_size(new.0).or_log("resize the window");
+    w.set_position(PhysicalPosition::new(x, y.round() as i32)).or_log("move the resized window");
     crate::edges::resized(w);
+    true
 }
 
 /// How far right (physical px) the window's left edge goes for its middle to stay put, from

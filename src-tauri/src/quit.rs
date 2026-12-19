@@ -46,10 +46,12 @@ fn takes_quit_now(label: &str, leaving: bool) -> bool {
 
 /// Everything kept in memory, to disk: before quitting, and before an update's installer.
 pub fn save_all(app: &AppHandle) {
+    // Each waiting first for a write the saving thread has under way.
     app.state::<AppState>().save();
-    crate::memory::flush();
-    crate::recap::flush();
-    crate::collection::flush(true);
+    crate::memory::settle();
+    crate::recap::settle();
+    crate::collection::settle();
+    crate::ai::usage::settle();
     crate::log::flush();
 }
 

@@ -201,18 +201,26 @@ impl Saver {
         self.made.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// Writes text number `n` to `path` unless a newer one is there already. False if it
-    /// didn't go through: the data is to be saved again (logged in `write`).
-    pub fn write(&self, n: u64, path: &Path, text: &str) -> bool {
+    /// Writes text number `n` to `path` unless a newer one is there already. If it doesn't go
+    /// through (logged in `write`), `failed` marks the data to be saved again, while this still
+    /// holds the writes: a `settle` waiting on it then finds the data marked.
+    pub fn write(&self, n: u64, path: &Path, text: &str, failed: impl FnOnce()) {
         let mut written = self.written.locked();
         if n <= *written {
-            return true;
+            return;
         }
-        let ok = write(path, text).is_ok();
-        if ok {
+        if write(path, text).is_ok() {
             *written = n;
+        } else {
+            failed();
         }
-        ok
+    }
+
+    /// Waits for a write under way to be over, as the pet quits: one taken from the data just
+    /// before, by the saving thread, would otherwise be cut off with the process, and the data
+    /// looks saved meanwhile. Then saving again writes whatever is still to be.
+    pub fn settle(&self) {
+        drop(self.written.locked());
     }
 }
 
@@ -254,13 +262,21 @@ mod tests {
         let dir = dir("saver");
         let path = dir.join("state.json");
         let saver = Saver::new();
+        let failed = std::cell::Cell::new(false);
+        let mark = || failed.set(true);
         let (older, newer) = (saver.number(), saver.number());
-        assert!(saver.write(newer, &path, "new"));
+        saver.write(newer, &path, "new", mark);
         // Made first, written last: left out, and nothing to try again.
-        assert!(saver.write(older, &path, "old"));
+        saver.write(older, &path, "old", mark);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        assert!(saver.write(saver.number(), &path, "newest"));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "newest");
+        assert!(!failed.get());
+        // Didn't go through: marked, and the next one is written still.
+        let (lost, again) = (saver.number(), saver.number());
+        saver.write(lost, &dir.join("no-such-folder").join("x").join("\0"), "lost", mark);
+        assert!(failed.get());
+        saver.write(again, &path, "again", || unreachable!());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "again");
+        saver.settle();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -45,21 +45,27 @@ async fn each_event(
     mut on_data: impl FnMut(&str) -> Result<bool, Fail>,
 ) -> Result<(), Fail> {
     let mut buf: Vec<u8> = Vec::new();
+    let mut line = |line: &[u8]| {
+        let line = String::from_utf8_lossy(line);
+        match line.trim_end().strip_prefix("data:") {
+            Some(data) => on_data(data.trim_start()),
+            None => Ok(false),
+        }
+    };
     while let Some(chunk) = resp.chunk().await.map_err(net)? {
         if !live() {
             return Err(Fail::Stopped);
         }
         buf.extend_from_slice(&chunk);
         while let Some(end) = buf.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = buf.drain(..=end).collect();
-            let line = String::from_utf8_lossy(&line);
-            if let Some(data) = line.trim_end().strip_prefix("data:") {
-                if on_data(data.trim_start())? {
-                    return Ok(());
-                }
+            let this: Vec<u8> = buf.drain(..=end).collect();
+            if line(&this)? {
+                return Ok(());
             }
         }
     }
+    // The last line, if the stream ended without a line break after it ("data: [DONE]").
+    line(&buf)?;
     Ok(())
 }
 
@@ -208,12 +214,14 @@ async fn openai_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, las
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
         let finish = v["choices"][0]["finish_reason"].as_str();
-        ended |= finish.is_some_and(|f| !f.is_empty());
+        // Zhipu's for the model cut off on its side: as if the stream had just stopped.
+        ended |= finish.is_some_and(|f| !f.is_empty() && f != "network_error");
         match finish {
             Some("length") => cut = Some(false),
             // Zhipu's.
             Some("model_context_window_exceeded") => cut = Some(true),
-            Some("content_filter") => filtered = true,
+            // Zhipu calls its moderation this.
+            Some("content_filter" | "sensitive") => filtered = true,
             _ => {}
         }
         // OpenRouter may put one beside the piece of the reply instead; some put a null one
@@ -590,7 +598,8 @@ async fn anthropic_round(t: &Target, system: &System, msgs: &[Value], kit: Kit, 
     if stop == "max_tokens" || stop == "model_context_window_exceeded" {
         return Err(Fail::Cut(stop != "max_tokens"));
     }
-    if !ended || blocks.iter().zip(&whole).any(|(b, &done)| b["type"] == "tool_use" && !done) {
+    // Why it stopped is enough, as in OpenAI's format: a relay may not pass `message_stop` on.
+    if !(ended || !stop.is_empty()) || blocks.iter().zip(&whole).any(|(b, &done)| b["type"] == "tool_use" && !done) {
         return Err(Fail::Midway(UNENDED.into()));
     }
     blocks.retain(|b| !b.is_null());

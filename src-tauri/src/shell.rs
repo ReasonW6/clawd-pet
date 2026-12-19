@@ -40,8 +40,15 @@ pub fn open_link(url: String) {
 /// Whether a window may go to `url`: only to the pet's own pages. A link followed by mistake
 /// (a click the page didn't catch) would otherwise take the window elsewhere, where another
 /// site could call the pet's commands, or read the clipboard in the settings.
+///
+/// `tauri://localhost` (other systems), and `http(s)://tauri.localhost` with no port (Windows'
+/// WebView2): `*.localhost` is the computer itself, and with a port it would be any server on it.
 pub fn own_page(url: &tauri::Url) -> bool {
-    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" => url.host_str() == Some("tauri.localhost") && url.port().is_none(),
+        _ => false,
+    }
 }
 
 /// A page asks for a new window, as a link clicked with the middle button or with Shift does:
@@ -137,4 +144,17 @@ fn safe_link(raw: &str) -> Option<String> {
     }
     let out = url.to_string();
     (!out.chars().any(char::is_control)).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_pets_own_pages() {
+        let own = |u: &str| own_page(&tauri::Url::parse(u).unwrap());
+        assert!(own("tauri://localhost/index.html") && own("http://tauri.localhost/settings.html") && own("https://tauri.localhost/"));
+        assert!(!own("http://tauri.localhost:1234/") && !own("https://tauri.localhost:8080/") && !own("tauri://evil.example/"));
+        assert!(!own("https://example.com/") && !own("http://localhost/") && !own("file:///C:/x.html"));
+    }
 }

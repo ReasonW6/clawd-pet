@@ -123,8 +123,13 @@ pub fn add(kind: Kind, usage: &Value) {
     // Out of the lock: the settings page's `ai_usage` reads it. Not written, it goes along
     // with the next (logged in `store::write`).
     if let Some((path, n, text)) = job {
-        SAVER.write(n, &path, &text);
+        SAVER.write(n, &path, &text, || {});
     }
+}
+
+/// As the pet quits: a write under way is waited for.
+pub fn settle() {
+    SAVER.settle();
 }
 
 /// This month so far.
