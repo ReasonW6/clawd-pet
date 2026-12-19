@@ -69,6 +69,12 @@ const TOLD_WHOLE: [&str; 2] = ["关于用户", "偏好"];
 /// It is told all of them word for word while together they are no more than this, in
 /// characters: reading one takes it another request, with the whole chat in it again.
 const WHOLE_MAX: usize = 4000;
+/// Lines of a note told word for word, the latest, at most: those about the user and their
+/// wishes go into every chat however many the notes are. The rest are read with `memory_read`.
+const TOLD_LINES_MAX: usize = 40;
+/// What a model without tools is told of the notes, at most, in characters: it can't read the
+/// rest, but every request carries all of it.
+const WHOLE_HARD_MAX: usize = 12_000;
 /// What the settings page calls what the pet makes of the user, where notes go by their path.
 const PORTRAIT: &str = "#portrait";
 
@@ -151,12 +157,24 @@ pub fn busy() -> bool {
     RUNNING.load(Ordering::SeqCst) > 0
 }
 
-/// Holds `MANUAL` for as long as it lives.
-struct Manual;
+/// A dream is under way, whatever started it: another (the night's and the one to catch up
+/// on, as the pet starts in its sleep window) waits for the next time, and doesn't pay for the
+/// same tidying twice, nor puts its own over what the first one did.
+static DREAMING: AtomicBool = AtomicBool::new(false);
 
-impl Drop for Manual {
+/// Holds a flag (`MANUAL`, `DREAMING`) for as long as it lives.
+struct Hold(&'static AtomicBool);
+
+impl Hold {
+    /// None if it is held already.
+    fn take(flag: &'static AtomicBool) -> Option<Hold> {
+        (!flag.swap(true, Ordering::SeqCst)).then_some(Hold(flag))
+    }
+}
+
+impl Drop for Hold {
     fn drop(&mut self) {
-        MANUAL.store(false, Ordering::SeqCst);
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 

@@ -6,7 +6,7 @@ use super::events::day_number;
 use super::parse::{dream_steps, one_line, ops, plain, Op, Step};
 use super::{
     ASKED_MAX, ASKS_MAX, ASK_DAYS, ASK_MAX, BEFORE_MAX, DREAM_EVERY, FRESH_MAX, KNOWS_FEW, PORTRAIT, PORTRAIT_MAX, QUESTIONS, RECENT_DAYS,
-    SAVER, SAVE_NOW, TOLD_WHOLE, WHOLE_MAX,
+    SAVER, SAVE_NOW, TOLD_LINES_MAX, TOLD_WHOLE, WHOLE_HARD_MAX, WHOLE_MAX,
 };
 use crate::ai;
 use crate::store;
@@ -458,15 +458,42 @@ impl Store {
             let part = ai::inner(if st.portrait.mine { "portraitMine" } else { "portrait" });
             out.push(ai::fill(part, &[("{日子}", &st.portrait.day), ("{画像}", &st.portrait.text)]));
         }
+        // The latest lines of a note, as many as are told of one; with a model that has tools,
+        // the rest are read with them.
+        let most = if whole { usize::MAX } else { TOLD_LINES_MAX };
         let in_full = |n: &Note| {
-            let more = if whole || n.before.is_empty() { String::new() } else { format!("，另有 {} 行以前的", n.before.len()) };
-            format!("{}{}{more}：\n{}", n.path, about(n), dated(&n.lines))
+            let earlier = n.lines.len().saturating_sub(most);
+            let mut more = String::new();
+            if earlier > 0 {
+                more += &format!("，另有 {earlier} 行更早的");
+            }
+            if !whole && !n.before.is_empty() {
+                more += &format!("，另有 {} 行以前的", n.before.len());
+            }
+            format!("{}{}{more}：\n{}", n.path, about(n), dated(&n.lines[earlier..]))
         };
         let first: Vec<&Note> = TOLD_WHOLE.iter().filter_map(|p| self.note(p)).collect();
         let others: Vec<&Note> = st.notes.iter().filter(|n| !TOLD_WHOLE.contains(&n.path.as_str())).collect();
+        let cut = first.iter().chain(&others).any(|n| n.lines.len() > most);
         let all: Vec<String> = first.iter().chain(&others).map(|n| in_full(n)).collect();
         let fits = whole || all.iter().map(|n| n.chars().count()).sum::<usize>() <= WHOLE_MAX;
-        if fits {
+        if whole {
+            // Who the user is and how they want things done first, and as many of the rest as
+            // fit, the request going out with all of them every time.
+            let mut size = 0;
+            let told = all
+                .iter()
+                .take_while(|n| {
+                    size += n.chars().count();
+                    size <= WHOLE_HARD_MAX
+                })
+                .count()
+                .max(1.min(all.len()));
+            out.extend_from_slice(&all[..told]);
+            if told < all.len() {
+                out.push(format!("（另有 {} 条笔记，太长没有列出）", all.len() - told));
+            }
+        } else if fits {
             out.extend(all);
         } else {
             out.extend_from_slice(&all[..first.len()]);
@@ -485,7 +512,7 @@ impl Store {
             }
         }
         let text = if out.is_empty() { "（还什么都没记下）".into() } else { out.join("\n") };
-        (text, !fits || st.notes.iter().any(|n| !n.before.is_empty()))
+        (text, !fits || cut || st.notes.iter().any(|n| !n.before.is_empty()))
     }
 
     /// All the lines, numbered from 1, for a model to say what to change by number: the text,
@@ -923,6 +950,26 @@ mod tests {
         assert!(told.starts_with("你眼里的用户（2026-12-02 整理笔记时写的，和笔记不一样时以笔记为准）：\n在做独立游戏的人。\n关于用户"));
         s.state.portrait.mine = true;
         assert!(s.told(false).0.starts_with("你眼里的用户（用户自己写的）：\n在做独立游戏的人。\n关于用户"));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn what_the_chat_is_told_of_the_notes_has_a_limit() {
+        let mut s = store_in("toldlimit");
+        let many = |path: &str, n: usize| (0..n).map(|i| format!("加 {path}：第 {i} 件")).collect::<Vec<_>>().join("\n");
+        look_back(&mut s, &many("关于用户", TOLD_LINES_MAX + 5), TODAY);
+        // The latest of those told word for word, and the rest to read.
+        let (told, more) = s.told(false);
+        assert!(more && told.contains("，另有 5 行更早的：\n- 第 5 件（") && !told.contains("第 4 件"), "{told}");
+        // All of them for a model without tools, as far as a request can hold.
+        assert!(s.told(true).0.contains("- 第 0 件"));
+        for i in 0..60 {
+            let lines: Vec<String> = (0..30).map(|j| format!("加 习惯/杂{i}：{i}-{j}{}", "长".repeat(60))).collect();
+            look_back(&mut s, &lines.join("\n"), TODAY);
+        }
+        let whole = s.told(true).0;
+        assert!(whole.chars().count() <= WHOLE_HARD_MAX + 100 && whole.starts_with("关于用户"), "{}", whole.chars().count());
+        assert!(whole.ends_with("条笔记，太长没有列出）"), "{whole}");
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 
