@@ -288,7 +288,9 @@ mod tests {
     }
 
     /// The scripts a page runs: those it loads, and every module they import, also later on
-    /// (`import(...)`).
+    /// (`import(...)`). Only imports with the path written out are followed: a module imported
+    /// by a path the code puts together would be passed over, and a command only it calls
+    /// would go unchecked here (none does so now).
     fn scripts_of(page: &str) -> BTreeSet<String> {
         let html = std::fs::read_to_string(ui().join(page)).unwrap();
         let mut todo = after(&html, "src=");
