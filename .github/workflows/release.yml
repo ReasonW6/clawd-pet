@@ -11,7 +11,13 @@
 # Whoever has that key can push any installer to every pet with updates on, so the jobs are
 # split by what they hold: `build` runs the whole dependency tree (npm, cargo and their build
 # scripts, pip, the clawd-400 engine) with a read-only token and no key; only `publish`, which
-# runs none of that, gets the key and a token that can write.
+# runs none of that, gets the key and a token that can write. `publish` runs in the `release`
+# environment: with the two secrets moved there and the environment limited to v* tags (by
+# hand, in the repository's settings: docs/dev/tooling.md), no workflow on a branch can read
+# the key either.
+#
+# What this doesn't catch: a dependency that slips something into what `build` makes gets
+# signed like the rest. The check that does is the draft: install it by hand before publishing.
 name: Release
 
 on:
@@ -62,6 +68,33 @@ jobs:
             exit 1
           }
           "version=$version" >> $env:GITHUB_OUTPUT
+
+      # Annotated tags carry the notes. Read here, where the token can fetch the tag object if
+      # checkout left only a lightweight copy, so a private repository works too. A signed
+      # tag's message ends in its PGP or SSH signature, which stays out of the notes.
+      - name: Release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" != tag ]; then
+            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+              fetch -q --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          fi
+          if [ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" != tag ]; then
+            echo "::warning::$GITHUB_REF_NAME is a lightweight tag: the notes are its commit's message (git tag -a for notes of their own)"
+          fi
+          mkdir -p "$RUNNER_TEMP/notes"
+          contents=$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")
+          signature=$(git tag -l --format='%(contents:signature)' "$GITHUB_REF_NAME")
+          printf '%s\n' "${contents%"$signature"}" > "$RUNNER_TEMP/notes/notes.md"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes/notes.md
+          if-no-files-found: error
+          retention-days: 1
 
       # Only what has been merged goes out: a tag on a branch's commit would ship it to
       # every pet without its review.
@@ -118,14 +151,22 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           git init -q "$env:RUNNER_TEMP/clawd-400-src"
           git -C "$env:RUNNER_TEMP/clawd-400-src" fetch -q --depth 1 https://github.com/khiqwq/clawd-400.git $env:CLAWD_400_REF
+          if ($LASTEXITCODE) { exit 1 }
           git -C "$env:RUNNER_TEMP/clawd-400-src" checkout -q FETCH_HEAD
+          if ($LASTEXITCODE) { exit 1 }
           node scripts/import-assets.mjs "$env:RUNNER_TEMP/clawd-400-src"
+          if ($LASTEXITCODE) { exit 1 }
 
-      # Unsigned, as npm run build makes it: publish signs it.
+      # Unsigned, as npm run build makes it: publish signs it. pwsh doesn't stop when a
+      # program fails, and after a failed npm ci, npx would fetch whatever "tauri" is on
+      # npm: each step checks, and the CLI comes only from node_modules (--no).
       - name: Build
+        shell: pwsh
         run: |
           npm ci
-          npx tauri build
+          if ($LASTEXITCODE) { exit 1 }
+          npm exec --no -- tauri build
+          if ($LASTEXITCODE) { exit 1 }
 
       - uses: actions/upload-artifact@v7
         with:
@@ -139,6 +180,9 @@ jobs:
     needs: [check, ci, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # Where the signing secrets belong, limited to v* tags (docs/dev/tooling.md). Until they
+    # are moved there, the job falls back to the repository's secrets of the same names.
+    environment: release
     permissions:
       contents: write
     steps:
@@ -146,15 +190,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # Annotated tags carry the notes; checkout fetches the commit, not the tag object
-      # (a public repository, so the fetch needs no token). A signed tag's message ends in
-      # its PGP or SSH signature, which stays out of the notes.
-      - name: Release notes
-        run: |
-          git fetch -q --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
-          contents=$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")
-          signature=$(git tag -l --format='%(contents:signature)' "$GITHUB_REF_NAME")
-          printf '%s\n' "${contents%"$signature"}" > "$RUNNER_TEMP/notes.md"
+      - uses: actions/download-artifact@v7
+        with:
+          name: notes
+          path: ${{ runner.temp }}
 
       # The Tauri CLI only, for its signer: no install scripts.
       - uses: actions/setup-node@v7

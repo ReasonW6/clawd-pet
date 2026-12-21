@@ -2,8 +2,9 @@
 # the pet's own scenes (scripts/render-scenes.py). A fixed version with the hashes of
 # the two wheels the runners take (CPython 3.12, Windows and Linux x86-64), installed
 # with --require-hashes, so that a new or replaced upload can't run in a workflow.
-# Moving it on: a new version and both wheels' sha256 from PyPI, and setup-python's
-# python-version in self-check.yml and release.yml if that changes too.
+# Dependabot proposes new versions with their hashes (.github/dependabot.yml); by hand,
+# a new version and both wheels' sha256 from PyPI. If setup-python's python-version in
+# self-check.yml and release.yml moves on, the hashes are of that version's wheels.
 pillow==13.0.0 \
     --hash=sha256:ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b \
     --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca

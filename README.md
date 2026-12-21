@@ -318,7 +318,7 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 
 3. 等 Actions 里的「Release」跑完，到 GitHub 的 Releases 页面打开这个草稿，下载里面的安装包，自己先装一遍试试（动画齐不齐、装完会不会自己重新启动）。没问题再点「Publish release」。草稿桌宠看不到，发布之后开着自动更新的桌宠 6 小时内都会自己装上，所以有问题就别发布，改好了换个新版本号重来。
 
-更新包用 Tauri 的更新密钥签名：公钥在 `tauri.conf.json` 的 `plugins.updater.pubkey`，私钥放在仓库的 Actions secret `TAURI_SIGNING_PRIVATE_KEY`（有密码再加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）。私钥丢了，已经装着的桌宠就再也收不到更新，要另外备份好。`npm run build` 不签名，打出的安装包照常能装。
+更新包用 Tauri 的更新密钥签名：公钥在 `tauri.conf.json` 的 `plugins.updater.pubkey`，私钥放在 Actions secret `TAURI_SIGNING_PRIVATE_KEY`（有密码再加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），最好放在只许 `v*` 标签用的 `release` 环境里，而不是仓库级，做法见 [docs/dev/tooling.md](docs/dev/tooling.md)。私钥丢了，已经装着的桌宠就再也收不到更新，要另外备份好。`npm run build` 不签名，打出的安装包照常能装。
 
 ## 项目结构
 

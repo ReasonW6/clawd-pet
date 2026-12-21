@@ -1,5 +1,5 @@
-# Monthly pull requests for dependency updates; .github/workflows/audit.yml checks for
-# advisories in between. Each goes through CI and review like any other PR.
+# Monthly pull requests for dependency updates; .github/workflows/audit.yml checks the
+# Rust ones for advisories in between. Each goes through CI and review like any other PR.
 version: 2
 updates:
   # One grouped pull request for compatible Rust updates; major versions come one at a
@@ -21,6 +21,20 @@ updates:
     groups:
       config-dump:
         update-types: [minor, patch]
+
+  # The Tauri CLI, the only code that runs next to the signing key in release.yml. It wants
+  # the same minor version as the tauri crate: line the two up by hand when either moves.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+
+  # Pillow for the workflows (.github/requirements.txt): Dependabot moves the version and
+  # its hashes together.
+  - package-ecosystem: pip
+    directory: /.github
+    schedule:
+      interval: monthly
 
   # The workflows' actions, pinned to a commit for the third-party ones: Dependabot moves
   # the commit and the version comment after it together.
