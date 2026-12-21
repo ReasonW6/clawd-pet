@@ -1,7 +1,8 @@
 # Checks a change without a local Windows machine: builds on Windows, starts the pet and
 # screenshots it reacting to hook events, and screenshots the pages in a browser with a
-# stand-in backend (tools/preview). Screenshots are uploaded as artifacts. Formatting,
-# lints and unit tests are ci.yml.
+# stand-in backend (tools/preview). The browser job imports every animation, the pet's
+# own scenes included, and checks docs/triggers.html is up to date. Screenshots are
+# uploaded as artifacts. Formatting, lints and unit tests are ci.yml.
 name: Self-check
 
 on:
@@ -31,6 +32,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
@@ -38,9 +41,11 @@ jobs:
           cache: npm
 
       # The same toolchain as ci.yml.
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.1
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           cache-on-failure: true
@@ -48,7 +53,7 @@ jobs:
       - name: Import animations
         shell: pwsh
         # Only the GIFs and manifest of the clawd-400 pack: the pet's own scenes need the
-        # clawd-400 engine to render and are left out here.
+        # clawd-400 engine and Python to render, and the browser job below does that.
         run: |
           git init -q "$env:RUNNER_TEMP/clawd-400-src"
           git -C "$env:RUNNER_TEMP/clawd-400-src" fetch -q --depth 1 https://github.com/khiqwq/clawd-400.git $env:CLAWD_400_REF
@@ -97,6 +102,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
@@ -104,7 +111,9 @@ jobs:
 
       # serve.py builds config-dump with cargo: the toolchain rust-toolchain.toml names,
       # installed here rather than left to rustup to fetch.
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.1
 
       - name: Install WebKitGTK WebDriver
         # man-db rebuilds its index after every install, which takes minutes on the runner.
@@ -113,14 +122,31 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends webkit2gtk-driver libgl1-mesa-dri xvfb xauth fonts-noto-cjk fonts-noto-color-emoji
 
+      # For the clawd-400 engine that renders the pet's own scenes.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      # All of them, as release.yml does: clawd-400's and, rendered with its engine, the
+      # pet's own (scenes/). A scene that doesn't render, a theme left out of CATEGORIES or
+      # a duplicate slug fails here rather than first when a version is tagged.
       - name: Import animations
         run: |
+          pip install --require-hashes -r .github/requirements.txt
           git init -q "$RUNNER_TEMP/clawd-400-src"
           git -C "$RUNNER_TEMP/clawd-400-src" fetch -q --depth 1 https://github.com/khiqwq/clawd-400.git "$CLAWD_400_REF"
           git -C "$RUNNER_TEMP/clawd-400-src" checkout -q FETCH_HEAD
-          mkdir -p "$RUNNER_TEMP/clawd-400"
-          cp -r "$RUNNER_TEMP/clawd-400-src/gifs" "$RUNNER_TEMP/clawd-400-src/manifest.json" "$RUNNER_TEMP/clawd-400/"
-          node scripts/import-assets.mjs "$RUNNER_TEMP/clawd-400"
+          node scripts/import-assets.mjs "$RUNNER_TEMP/clawd-400-src"
+
+      # Every slug anims.js names has to be an animation, and the committed page has to be
+      # what the script makes of anims.js now (npm run triggers after changing either).
+      - name: docs/triggers.html up to date
+        run: |
+          node scripts/gen-triggers.mjs
+          if ! git diff --exit-code --stat docs/triggers.html; then
+            echo "::error file=docs/triggers.html::Out of date: run npm run triggers and commit docs/triggers.html"
+            exit 1
+          fi
 
       - name: Screenshot the scenes
         run: xvfb-run -a -s "-screen 0 1600x1200x24" python3 tools/preview/shoot.py shots/web

@@ -8,14 +8,17 @@
 #
 # Needs the repository secret TAURI_SIGNING_PRIVATE_KEY (and _PASSWORD if the key has one):
 # the private half of the key whose public half is plugins.updater.pubkey in tauri.conf.json.
+# Whoever has that key can push any installer to every pet with updates on, so the jobs are
+# split by what they hold: `build` runs the whole dependency tree (npm, cargo and their build
+# scripts, pip, the clawd-400 engine) with a read-only token and no key; only `publish`, which
+# runs none of that, gets the key and a token that can write.
 name: Release
 
 on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -26,12 +29,20 @@ env:
   CLAWD_400_REF: a06aef40b8e15a1049c6c94052c51922a5bdefa4
 
 jobs:
-  release:
-    name: Build and publish
-    runs-on: windows-latest
-    timeout-minutes: 60
+  check:
+    name: Tag and version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
+      # The whole history, to tell whether the tag is on main.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       # The tag names the version, and so do the three files the build reads it from.
       # The tag goes in through the environment, not pasted into the script.
@@ -52,13 +63,34 @@ jobs:
           }
           "version=$version" >> $env:GITHUB_OUTPUT
 
-      # Annotated tags carry the notes; checkout fetches the commit, not the tag object.
-      # In bash, so that the bytes go to the file as they are (pwsh would decode them).
-      - name: Release notes
-        shell: bash
+      # Only what has been merged goes out: a tag on a branch's commit would ship it to
+      # every pet without its review.
+      - name: Check the tag is on main
         run: |
-          git fetch -q --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
-          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main: tag a commit that has been merged"
+            exit 1
+          fi
+
+  # Formatting, lints and unit tests, as on every PR: the release waits for them.
+  ci:
+    name: CI
+    needs: check
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
@@ -70,9 +102,11 @@ jobs:
           python-version: "3.12"
 
       # The same toolchain as ci.yml.
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.1
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 
@@ -80,40 +114,93 @@ jobs:
       - name: Import animations
         shell: pwsh
         run: |
-          pip install pillow
+          pip install --require-hashes -r .github/requirements.txt
+          if ($LASTEXITCODE) { exit 1 }
           git init -q "$env:RUNNER_TEMP/clawd-400-src"
           git -C "$env:RUNNER_TEMP/clawd-400-src" fetch -q --depth 1 https://github.com/khiqwq/clawd-400.git $env:CLAWD_400_REF
           git -C "$env:RUNNER_TEMP/clawd-400-src" checkout -q FETCH_HEAD
           node scripts/import-assets.mjs "$env:RUNNER_TEMP/clawd-400-src"
 
+      # Unsigned, as npm run build makes it: publish signs it.
       - name: Build
+        run: |
+          npm ci
+          npx tauri build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: src-tauri/target/release/bundle/nsis/*_${{ needs.check.outputs.version }}_x64-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Sign and publish
+    needs: [check, ci, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Annotated tags carry the notes; checkout fetches the commit, not the tag object
+      # (a public repository, so the fetch needs no token). A signed tag's message ends in
+      # its PGP or SSH signature, which stays out of the notes.
+      - name: Release notes
+        run: |
+          git fetch -q --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          contents=$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")
+          signature=$(git tag -l --format='%(contents:signature)' "$GITHUB_REF_NAME")
+          printf '%s\n' "${contents%"$signature"}" > "$RUNNER_TEMP/notes.md"
+
+      # The Tauri CLI only, for its signer: no install scripts.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install the Tauri CLI
+        run: npm ci --ignore-scripts
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: installer
+          path: ${{ runner.temp }}/nsis
+
+      # A name without spaces (GitHub would turn them into dots), signed under it the way
+      # tauri build signs updater artifacts, version bound into the signature.
+      - name: Sign
+        shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        # Only here: a build without the key (npm run build) would fail with it on.
-        shell: pwsh
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
-          '{"bundle":{"createUpdaterArtifacts":true}}' | Set-Content "$env:RUNNER_TEMP/updater.json"
-          npm ci
-          npx tauri build --config "$env:RUNNER_TEMP/updater.json"
+          $version = $env:VERSION
+          $exe = @(Get-ChildItem "$env:RUNNER_TEMP/nsis" -Filter "*_${version}_x64-setup.exe")
+          if ($exe.Count -ne 1) {
+            Write-Error "expected one installer for $version, found $($exe.Count)"
+            exit 1
+          }
+          $name = "clawd-pet_${version}_x64-setup.exe"
+          Copy-Item $exe[0].FullName "$env:RUNNER_TEMP/$name"
+          npm exec --no -- tauri signer sign --app-version $version "$env:RUNNER_TEMP/$name"
+          if ($LASTEXITCODE) { exit 1 }
 
-      # A name without spaces (GitHub would turn them into dots), and latest.json pointing
-      # at it. The signature covers the file's bytes, not its name.
+      # latest.json points at the installer; the signature covers the file's bytes.
       - name: Publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.check.outputs.version }}
           REPO: ${{ github.repository }}
         run: |
           $version = $env:VERSION
           $tag = $env:TAG
-          $dir = "src-tauri/target/release/bundle/nsis"
-          $exe = Get-ChildItem $dir -Filter "*_${version}_x64-setup.exe" | Select-Object -First 1
           $name = "clawd-pet_${version}_x64-setup.exe"
-          Copy-Item $exe.FullName "$env:RUNNER_TEMP/$name"
-          Copy-Item "$($exe.FullName).sig" "$env:RUNNER_TEMP/$name.sig"
           $notes = (Get-Content "$env:RUNNER_TEMP/notes.md" -Raw -Encoding utf8) ?? ""
           [ordered]@{
             version   = $version
@@ -121,10 +208,10 @@ jobs:
             pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = [ordered]@{
               "windows-x86_64" = [ordered]@{
-                signature = (Get-Content "$($exe.FullName).sig" -Raw).Trim()
+                signature = (Get-Content "$env:RUNNER_TEMP/$name.sig" -Raw).Trim()
                 url       = "https://github.com/$env:REPO/releases/download/$tag/$name"
               }
             }
           } | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP/latest.json"
-          gh release create $tag --draft --title "Clawd Pet $version" --notes-file "$env:RUNNER_TEMP/notes.md" `
+          gh release create $tag --repo $env:REPO --draft --title "Clawd Pet $version" --notes-file "$env:RUNNER_TEMP/notes.md" `
             "$env:RUNNER_TEMP/$name" "$env:RUNNER_TEMP/$name.sig" "$env:RUNNER_TEMP/latest.json"

@@ -18,17 +18,52 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const src = path.resolve(
-  process.argv[2] || [path.join(root, "..", "clawd-400-src"), path.join(root, "..", "clawd-400")].find((d) => fs.existsSync(path.join(d, "manifest.json"))) || "",
-);
+const candidates = process.argv[2] ? [process.argv[2]] : [path.join(root, "..", "clawd-400-src"), path.join(root, "..", "clawd-400")];
+const found = candidates.find((d) => fs.existsSync(path.join(d, "manifest.json")));
+if (!found) {
+  console.error(
+    `No clawd-400 animations at ${candidates.map((d) => path.resolve(d)).join(" or ")} (no manifest.json there).\n` +
+      `Clone them next to this repository, at the commit CI uses (CLAWD_400_REF in .github/workflows/self-check.yml):\n` +
+      `  git clone https://github.com/khiqwq/clawd-400.git ../clawd-400-src\n` +
+      `  git -C ../clawd-400-src checkout <CLAWD_400_REF>\n` +
+      `or pass the path: node scripts/import-assets.mjs <path-to-clawd-400>`,
+  );
+  process.exit(1);
+}
+const src = path.resolve(found);
 const out = path.join(root, "ui", "assets", "clawd");
+
+/** The clawd-400 commit CI and releases import, from self-check.yml. */
+function pinnedRef() {
+  const workflow = path.join(root, ".github", "workflows", "self-check.yml");
+  return fs.existsSync(workflow) ? fs.readFileSync(workflow, "utf8").match(/CLAWD_400_REF:\s*([0-9a-f]{40})/)?.[1] : undefined;
+}
+
+/** Runs a Python script with whichever of `python` and `python3` is there. */
+function python(args) {
+  for (const exe of ["python", "python3"]) {
+    const run = spawnSync(exe, args, { stdio: "inherit" });
+    if (run.error?.code === "ENOENT") continue;
+    if (run.error) throw run.error;
+    return run.status ?? 1;
+  }
+  console.error("Neither python nor python3 is on PATH: the pet's own animations (scenes/) need Python 3 with Pillow to render");
+  return 1;
+}
 
 // The pet's own animations (scenes/*.py) are drawn with the clone's engine.
 const sources = [src];
 if (fs.existsSync(path.join(src, "engine.py"))) {
+  // A clone at another commit can name or draw clawd-400's animations differently from
+  // what CI and releases ship.
+  const ref = pinnedRef();
+  const head = spawnSync("git", ["-C", src, "rev-parse", "HEAD"], { encoding: "utf8" });
+  if (ref && head.status === 0 && head.stdout.trim() !== ref) {
+    console.warn(`${src} is at ${head.stdout.trim().slice(0, 12)}, not the ${ref.slice(0, 12)} CI and releases use (git -C ${src} checkout ${ref})`);
+  }
   const own = path.join(os.tmpdir(), "clawd-pet-scenes");
-  const run = spawnSync("python", [path.join(root, "scripts", "render-scenes.py"), src, own], { stdio: "inherit" });
-  if (run.status !== 0) process.exit(run.status ?? 1);
+  const status = python([path.join(root, "scripts", "render-scenes.py"), src, own]);
+  if (status !== 0) process.exit(status);
   sources.push(own);
 } else {
   console.warn(`${src} is not a clone of clawd-400, so the pet's own animations in scenes/ are left out`);
@@ -296,4 +331,10 @@ const compact = sorted.map((m) => {
 });
 
 fs.writeFileSync(path.join(out, "manifest.json"), JSON.stringify(compact));
+// What an earlier import left that this one didn't write (an animation renamed or dropped
+// since), so that it doesn't get bundled into the exe.
+const kept = new Set(compact.map((m) => `${m.slug}.gif`));
+const stale = fs.readdirSync(out).filter((f) => f.endsWith(".gif") && !kept.has(f));
+for (const f of stale) fs.rmSync(path.join(out, f));
+if (stale.length) console.log(`Removed ${stale.length} animations no longer imported: ${stale.join(", ")}`);
 console.log(`Imported ${compact.length} animations from ${sources.join(" and ")} into ${path.relative(root, out)} (${(bytes / 1024 / 1024).toFixed(1)} MB)`);

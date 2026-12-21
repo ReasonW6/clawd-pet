@@ -20,11 +20,14 @@ MOCK = '<script src="/__preview/mock-tauri.js"></script>\n    <script src='
 
 
 def default_config() -> bytes:
+    # stdout is the config; cargo's own output (and the compiler's errors, when config.rs
+    # or what it uses doesn't build here) goes to the terminal as it comes.
     run = subprocess.run(
         ["cargo", "run", "-q", "--manifest-path", str(HERE / "config-dump" / "Cargo.toml")],
-        check=True,
-        capture_output=True,
+        stdout=subprocess.PIPE,
     )
+    if run.returncode != 0:
+        sys.exit(f"config-dump failed (cargo exited with {run.returncode}): see cargo's output above")
     return run.stdout
 
 
