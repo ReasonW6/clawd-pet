@@ -7,6 +7,7 @@ import { $ } from "./settings-kit.js";
 import { promptHash, keptPart, stalePart, syncBases } from "./prompt-parts.js";
 import { config, save, TYPING_MS } from "./settings-config.js";
 import { askFirst } from "./settings-controls.js";
+import { showTab } from "./settings-nav.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -16,7 +17,19 @@ const { invoke } = window.__TAURI__.core;
 /** About as much as is worth writing there, in characters: past it, a note says so. */
 const INSTRUCTIONS_MAX = 2000;
 
-export function initInstructions() {
+/** Starts the page, and the row on the AI chat's tab that opens it. */
+export async function initPersona() {
+  $("persona-open").onclick = () => {
+    // Which of the parts go out now follows the settings, which may have changed since.
+    renderPrompts();
+    showTab("persona", "ai");
+  };
+  initInstructions();
+  await initPersonas();
+  await initPrompts();
+}
+
+function initInstructions() {
   const box = $("ai-instructions");
   box.value = config.ai.instructions || "";
   box.oninput = () => {
@@ -95,7 +108,7 @@ const RETIRED_NAMES = {
   hintAnswer: "问事时的提醒",
 };
 
-export async function initPrompts() {
+async function initPrompts() {
   promptParts = await invoke("ai_prompts");
   config.ai.promptBases ??= {};
   // A rewrite from before bases were kept was made against the default of the time, as far
@@ -111,7 +124,7 @@ export async function initPrompts() {
 
 /** The parts by group in the order they go out, each group folded until opened (open by
  *  itself with a part the user changed), those of other cases than now folded again in it. */
-export function renderPrompts() {
+function renderPrompts() {
   showRetired();
   const box = $("ai-prompts");
   box.replaceChildren();
@@ -315,7 +328,7 @@ function currentPersona() {
   return custom ? { custom } : { preset: personas.find((p) => p.id === config.ai.persona) || personas[0] };
 }
 
-export async function initPersonas() {
+async function initPersonas() {
   personas = await invoke("ai_personas");
   $("ai-persona-name").oninput = () => {
     const { custom } = currentPersona();

@@ -5,7 +5,13 @@
 import { el } from "./util.js";
 import { $ } from "./settings-kit.js";
 import { config, get, set, save, fromChat } from "./settings-config.js";
-import { showBirthday, showOverlap } from "./settings-character.js";
+
+/** What the pages show anew after the switches change (showNeeds) and after the chat changed a
+ *  setting (onConfig), each put here by its page: this file knows none of them. */
+const needsShown = [];
+const chatShown = [];
+export const afterNeeds = (show) => needsShown.push(show);
+export const afterChat = (show) => chatShown.push(show);
 
 export function bindFields() {
   for (const input of document.querySelectorAll("[data-key]")) {
@@ -95,8 +101,7 @@ export function showNeeds() {
     note ??= at.appendChild(el("small", "needs"));
     note.textContent = `要先打开「${NEEDS_NAMES[off[0]]}」`;
   }
-  // Said only while the times are in use.
-  showOverlap();
+  for (const show of needsShown) show();
 }
 
 /** What the chat may change (`change_setting` in main.rs), and what the pet's own card does
@@ -113,7 +118,7 @@ export function onConfig(c) {
   }
   for (const radio of document.querySelectorAll("input[name=liveliness]")) radio.checked = Number(radio.value) === config.liveliness;
   showClaudeEnd();
-  showBirthday();
+  for (const show of chatShown) show();
   refreshOutputs();
   showNeeds();
 }

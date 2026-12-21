@@ -6,6 +6,12 @@ import { $ } from "./settings-kit.js";
 import { windowName, overlapText } from "./sleep.js";
 import { config, save } from "./settings-config.js";
 import { removeButton } from "./settings-controls.js";
+import { afterNeeds, afterChat } from "./settings-fields.js";
+
+// A birthday the chat changed shows; what is said of the times, only while they are in use, follows
+// the switches.
+afterChat(() => showBirthday());
+afterNeeds(() => showOverlap());
 
 /** The days a month can have; February's 29th for those born on it. */
 const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];

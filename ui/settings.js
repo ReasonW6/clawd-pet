@@ -12,6 +12,7 @@ import { bindBirthday, renderSleepWindows } from "./settings-character.js";
 import { pathList, initFullscreenExclude, initGitWatch, initStatusline, showHooks, initAutostart } from "./settings-system.js";
 import { initHotkeys } from "./settings-hotkeys.js";
 import { initAi } from "./settings-ai.js";
+import { initPersona } from "./settings-persona.js";
 import { initMemory, unsaved } from "./settings-memory.js";
 import { initAbout } from "./settings-about.js";
 import { initRecap } from "./settings-recap.js";
@@ -68,6 +69,7 @@ async function boot() {
   initAutostart();
   initAbout();
   initAi();
+  initPersona();
   initMemory();
   initGallery();
   initRecap(showTab);

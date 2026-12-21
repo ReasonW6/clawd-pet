@@ -10,7 +10,6 @@ import { config, save, saveNow } from "./settings-config.js";
 import { askFirst, dropdown, removeButton } from "./settings-controls.js";
 import { showTab } from "./settings-nav.js";
 import { initEffort, showEffort } from "./settings-effort.js";
-import { initInstructions, initPersonas, initPrompts, renderPrompts } from "./settings-persona.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -54,11 +53,6 @@ export async function initAi() {
   // outside its button and label switches it all the same, as on the other rows.
   $("ai-enabled").closest(".row").onclick = (e) => {
     if (!e.target.closest("button, input, label")) $("ai-enabled").click();
-  };
-  $("persona-open").onclick = () => {
-    // Which of the parts go out now follows the settings, which may have changed since.
-    renderPrompts();
-    showTab("persona", "ai");
   };
   const field = (id, key) => {
     $(id).oninput = () => {
@@ -162,9 +156,6 @@ export async function initAi() {
   document.querySelector('[data-key="ai.screen"]').addEventListener("input", () => showReasoning());
   showAi();
   showWeb();
-  initInstructions();
-  await initPersonas();
-  await initPrompts();
 }
 
 function renderProviders() {

@@ -118,6 +118,8 @@ function pickLevel(i) {
 /** Puts the levels on the slider, with the knob at `picked`; a single one is a chip beside the
  *  default's, there being nothing to slide between. */
 export function showEffort(list, picked) {
+  // Nothing to put them on before initEffort.
+  if (!levelKit) return;
   const side = $("ai-effort");
   const box = rail();
   const input = box.querySelector("input");
