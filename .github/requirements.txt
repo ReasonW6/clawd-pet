@@ -1,10 +1,11 @@
 # What the workflows install with pip: Pillow, for the Clawd 400 engine that renders
-# the pet's own scenes (scripts/render-scenes.py). A fixed version with the hashes of
-# the two wheels the runners take (CPython 3.12, Windows and Linux x86-64), installed
-# with --require-hashes, so that a new or replaced upload can't run in a workflow.
-# Dependabot proposes new versions with their hashes (.github/dependabot.yml); by hand,
-# a new version and both wheels' sha256 from PyPI. If setup-python's python-version in
-# self-check.yml and release.yml moves on, the hashes are of that version's wheels.
+# the pet's own scenes (scripts/render-scenes.py). A fixed version with hashes, installed
+# with --require-hashes, so that a new or replaced upload can't run in a workflow; pip
+# takes a file only if its sha256 is listed. Written by hand, the list has the two wheels
+# the runners take (CPython 3.12, Windows and Linux x86-64; if setup-python's version in
+# self-check.yml and release.yml moves on, that version's wheels). Dependabot
+# (.github/dependabot.yml) may list every file of the new version instead, which works
+# the same.
 pillow==13.0.0 \
     --hash=sha256:ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b \
     --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca

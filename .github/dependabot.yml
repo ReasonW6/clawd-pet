@@ -23,11 +23,15 @@ updates:
         update-types: [minor, patch]
 
   # The Tauri CLI, the only code that runs next to the signing key in release.yml. It wants
-  # the same minor version as the tauri crate: line the two up by hand when either moves.
+  # the same minor version as the tauri crate, so only its patch releases come from here:
+  # a new minor version moves by hand, together with the crate.
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: monthly
+    ignore:
+      - dependency-name: "@tauri-apps/cli"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
   # Pillow for the workflows (.github/requirements.txt): Dependabot moves the version and
   # its hashes together.

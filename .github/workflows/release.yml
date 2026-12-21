@@ -6,15 +6,19 @@
 # install it by hand first, then publish it on GitHub. Pets only see published releases
 # (releases/latest/download/latest.json).
 #
-# Needs the repository secret TAURI_SIGNING_PRIVATE_KEY (and _PASSWORD if the key has one):
+# Needs the Actions secret TAURI_SIGNING_PRIVATE_KEY (and _PASSWORD if the key has one), best
+# kept in the `release` environment rather than at repository level:
 # the private half of the key whose public half is plugins.updater.pubkey in tauri.conf.json.
 # Whoever has that key can push any installer to every pet with updates on, so the jobs are
 # split by what they hold: `build` runs the whole dependency tree (npm, cargo and their build
 # scripts, pip, the clawd-400 engine) with a read-only token and no key; only `publish`, which
 # runs none of that, gets the key and a token that can write. `publish` runs in the `release`
 # environment: with the two secrets moved there and the environment limited to v* tags (by
-# hand, in the repository's settings: docs/dev/tooling.md), no workflow on a branch can read
-# the key either.
+# hand, in the repository's settings: docs/dev/tooling.md), a workflow pushed to a branch
+# can't read the key. A v* tag can still be pushed on any commit, though, one whose copy of
+# this file leaves out the check that the tag is on main, and the environment only sees the
+# tag's name. What stops that is in the settings too: required reviewers on the environment
+# (every signing waits for a person), or a tag ruleset that lets only the owner create v* tags.
 #
 # What this doesn't catch: a dependency that slips something into what `build` makes gets
 # signed like the rest. The check that does is the draft: install it by hand before publishing.
