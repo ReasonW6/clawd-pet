@@ -3,36 +3,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { comboOf, hotkeyFor, sameCombo, heldMods, comboKey } = await import("../ui/hotkeys.js");
+const { hotkeyFor, sameCombo, heldMods, comboKey } = await import("../ui/hotkeys.js");
 
-test("a combo is read as hotkeys.rs `parse` reads it", () => {
-  // The cases of hotkeys.rs `parses_combos`, written the one way.
-  assert.equal(comboOf("Ctrl+Shift+Y"), "ctrl+shift+Y");
-  assert.equal(comboOf("alt + 7"), "alt+7");
-  assert.equal(comboOf("Win+Ctrl+F1"), "ctrl+win+F1");
-  assert.equal(comboOf("ctrl+f24"), "ctrl+F24");
-});
-
-test("one hotkeys.rs can't hold is none", () => {
-  // The cases of hotkeys.rs `refuses_what_it_cannot_hold`.
-  for (const s of ["", "Y", "Shift+Y", "Ctrl+Ctrl+Y", "Ctrl+Meta+Y", "Ctrl+", "Ctrl+F0", "Ctrl+F25", "Ctrl+F01", "Ctrl+Space", "Ctrl+YY"]) {
-    assert.equal(comboOf(s), null, s);
-  }
-});
-
-test("an action has its hotkey only while they are on, and only the first of two the same", () => {
-  const keys = { enabled: true, allow: "Ctrl+Shift+Y", deny: "shift + ctrl + y", always: "Ctrl+Alt+A" };
-  assert.equal(hotkeyFor(keys, "allow"), "Ctrl+Shift+Y");
-  // As hotkeys.rs `a_combo_twice_counts_once`: the later one holds nothing.
-  assert.equal(hotkeyFor(keys, "deny"), "");
-  assert.equal(hotkeyFor(keys, "always"), "Ctrl+Alt+A");
-  assert.equal(hotkeyFor({ ...keys, enabled: false }, "allow"), "");
-  assert.equal(hotkeyFor({ ...keys, allow: "Y" }, "allow"), "");
-  // One it can't hold takes nothing from the one after it, though both read the same once
-  // tidied up ("Ctrl+Ctrl+Y" has Ctrl twice, so hotkeys.rs holds none for it).
-  assert.equal(hotkeyFor({ ...keys, allow: "Ctrl+Ctrl+Y", deny: "Ctrl+Y" }, "deny"), "Ctrl+Y");
-  assert.equal(hotkeyFor({ ...keys, allow: "" }, "deny"), "shift + ctrl + y");
-  assert.equal(hotkeyFor(undefined, "allow"), "");
+test("an action shows its hotkey only while the backend holds it", () => {
+  const keys = { enabled: true, allow: "Ctrl+Shift+Y", deny: "Ctrl+Shift+N", always: "" };
+  assert.equal(hotkeyFor(keys, ["allow", "deny"], "allow"), "Ctrl+Shift+Y");
+  // Another program has it, so hotkeys.rs couldn't.
+  assert.equal(hotkeyFor(keys, ["allow"], "deny"), "");
+  // Nothing held: not told yet, or all let go while the settings take a new one.
+  assert.equal(hotkeyFor(keys, [], "allow"), "");
+  // Just cleared, and the backend's word on it still to come.
+  assert.equal(hotkeyFor(keys, ["allow", "deny", "always"], "always"), "");
+  assert.equal(hotkeyFor(undefined, ["allow"], "allow"), "");
 });
 
 test("combos compare the same however they are written", () => {
@@ -52,5 +34,5 @@ test("a key pressed is read by where it is, and the modifiers held in a combo's 
   assert.equal(comboKey({ code: "F24" }), "F24");
   for (const code of ["F25", "F0", "Numpad1", "Space", "ShiftLeft", "Enter", "KeyYY"]) assert.equal(comboKey({ code }), null, code);
   // What comes of them is what hotkeys.rs takes.
-  assert.equal(comboOf([...heldMods({ ctrlKey: true, shiftKey: true }), comboKey({ code: "KeyY" })].join("+")), "ctrl+shift+Y");
+  assert.equal([...heldMods({ ctrlKey: true, shiftKey: true }), comboKey({ code: "KeyY" })].join("+"), "Ctrl+Shift+Y");
 });

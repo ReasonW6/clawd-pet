@@ -138,11 +138,26 @@ export async function initStatusline() {
 
 // ---------------------------------------------------------------- Claude Code hooks
 
-export function showHooks(installed) {
-  $("hook-status").textContent = installed ? "已安装" : "未安装";
-  $("hook-status").classList.toggle("on", installed);
+/** `state` as hooks.rs has it: "missing", "outdated" (some of them gone, or an older version's:
+ *  they work only in part until put in again) or "installed". */
+export function showHooks(state) {
+  const installed = state !== "missing";
+  const outdated = state === "outdated";
+  $("hook-status").textContent = outdated ? "需要更新" : installed ? "已安装" : "未安装";
+  $("hook-status").classList.toggle("on", state === "installed");
+  $("hook-status").classList.toggle("bad", outdated);
+  $("hook-outdated").hidden = $("hook-update").hidden = !outdated;
   $("hook-toggle").textContent = installed ? "卸载" : "安装联动";
   $("hook-toggle").classList.toggle("primary", !installed);
+  const change = async (install, trouble) => {
+    showError("hook-error");
+    try {
+      showHooks(await invoke("hooks_set", { install }));
+    } catch (e) {
+      showError("hook-error", trouble, e);
+    }
+  };
+  $("hook-update").onclick = () => change(true, "没能更新联动");
   $("hook-toggle").onclick = async () => {
     const sure =
       !installed ||
@@ -151,13 +166,7 @@ export function showHooks(installed) {
         text: "会从 ~/.claude/settings.json 里拿掉桌宠的 hook（先备份）。之后它看不到 Claude 在忙什么，也不再弹权限气泡；回顾里不再有新的记录。",
         ok: "卸载",
       }));
-    if (!sure) return;
-    showError("hook-error");
-    try {
-      showHooks(await invoke("hooks_set", { install: !installed }));
-    } catch (e) {
-      showError("hook-error", installed ? "没能卸载联动" : "没能装上联动", e);
-    }
+    if (sure) change(!installed, installed ? "没能卸载联动" : "没能装上联动");
   };
 }
 

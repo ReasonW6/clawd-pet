@@ -63,7 +63,7 @@ async function boot() {
   pathList("folders", "add-folder", () => config.sys.folders);
   initFullscreenExclude();
   initGitWatch();
-  showHooks(await invoke("hooks_installed"));
+  showHooks(await invoke("hooks_state"));
   initStatusline();
   initHotkeys();
   initAutostart();

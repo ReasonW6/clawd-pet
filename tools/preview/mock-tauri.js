@@ -26,8 +26,13 @@
   xhr.send();
   const config = JSON.parse(xhr.responseText);
   const prompts = readPrompts();
-  /** The API keys there are, by provider: { tail }. */
+  /** The API keys there are, by provider: { tail, base }, `base` the address it was saved for. */
   const keys = {};
+  const baseOf = (which) => config.ai.profiles[which]?.baseUrl || "";
+  /** As `ai_keys` tells of them: `moved` once the address is another. */
+  const keysStatus = () => ({
+    keys: Object.fromEntries(Object.entries(keys).map(([which, { tail, base }]) => [which, { tail, moved: base !== baseOf(which) }])),
+  });
 
   /** The chat's prompt parts as ai/prompts.rs reads them from prompts.md, without the
    *  pet's own (`# 内部`). */
@@ -70,7 +75,7 @@
     get_edges: () => ({ left: 0, top: 0, right: 0, bottom: 0 }),
     quota_get: () => ({ desktop: null, cli: null }),
     claude_running: () => false,
-    hooks_installed: () => true,
+    hooks_state: () => "installed",
     collection_known: () => 0,
     collection_seen: () => null,
     collection_get: () => ({ since: Date.now() - 864e5 * 30, visited: 0, seen: {} }),
@@ -108,19 +113,25 @@
       { id: "preview", name: "预览人设", prompt: "你是 Clawd，住在用户电脑桌面上的橙色像素小螃蟹。\n说话短，爱用颜文字。" },
     ],
     ai_prompts: () => prompts,
-    ai_keys: () => ({ keys: structuredClone(keys) }),
+    ai_keys: keysStatus,
     // Kept by the last few characters, as secrets.rs tells of them; the key itself goes nowhere.
     ai_key_set: ({ which, key }) => {
-      if (key.trim()) keys[which] = { tail: key.trim().slice(-4) };
+      if (key.trim()) keys[which] = { tail: key.trim().slice(-4), base: baseOf(which) };
       else delete keys[which];
-      return { keys: structuredClone(keys) };
+      return keysStatus();
     },
     ai_key_page: () => null,
     ai_test: () => "你好呀，我在～",
     ai_models: () => ["preview-chat", "preview-reasoner", "preview-max", "preview-budget", "preview-plain"],
-    hooks_set: ({ install }) => install,
+    hooks_set: ({ install }) => (install ? "installed" : "missing"),
     hotkey_check: () => null,
     hotkeys_pause: () => null,
+    // Every hotkey set can be had; told a moment later, as hotkeys.rs does.
+    permission_hotkeys: ({ on, always }) => {
+      const held = ["allow", "deny", ...(always ? ["always"] : [])].filter((a) => on && config.hotkeys.enabled && config.hotkeys[a]);
+      setTimeout(() => emit("hotkeys", held));
+      return null;
+    },
     statusline_set: ({ install }) => install,
     git_watch_set: ({ on }) => on,
     autostart_set: ({ enable }) => enable,

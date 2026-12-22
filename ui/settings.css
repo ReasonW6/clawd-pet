@@ -1047,6 +1047,11 @@ select.native {
   color: #1e7b3a;
 }
 
+.pill.bad {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
 /* What went wrong: red, behind a red pixel mark, so that it isn't taken for a note. `.error` is a
    strip of its own in a card, under the row it is about; `small.bad` a line among a row's notes.
    The corner's "没保存上" and the memory bar's "没改成" / "没撤销成" are drawn as `small.bad` is. */

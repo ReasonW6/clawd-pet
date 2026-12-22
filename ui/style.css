@@ -547,7 +547,7 @@ body {
   padding-bottom: 4px;
 }
 
-/* A hotkey on its button, under the word, for the first few requests (pet.js, keyCap): small
+/* A hotkey on its button, under the word, for the first few requests (pet.js, showKeys): small
    and faint, a hint rather than a second label. */
 .perm button kbd {
   display: block;

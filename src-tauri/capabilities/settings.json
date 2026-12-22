@@ -26,7 +26,7 @@
     "allow-get-config",
     "allow-git-watch-get",
     "allow-git-watch-set",
-    "allow-hooks-installed",
+    "allow-hooks-state",
     "allow-hooks-set",
     "allow-hotkey-check",
     "allow-hotkeys-pause",
