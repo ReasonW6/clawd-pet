@@ -65,7 +65,7 @@ pub fn clean_up() {
     crate::log::init(&dir);
     crate::quota::clean_up(&dir).or_log("put the status line back");
     // Only a file with our hooks in it is written.
-    if crate::hooks::is_installed() {
+    if crate::hooks::state() != crate::hooks::HookState::Missing {
         crate::hooks::uninstall().or_log("take out the hooks");
     }
     crate::git::uninstall(&dir.join("git-trace")).or_log("take out the git settings");

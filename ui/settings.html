@@ -125,8 +125,12 @@
             <span class="text">
               <b>Claude Code 联动 <span id="hook-status" class="pill"></span></b>
               <small>在 <code>~/.claude/settings.json</code> 里加一组 hook（会先备份）</small>
+              <small class="bad" id="hook-outdated" hidden>装得不全，或者是旧版本装的，有些动静它收不到。更新只重写桌宠自己的 hook</small>
             </span>
-            <button id="hook-toggle"></button>
+            <span class="unit">
+              <button id="hook-toggle"></button>
+              <button id="hook-update" class="primary" hidden>更新联动</button>
+            </span>
           </div>
           <div id="hook-error" class="error" hidden></div>
         </div>

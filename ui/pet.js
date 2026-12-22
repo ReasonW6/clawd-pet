@@ -1265,8 +1265,8 @@ function onPermHotkey(action) {
   setTimeout(() => perms.includes(req) && decide(req, action, sug), 140);
 }
 
-/** The hotkey for `action`, as the backend holds it (hotkeys.js). */
-const hotkeyOf = (action) => hotkeyFor(config.hotkeys, action);
+/** The actions whose hotkeys the backend holds now (its `hotkeys` event), so the ones that work. */
+let hotkeysHeld = [];
 
 /** The first few requests show their hotkeys on the buttons, as little key caps; after
  *  that only the buttons' tooltips do. Counted across restarts. */
@@ -1280,14 +1280,32 @@ function capsShown() {
   }
 }
 
-/** Marks a button with its action, for a hotkey press to show it pressed, and with its
- *  hotkey, if it has one: as a key cap while `caps`, else in the tooltip. */
-function keyCap(b, action, caps) {
-  b.dataset.act = action;
-  const combo = hotkeyOf(action);
-  if (!combo) return;
-  b.title = [b.title, `快捷键 ${combo}`].filter(Boolean).join("\n");
-  if (caps) b.append(el("kbd", "", combo));
+/** Puts the hotkeys that work on the buttons of `req`, the request drawn: as key caps for the
+ *  first few requests, and in the tooltips. Which work comes a moment after the bubble does,
+ *  and may change under it, so the buttons are changed as they are: drawn again, one
+ *  being pressed would lose the click. */
+function showKeys(req) {
+  const key = (action) => hotkeyFor(config.hotkeys, hotkeysHeld, action);
+  // Whether this one has key caps: decided once, the first time it is seen with a key to show.
+  if (req.caps === undefined && shown && (key("allow") || key("deny"))) {
+    req.caps = capsShown() < HOTKEY_CAPS_FOR;
+    if (req.caps) {
+      try {
+        localStorage.setItem("hotkeyCaps", String(capsShown() + 1));
+      } catch {}
+    }
+  }
+  let caps = false;
+  for (const b of bubble.querySelectorAll(".perm .answers button")) {
+    const combo = key(b.dataset.act);
+    b.title = [b.dataset.tip, combo && `快捷键 ${combo}`].filter(Boolean).join("\n");
+    const cap = b.querySelector("kbd");
+    if (!req.caps || !combo) cap?.remove();
+    else if (cap) cap.textContent = combo;
+    else b.append(el("kbd", "", combo));
+    caps ||= Boolean(req.caps && combo);
+  }
+  bubble.querySelector(".perm .actions").classList.toggle("caps", caps);
 }
 
 function drawBubble() {
@@ -1307,19 +1325,8 @@ function drawBubble() {
     const req = perms[0];
     if (shown && req.shownAt === undefined) req.shownAt = performance.now();
     if (req.ask) return drawAsk(req);
-    // Whether this one shows the hotkeys on its buttons: decided once, the first time it is
-    // seen, and before the key, so that coming in while the pet was hidden it gets them
-    // once shown, and in sight it isn't drawn twice.
-    if (req.caps === undefined && shown) {
-      req.caps = ["allow", "deny"].some(hotkeyOf) && capsShown() < HOTKEY_CAPS_FOR;
-      if (req.caps) {
-        try {
-          localStorage.setItem("hotkeyCaps", String(capsShown() + 1));
-        } catch {}
-      }
-    }
-    const key = `perm-${req.id}-${perms.length}-${req.caps}`;
-    if (bubbleKey === key) return;
+    const key = `perm-${req.id}-${perms.length}`;
+    if (bubbleKey === key) return showKeys(req);
     bubbleKey = key;
     const p = req.payload;
     const s = sessions.get(p.session_id) || { entry: p._entry, cwd: p.cwd, title: p._title };
@@ -1335,7 +1342,7 @@ function drawBubble() {
     if (args) card.append(el("pre", "", args));
     // Handing it back to Claude on the left, as on a question card; above the buttons
     // when they have key caps and there is no room for it beside them.
-    const actions = el("div", req.caps ? "actions caps" : "actions");
+    const actions = el("div", "actions");
     const answers = el("span", "answers");
     const side = el("span", "side");
     const pass = button("回 Claude 里处理", "link", () => decide(req, "pass"));
@@ -1343,20 +1350,21 @@ function drawBubble() {
     side.append(pass);
     if (perms.length > 1) side.append(el("span", "", `还有 ${perms.length - 1} 个在排队`));
     const deny = button("拒绝", "deny", () => decide(req, "deny"));
-    keyCap(deny, "deny", req.caps);
+    deny.dataset.act = "deny";
     answers.append(deny);
     if (sug) {
       const b = button("总是允许", "", () => decide(req, "always", sug));
-      b.title = suggestionText(sug);
-      keyCap(b, "always", req.caps);
+      b.dataset.act = "always";
+      b.dataset.tip = suggestionText(sug);
       answers.append(b);
     }
     const allow = button("允许", "allow", () => decide(req, "allow"));
-    keyCap(allow, "allow", req.caps);
+    allow.dataset.act = "allow";
     answers.append(allow);
     actions.append(side, answers);
     card.append(actions);
     bubble.append(card);
+    showKeys(req);
     bubble.hidden = false;
     return;
   }
@@ -2484,6 +2492,8 @@ function applyConfig(c) {
   document.documentElement.style.setProperty("--size", `${c.size}px`);
   if (livelinessChanged) rest();
   renderQuota();
+  // A hotkey changed under a bubble: its new combo on the button (showKeys).
+  renderBubble();
   queueHitRects();
 }
 
@@ -2537,6 +2547,11 @@ async function boot() {
     render();
   });
   await listen("perm-hotkey", (e) => onPermHotkey(e.payload));
+  await listen("hotkeys", (e) => {
+    hotkeysHeld = e.payload;
+    renderBubble();
+    queueHitRects();
+  });
   await listen("user-event", (e) => onUserEvent(e.payload));
   await listen("ai", (e) => onAi(e.payload));
   await listen("dream", (e) => onDream(e.payload));
@@ -2595,7 +2610,7 @@ async function boot() {
   setInterval(recapSample, RECAP_SAMPLE_MS);
   // It may have stepped aside before the listener above was there.
   setShown(await getCurrentWindow().isVisible());
-  if (!(await invoke("hooks_installed"))) {
+  if ((await invoke("hooks_state")) === "missing") {
     setTimeout(() => {
       if (!heardFromClaude) toast(HOOKS_HINT, { ms: 15000, onClick: () => invoke("open_settings") });
     }, 6000);

@@ -5,7 +5,7 @@
 
 import { el } from "./util.js";
 import { $ } from "./settings-kit.js";
-import { addressTrouble } from "./address.js";
+import { addressTrouble, setupMissing } from "./address.js";
 import { config, save, saveNow } from "./settings-config.js";
 import { askFirst, dropdown, removeButton } from "./settings-controls.js";
 import { showTab } from "./settings-nav.js";
@@ -73,7 +73,12 @@ export async function initAi() {
   };
   field("ai-base", "baseUrl");
   // What is wrong with the address is said once it is left, not at every key.
-  $("ai-base").addEventListener("change", () => showAddressTrouble());
+  $("ai-base").addEventListener("change", () => {
+    showAddressTrouble();
+    // Whether the key was saved for this address, once the backend has it: it goes by the new
+    // one even when that couldn't be written to disk (state.rs, set_config).
+    saveNow().catch(() => {}).then(readKeys);
+  });
   $("ai-base").addEventListener("input", () => showAddressTrouble(false));
   $("ai-name").oninput = () => {
     provider().mine.name = $("ai-name").value.trim();
@@ -232,7 +237,7 @@ function showAi() {
 
 function showSummary() {
   const p = provider();
-  const missing = setupMissing();
+  const missing = setupMissing(p, profile(), keys[p.id], Boolean(keyTrouble));
   $("provider-summary").replaceChildren(`${p.name} · ${profile().model || p.model || "还没选模型"}`);
   if (missing && missing !== "还没选模型") $("provider-summary").append(" · ", el("span", "bad", missing));
   // Before the chat is turned on, too: what it still needs to work.
@@ -251,27 +256,30 @@ function showAddressTrouble(look = true) {
   note.hidden = !said;
 }
 
-/** What the provider still needs before a chat can work, in words; "" when nothing. Not a
- *  key while the Credential Manager can't be read: it may well be there. */
-function setupMissing() {
-  const p = provider();
-  if (!p.baseUrl && !profile().baseUrl) return "还没填 API 地址";
-  if (p.needsKey && !keys[p.id] && !keyTrouble) return "还没填 API 密钥";
-  if (!profile().model && !p.model) return "还没选模型";
-  return "";
-}
-
 // ---- API keys: in the Windows Credential Manager, never in the config; the page only
 // learns which there are (`ai_keys`), by their last few characters.
 
-/** By provider id ("exa" for Exa's): { tail }. */
+/** By provider id ("exa" for Exa's): { tail, moved }. `moved`: it was saved for another address
+ *  than the one set now, or for none known, so it isn't sent until it is filled in again. */
 let keys = {};
 /** Why the Credential Manager couldn't be read, if it couldn't; `keys` is empty then. */
 let keyTrouble = null;
 const vaults = [];
 let providerVault;
+/** How many times `keys` was told anew. */
+let keysTold = 0;
+
+/** Reads the keys again; once more if a key was saved or removed meanwhile, which the answer
+ *  may not have in it. */
+async function readKeys() {
+  const at = keysTold;
+  const status = await invoke("ai_keys");
+  if (at === keysTold) showKeys(status);
+  else await readKeys();
+}
 
 function showKeys(status) {
+  keysTold++;
   keys = status.keys;
   keyTrouble = status.trouble || null;
   for (const v of vaults) v.show();
@@ -299,7 +307,9 @@ function vault(box, which, placeholder) {
     box.querySelector(".vault-saved").title = `存在 Windows 凭据管理器里，名字是 clawd-pet/${which()}`;
     input.placeholder = key ? "粘贴新的密钥，回车保存，Esc 保留原来的" : placeholder();
     const trouble = keyTrouble ? `读不了 Windows 凭据管理器：${keyTrouble}。密钥可能其实存着，只是这会儿看不到，先别急着重填。` : "";
-    warn.textContent = failed || trouble;
+    // An address still to be filled in comes first, and is said elsewhere.
+    const moved = key?.moved && (provider().baseUrl || profile().baseUrl) ? "这个密钥不是给现在的 API 地址存的，不会发过去。先看看地址对不对，没问题就点「替换」把密钥重新填一次。" : "";
+    warn.textContent = failed || trouble || moved;
     warn.hidden = !warn.textContent;
   };
   const commit = async () => {

@@ -35,7 +35,7 @@ const COMMANDS: &[&str] = &[
     "get_edges",
     "git_watch_get",
     "git_watch_set",
-    "hooks_installed",
+    "hooks_state",
     "hooks_set",
     "hotkey_check",
     "hotkeys_pause",

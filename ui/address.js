@@ -1,5 +1,6 @@
-// What is wrong with an API address typed in the settings (settings-ai.js), said before the first
-// request does. The backend checks again on its own (ai/target.rs); nothing here sends a key.
+// What is wrong with an API address typed in the settings (settings-ai.js), and what a provider
+// still needs before a chat can work, said before the first request does. The backend checks
+// again on its own (ai/target.rs); nothing here sends a key.
 
 /** Hosts on this computer or the local network, where a model server without TLS (Ollama,
  *  LM Studio, on this machine or another at home) is the usual thing, and mostly takes no key. */
@@ -22,5 +23,17 @@ export function addressTrouble(text) {
   if (!url.hostname) return "地址里少了主机名";
   if (url.username || url.password) return "地址里别带用户名和密码，密钥填在下面";
   if (url.protocol === "http:" && !LOCAL.test(url.hostname)) return "这是 http 地址，密钥会不加密地发出去；服务商支持的话换成 https";
+  return "";
+}
+
+/** What a provider still needs before a chat can work, in words; "" when nothing. `p`: the
+ *  provider (`ai_providers`), `mine`: what is set for it, `key`: its saved key (`ai_keys`), if
+ *  any. `unread`: the Credential Manager can't be read, so a key may well be there. */
+export function setupMissing(p, mine, key, unread) {
+  if (!p.baseUrl && !mine.baseUrl) return "还没填 API 地址";
+  if (p.needsKey && !key && !unread) return "还没填 API 密钥";
+  // Sent nowhere until it is filled in again, needed or not (ai/target.rs).
+  if (key?.moved) return "API 密钥要重新填";
+  if (!mine.model && !p.model) return "还没选模型";
   return "";
 }

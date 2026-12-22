@@ -105,7 +105,7 @@ fn main() {
             tray::menu_pick,
             layout::set_bubble_need,
             layout::set_chat_room,
-            hooks::hooks_installed,
+            hooks::hooks_state,
             hooks::hooks_set,
             quota::quota_get,
             claude_app::claude_running,

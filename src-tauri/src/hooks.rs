@@ -105,6 +105,11 @@ pub fn upgrade() {
     }
 }
 
+/// Every hook the pet installs, with the event it is for.
+fn wanted() -> impl Iterator<Item = (&'static str, Value)> {
+    STATE_EVENTS.iter().map(|event| (*event, hook("event", 5))).chain([("PermissionRequest", hook("permission", 600))])
+}
+
 fn is_ours(h: &Value) -> bool {
     h.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with(&base_url()))
 }
@@ -144,11 +149,61 @@ fn strip(hooks: &mut Map<String, Value>) {
     });
 }
 
-pub fn is_installed() -> bool {
-    let Ok(v) = read_settings() else { return false };
-    v.get("hooks").and_then(Value::as_object).is_some_and(|h| {
-        h.values().filter_map(Value::as_array).flatten().filter_map(|g| g.get("hooks").and_then(Value::as_array)).flatten().any(is_ours)
-    })
+/// Takes our hooks out and puts in the ones the pet installs now.
+fn renew(hooks: &mut Map<String, Value>) {
+    strip(hooks);
+    for (event, h) in wanted() {
+        let groups = hooks.entry(event).or_insert_with(|| json!([]));
+        if let Some(arr) = groups.as_array_mut() {
+            arr.push(json!({ "hooks": [h] }));
+        }
+    }
+}
+
+/// How much of what the pet installs is in settings.json.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HookState {
+    Missing,
+    /// Some of it: an event has no hook of ours (taken out by hand, or new in this version),
+    /// or one from before the hooks were changed. The settings page offers to put them in
+    /// again; settings.json isn't changed on its own.
+    Outdated,
+    Installed,
+}
+
+/// Whether `have` does what `want`, one of `wanted`, is there for. Its timeout is left out: one
+/// set to another by hand works all the same.
+fn does(have: &Value, want: &Value) -> bool {
+    have["type"] == want["type"]
+        && have["url"] == want["url"]
+        && want["headers"].as_object().into_iter().flatten().all(|(name, value)| have["headers"].get(name) == Some(value))
+        && want["allowedEnvVars"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|var| have["allowedEnvVars"].as_array().is_some_and(|vars| vars.contains(var)))
+}
+
+fn state_in(hooks: &Map<String, Value>) -> HookState {
+    let groups = |event: &str| hooks.get(event).and_then(Value::as_array).into_iter().flatten();
+    let list = |group: &Value| group.get("hooks").and_then(Value::as_array).cloned().unwrap_or_default();
+    if !hooks.keys().any(|event| groups(event).flat_map(list).any(|h| is_ours(&h))) {
+        return HookState::Missing;
+    }
+    // A group with a matcher runs for some tools only.
+    let for_all = |group: &&Value| matches!(group.get("matcher").and_then(Value::as_str), None | Some("" | "*"));
+    let all = wanted().all(|(event, want)| groups(event).filter(for_all).flat_map(list).any(|h| does(&h, &want)));
+    if all {
+        HookState::Installed
+    } else {
+        HookState::Outdated
+    }
+}
+
+pub fn state() -> HookState {
+    let Ok(v) = read_settings() else { return HookState::Missing };
+    v.get("hooks").and_then(Value::as_object).map_or(HookState::Missing, state_in)
 }
 
 pub fn install() -> Result<(), String> {
@@ -156,17 +211,7 @@ pub fn install() -> Result<(), String> {
     let mut v = read_settings()?;
     let root = v.as_object_mut().ok_or("settings.json 不是 JSON 对象")?;
     let hooks = root.entry("hooks").or_insert_with(|| json!({})).as_object_mut().ok_or("settings.json 里的 hooks 不是对象")?;
-    strip(hooks);
-    let mut add = |event: &str, h: Value| {
-        let groups = hooks.entry(event).or_insert_with(|| json!([]));
-        if let Some(arr) = groups.as_array_mut() {
-            arr.push(json!({ "hooks": [h] }));
-        }
-    };
-    for event in STATE_EVENTS {
-        add(event, hook("event", 5));
-    }
-    add("PermissionRequest", hook("permission", 600));
+    renew(hooks);
     write_settings(&v)
 }
 
@@ -186,14 +231,14 @@ pub fn uninstall() -> Result<(), String> {
 // ---------- commands ----------
 
 #[tauri::command(async)]
-pub fn hooks_installed() -> bool {
-    is_installed()
+pub fn hooks_state() -> HookState {
+    state()
 }
 
 #[tauri::command(async)]
-pub fn hooks_set(install: bool) -> Result<bool, String> {
+pub fn hooks_set(install: bool) -> Result<HookState, String> {
     if install { self::install() } else { self::uninstall() }.inspect_err(|e| crate::log::error(format_args!("change the hooks: {e}")))?;
-    Ok(is_installed())
+    Ok(state())
 }
 
 #[cfg(test)]
@@ -222,6 +267,40 @@ mod tests {
         assert_eq!(v["Stop"][0]["hooks"][0].get("headers"), None);
         // Already there: nothing to write.
         assert!(!add_token(v.as_object_mut().unwrap()));
+    }
+
+    #[test]
+    fn hooks_missing_or_from_before_are_outdated() {
+        let mine = json!({ "hooks": [ { "type": "command", "command": "echo hi" } ] });
+        let mut fresh = json!({ "PreToolUse": [ mine.clone() ] }).as_object().unwrap().clone();
+        assert_eq!(state_in(&Map::new()), HookState::Missing);
+        assert_eq!(state_in(&fresh), HookState::Missing);
+        renew(&mut fresh);
+        assert_eq!(state_in(&fresh), HookState::Installed);
+
+        let after = |change: fn(&mut Map<String, Value>)| {
+            let mut hooks = fresh.clone();
+            change(&mut hooks);
+            let was = state_in(&hooks);
+            // Putting them in again always puts it right, and the user's own stays.
+            renew(&mut hooks);
+            assert_eq!(state_in(&hooks), HookState::Installed);
+            assert!(hooks["PreToolUse"].as_array().unwrap().contains(&mine));
+            was
+        };
+        // An event of ours gone, or the permission one.
+        assert_eq!(after(|h| drop(h.remove("Stop"))), HookState::Outdated);
+        assert_eq!(after(|h| drop(h.remove("PermissionRequest"))), HookState::Outdated);
+        // Ours for some tools only.
+        assert_eq!(after(|h| h["PostToolUse"][0]["matcher"] = json!("Bash")), HookState::Outdated);
+        // As an older version wrote it: no entry, no token, another route.
+        assert_eq!(after(|h| h["Stop"][0]["hooks"][0]["allowedEnvVars"] = json!([])), HookState::Outdated);
+        assert_eq!(after(|h| h["Stop"][0]["hooks"][0]["headers"] = json!({})), HookState::Outdated);
+        assert_eq!(after(|h| h["Stop"][0]["hooks"][0]["url"] = json!(format!("{}stop", base_url()))), HookState::Outdated);
+        // What makes no difference: a matcher for everything, another timeout, a header more.
+        assert_eq!(after(|h| h["PostToolUse"][0]["matcher"] = json!("*")), HookState::Installed);
+        assert_eq!(after(|h| h["PermissionRequest"][0]["hooks"][0]["timeout"] = json!(60)), HookState::Installed);
+        assert_eq!(after(|h| h["Stop"][0]["hooks"][0]["headers"]["X-Mine"] = json!("1")), HookState::Installed);
     }
 
     #[test]

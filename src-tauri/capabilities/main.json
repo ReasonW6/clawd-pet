@@ -28,7 +28,7 @@
     "allow-focus-claude",
     "allow-get-config",
     "allow-get-edges",
-    "allow-hooks-installed",
+    "allow-hooks-state",
     "allow-memory-dream",
     "allow-memory-event",
     "allow-memory-reflect",

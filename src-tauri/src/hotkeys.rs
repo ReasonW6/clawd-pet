@@ -8,10 +8,10 @@
 //! thread message. A press goes to the main window as `perm-hotkey` with the action,
 //! and the page answers the request the bubble shows, as a click on its button does.
 //! Which actions it holds goes to the main window as `hotkeys` (their names, as in
-//! `ACTIONS`) whenever that changes and after every `permission_hotkeys`, so the bubble can
-//! show a key only for the ones that work: a combo another program holds can't be registered.
-//! The bubble is shown before the answer comes: the page can leave the keys out till then. The settings page tells of one
-//! before it is saved (`hotkey_check`).
+//! `ACTIONS`) whenever that changes and after every `permission_hotkeys`, so the bubble shows
+//! a key only for the ones that work: a combo another program holds can't be registered. The
+//! bubble is shown before the answer comes, and its keys go on when it does. The settings
+//! page tells of a combo another program has before it is saved (`hotkey_check`).
 
 use crate::config::HotkeyConfig;
 use crate::lock::Locked;

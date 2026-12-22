@@ -36,7 +36,7 @@ async function showRecap() {
   [tokenKit, heatKit] = await Promise.all([import("./tokens.js"), import("./heat.js")]);
   recap = await invoke("recap_get");
   // Without the hooks there is nothing to count.
-  $("recap-nohooks").hidden = await invoke("hooks_installed");
+  $("recap-nohooks").hidden = (await invoke("hooks_state")) !== "missing";
   if (recap.open != null) openRecapWeek(recap.open);
   drawRecap();
   if (recapBy === "tokens") countTokens();

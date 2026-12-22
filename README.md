@@ -91,7 +91,7 @@ Claude Code ──HTTP hook──▶ 127.0.0.1:23490（Rust）──事件──
 <details>
 <summary><b>它是怎么知道的</b></summary>
 
-- 安装联动会往 `~/.claude/settings.json` 写一组 `type: "http"` 的 hook。第一次改之前备份为 `settings.json.clawd-pet.bak`；只增删 URL 以 `http://127.0.0.1:23490/clawd-pet/` 开头的条目，不碰别的 hook。
+- 安装联动会往 `~/.claude/settings.json` 写一组 `type: "http"` 的 hook。第一次改之前备份为 `settings.json.clawd-pet.bak`；只增删 URL 以 `http://127.0.0.1:23490/clawd-pet/` 开头的条目，不碰别的 hook。装得不全或是旧版本装的，设置里会标「需要更新」，点一下才重新写。
 - 请求头 `X-Clawd-Entry` 带上 `$CLAUDE_CODE_ENTRYPOINT`，用来区分终端、桌面版和 VS Code。标签显示会话标题（桌面版侧边栏里的名字，或 `/rename` 起的名字）。
 - 本机任何程序（包括浏览器里的网页）都连得上这个端口，所以 hook 还带一个随机口令 `X-Clawd-Token`（第一次启动时生成，存在 `~/.clawd-pet/hook-token`）。没有口令、Host 不是 `127.0.0.1:23490`、或者带着网页才有的 `Origin` 头的请求一律不收；会话记录也只读 `~/.claude/projects` 下的。口令文件重新生成后，启动时会给已装的 hook 换上新口令；已经开着的 Claude Code 会话要重开才读到新 hook。自己手写的 hook 要加上这个请求头。
 - `PermissionRequest` 会挂起连接，等你在气泡里作答。在终端里先答了，Claude Code 会断开连接；桌面版不会断开，所以桌宠看后面发生的事：命令开始跑、那次调用跑完、会话记录里出现拒绝的结果、这一轮结束或被叫停，都会把气泡收起。
