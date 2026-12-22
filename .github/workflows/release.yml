@@ -135,7 +135,7 @@ jobs:
           node-version: 22
           cache: npm
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -195,7 +195,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: notes
           path: ${{ runner.temp }}
@@ -208,7 +208,7 @@ jobs:
       - name: Install the Tauri CLI
         run: npm ci --ignore-scripts
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: installer
           path: ${{ runner.temp }}/nsis
