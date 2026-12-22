@@ -1,4 +1,4 @@
-// The reasoning levels of a model on the settings page (settings.js): which ones it takes, by the
+// The reasoning levels of a model on the settings page (settings-ai.js, settings-effort.js): which ones it takes, by the
 // provider's rules (`Levels` in ai/providers.rs) or as the user set them up (`AiProfile::levels`),
 // what the next one to add is, and how the slider moves. No page state in here.
 
@@ -143,4 +143,14 @@ export function springStep(s, ms, { pull, drag }) {
   if (Math.abs(s.x) > 0.1 || Math.abs(s.v) > 4) return false;
   [s.x, s.v] = [0, 0];
   return true;
+}
+
+/** A level by its name, with what goes out for it where that says more: as the slider's tip
+ *  says it, and a screen reader reads it. */
+export function levelTip({ name, value }) {
+  const sent = value.trim();
+  const tokens = name === "off" ? null : tokensOf(sent);
+  if (tokens === 0) return `${name} · 不思考`;
+  if (tokens) return `${name} · 最多约 ${tokens >= 1000 ? `${+(tokens / 1000).toFixed(1)}k` : tokens} Token`;
+  return sent && sent !== name ? `${name} · ${sent}` : name;
 }

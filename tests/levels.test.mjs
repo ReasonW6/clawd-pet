@@ -1,7 +1,7 @@
 // The reasoning levels on the settings page: which a model takes, the user's own, the slider.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { LET_GO, ORDER, SENT, SNAP, inOrder, levelsOf, nearest, nextLevel, notch, pickedOf, renamed, ruleFor, sameLevels, springStep, stopsOf, tokensOf, valueOf } from "../ui/levels.js";
+import { LET_GO, ORDER, SENT, SNAP, inOrder, levelTip, levelsOf, nearest, nextLevel, notch, pickedOf, renamed, ruleFor, sameLevels, springStep, stopsOf, tokensOf, valueOf } from "../ui/levels.js";
 
 const rules = [
   { prefix: "deepseek/deepseek-v4-pro", levels: ["off", "high", "xhigh"], guess: false },
@@ -158,4 +158,16 @@ test("the springs come to rest soon, barely over the mark, however the frames fa
       assert.ok(far < over, `${name}, ${ms} ms: ${far}`);
     }
   }
+});
+
+test("a level's tip says what goes out for it where that says more than its name", () => {
+  assert.equal(levelTip({ name: "high", value: "" }), "high");
+  assert.equal(levelTip({ name: "high", value: "high" }), "high");
+  assert.equal(levelTip({ name: "high", value: " very " }), "high · very");
+  assert.equal(levelTip({ name: "low", value: "1k" }), "low · 最多约 1k Token");
+  assert.equal(levelTip({ name: "max", value: "65536" }), "max · 最多约 65.5k Token");
+  assert.equal(levelTip({ name: "minimal", value: "500" }), "minimal · 最多约 500 Token");
+  assert.equal(levelTip({ name: "minimal", value: "0" }), "minimal · 不思考");
+  // Off is no budget, whatever is written.
+  assert.equal(levelTip({ name: "off", value: "" }), "off");
 });

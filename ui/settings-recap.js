@@ -10,7 +10,7 @@ import { addDays, parseDay, weekday, memDay, dayMinute, longDay, periodStart, pe
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
-/** settings.js `showTab`, to open the tab with. */
+/** settings-nav.js `showTab`, to open the tab with. */
 let showTab = () => {};
 
 /** The hours of a day in the order they come: 05 … 23, 00 … 04. */
@@ -367,7 +367,7 @@ function drawProjects(data) {
   }
 }
 
-/** Builds the tab; `open` is settings.js `showTab`. */
+/** Builds the tab; `open` is settings-nav.js `showTab`. */
 export function initRecap(open) {
   showTab = open;
   for (const radio of document.querySelectorAll("input[name=recap-view]")) {

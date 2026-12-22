@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { PORTRAIT, NOTE_KINDS, LINE_MAX, NAME_MAX, kindOf, noteName, whereName, aboutOf, newNotePath, longLine, updatedAgo } = await import("../ui/notes.js");
+const { PORTRAIT, NOTE_KINDS, LINE_MAX, NAME_MAX, kindOf, noteName, whereName, aboutOf, newNotePath, longLine, updatedAgo, tidiedText, madeText, linesIn } = await import("../ui/notes.js");
 
 test("a new note's path is the one memory.rs `note_path` makes of it", () => {
   // What note_path gives for "<kind>/<name>", the name as typed: worked out by running that
@@ -73,4 +73,28 @@ test("when a note changed is said in days lately, else as the day", () => {
   assert.equal(updatedAgo("2026-12-13", "2026-12-19"), "更新于 6 天前");
   assert.equal(updatedAgo("2026-12-12", "2026-12-19"), "更新于 2026年12月12日");
   assert.equal(updatedAgo("不是日子", "2026-12-19"), "");
+});
+
+test("when the notes were last put in order is said to the second, or as the day before that was kept", () => {
+  const now = new Date(2026, 11, 19, 10, 0);
+  const at = (...a) => new Date(...a).getTime();
+  assert.equal(tidiedText({ lastTidied: at(2026, 11, 19, 8, 4, 5) }, now), "上次整理：今天 08:04:05");
+  assert.equal(tidiedText({ lastTidied: at(2026, 11, 18, 23, 59, 59) }, now), "上次整理：昨天 23:59:59");
+  assert.equal(tidiedText({ lastTidied: at(2026, 10, 30, 7, 0, 0) }, now), "上次整理：2026年11月30日 07:00:00");
+  // Across the new year, yesterday is still yesterday.
+  assert.equal(tidiedText({ lastTidied: at(2026, 11, 31, 22, 0, 0) }, new Date(2027, 0, 1, 9)), "上次整理：昨天 22:00:00");
+  assert.equal(tidiedText({ lastTidied: 0, lastDream: "2026-12-01" }, now), "上次整理：2026年12月1日");
+  assert.equal(tidiedText({}, now), "还没整理过");
+});
+
+test("what a change asked for in words made is said in words", () => {
+  assert.equal(madeText(null), "");
+  assert.equal(madeText({ added: 0, changed: 0, dropped: 0, about: 0 }), "");
+  assert.equal(madeText({ added: 2 }), "加了 2 行");
+  assert.equal(madeText({ added: 1, changed: 3, dropped: 1, about: 2 }), "加了 1 行、改了 3 行、删了 1 行、改了 2 条摘要");
+});
+
+test("the lines written in a box are its non-empty ones, trimmed", () => {
+  assert.deepEqual(linesIn(""), []);
+  assert.deepEqual(linesIn("  一  \n\n 二\n   \n三"), ["一", "二", "三"]);
 });

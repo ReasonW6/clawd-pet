@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { NAP_MAX_MINUTES, windowMinutes, windowName, windowAt, overlap } = await import("../ui/sleep.js");
+const { NAP_MAX_MINUTES, windowMinutes, windowName, windowAt, overlap, overlapText } = await import("../ui/sleep.js");
 
 const at = (hm) => {
   const [h, m] = hm.split(":").map(Number);
@@ -41,4 +41,14 @@ test("up to three hours is a nap, longer the night", () => {
   assert.equal(windowName({ start: "22:00", end: "01:00" }), "午睡");
   assert.equal(windowName({ start: "22:00", end: "01:01" }), "夜里");
   assert.equal(windowName({ start: "13:00", end: "14:00" }), "午睡");
+});
+
+test("the settings page says of the first window never on, or else the first two that overlap", () => {
+  const w = (start, end) => ({ start, end });
+  assert.equal(overlapText([]), "");
+  assert.equal(overlapText([w("23:30", "07:30"), w("12:30", "13:30")]), "");
+  assert.equal(overlapText([w("23:30", "07:30"), w("06:00", "08:00")]), "第 1 段和第 2 段时间重叠了，重叠的那会儿按第 1 段算");
+  assert.equal(overlapText([w("12:30", "13:30"), w("23:30", "07:30"), w("07:00", "09:00")]), "第 2 段和第 3 段时间重叠了，重叠的那会儿按第 2 段算");
+  // One that is never on is said before any overlap.
+  assert.equal(overlapText([w("23:30", "07:30"), w("06:00", "08:00"), w("12:00", "12:00")]), "第 3 段开始和结束是同一个时间，这段不会生效");
 });

@@ -1,4 +1,4 @@
-import { MIN, now, pick, parseHM, minutesOf, inRange, clamp, el, pix } from "./util.js";
+import { MIN, now, pick, parseHM, minutesOf, hhmm, inRange, clamp, el, pix } from "./util.js";
 import { pickSlug } from "./slug.js";
 import { SHOW_MS, cardSpot, putCard } from "./peek.js";
 import {
@@ -131,8 +131,6 @@ async function bringUp(wonder) {
 // A private recap of the work done with Claude (recap.rs), whatever the AI and memory
 // switches say: tasks, time at work by hour, projects. The settings page shows it, and
 // once a week the pet holds up a card about it.
-
-const hhmm = (d) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 
 function recap(kind, detail = null) {
   invoke("recap_event", { kind, detail, day: memDay(), at: hhmm(new Date()) });
@@ -815,7 +813,7 @@ function memoryTick(t, d) {
   }
   if (d.getHours() < 5 && !leftAlone && t - lateAt >= 10 * MIN) {
     lateAt = t;
-    remember("late", `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`);
+    remember("late", hhmm(d));
   }
 }
 
