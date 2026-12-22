@@ -110,6 +110,7 @@ const RETIRED_NAMES = {
 
 async function initPrompts() {
   promptParts = await invoke("ai_prompts");
+  promptsIn = true;
   config.ai.promptBases ??= {};
   // A rewrite from before bases were kept was made against the default of the time, as far
   // as anyone knows. Rewrites of parts no longer sent stay until the user has seen them.
@@ -170,7 +171,7 @@ async function resetPrompts() {
 }
 
 /** Keys the user rewrote that no part has any more. */
-const retiredPrompts = () => Object.keys(config.ai.prompts).filter((key) => !promptParts.some((p) => p.key === key));
+const retiredPrompts = () => (promptsIn ? Object.keys(config.ai.prompts).filter((key) => !promptParts.some((p) => p.key === key)) : []);
 
 /** The user's rewrites of parts no longer sent, until they say they've seen them: nothing they
  *  wrote is dropped without a word. */
@@ -222,6 +223,9 @@ function showRetired() {
 
 /** The parts of the prompt, as `ai_prompts` gave them. */
 let promptParts = [];
+/** Whether they are in. The page can be opened before; until then no rewrite counts as one of a
+ *  part no longer sent, or each would show with a button that deletes it. */
+let promptsIn = false;
 
 /** A rewrite made against a default that has changed since. */
 const stalePrompt = (p) => stalePart(config.ai.prompts, config.ai.promptBases, p);
