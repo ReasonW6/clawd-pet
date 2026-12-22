@@ -2492,6 +2492,8 @@ function applyConfig(c) {
   document.documentElement.style.setProperty("--size", `${c.size}px`);
   if (livelinessChanged) rest();
   renderQuota();
+  // A hotkey changed under a bubble: its new combo on the button (showKeys).
+  renderBubble();
   queueHitRects();
 }
 

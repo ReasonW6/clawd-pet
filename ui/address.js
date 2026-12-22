@@ -1,5 +1,6 @@
 // What is wrong with an API address typed in the settings (settings-ai.js), and what a provider
-// still needs before a chat can work, said before the first request does. The backend checks again on its own (ai/target.rs); nothing here sends a key.
+// still needs before a chat can work, said before the first request does. The backend checks
+// again on its own (ai/target.rs); nothing here sends a key.
 
 /** Hosts on this computer or the local network, where a model server without TLS (Ollama,
  *  LM Studio, on this machine or another at home) is the usual thing, and mostly takes no key. */

@@ -1,4 +1,5 @@
-// What the settings say about an API address typed in, and what a provider still needs (ui/address.js). Run with `npm test`.
+// What the settings say about an API address typed in, and what a provider still needs
+// (ui/address.js). Run with `npm test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { addressTrouble, setupMissing } from "../ui/address.js";

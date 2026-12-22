@@ -75,8 +75,9 @@ export async function initAi() {
   // What is wrong with the address is said once it is left, not at every key.
   $("ai-base").addEventListener("change", () => {
     showAddressTrouble();
-    // Whether the key was saved for this address, once the backend has it.
-    saveNow().then(readKeys, () => {});
+    // Whether the key was saved for this address, once the backend has it: it goes by the new
+    // one even when that couldn't be written to disk (state.rs, set_config).
+    saveNow().catch(() => {}).then(readKeys);
   });
   $("ai-base").addEventListener("input", () => showAddressTrouble(false));
   $("ai-name").oninput = () => {
