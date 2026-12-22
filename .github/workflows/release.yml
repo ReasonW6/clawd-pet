@@ -19,6 +19,7 @@
 # this file leaves out the check that the tag is on main, and the environment only sees the
 # tag's name. What stops that is in the settings too: required reviewers on the environment
 # (every signing waits for a person), or a tag ruleset that lets only the owner create v* tags.
+# Neither stops the owner's own leaked token: that one has to be revoked.
 #
 # What this doesn't catch: a dependency that slips something into what `build` makes gets
 # signed like the rest. The check that does is the draft: install it by hand before publishing.

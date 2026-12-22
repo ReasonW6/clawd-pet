@@ -23,8 +23,9 @@ updates:
         update-types: [minor, patch]
 
   # The Tauri CLI, the only code that runs next to the signing key in release.yml. It wants
-  # the same minor version as the tauri crate, so only its patch releases come from here:
-  # a new minor version moves by hand, together with the crate.
+  # the same minor version as the tauri crate, so only its patch releases come from here.
+  # The crate's new minor versions come in the grouped Rust PR above; in that PR, move the
+  # CLI to the same minor version by hand.
   - package-ecosystem: npm
     directory: /
     schedule:
