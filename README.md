@@ -38,8 +38,17 @@
 
 ## 快速开始
 
+先装好：
+
+- **Windows 10 / 11**，带 WebView2（Windows 11 自带）。
+- **Node.js 22** 以上。
+- **Rust**：用 [rustup](https://rustup.rs) 装；版本以仓库里的 [`rust-toolchain.toml`](rust-toolchain.toml) 为准，第一次构建时 rustup 会自动装上那一版。
+- **Python 3 和 Pillow**（`pip install pillow`）：桌宠自己的两百多个动画要用 Clawd 400 的引擎现画出来。
+
 ```bash
-git clone https://github.com/khiqwq/clawd-400.git ../clawd-400-src   # 动画素材不在本仓库里
+# 动画素材不在本仓库里。checkout 到 CI 和发版用的同一个提交（工作流里的 CLAWD_400_REF），导入的结果才和正式版一样
+git clone https://github.com/khiqwq/clawd-400.git ../clawd-400-src
+git -C ../clawd-400-src checkout a06aef40b8e15a1049c6c94052c51922a5bdefa4
 npm install
 npm run import-assets   # 从 ../clawd-400-src（或 ../clawd-400）导入动画，缩回 40×40 原始像素
 npm run dev             # 开发模式
@@ -297,10 +306,10 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 
 ## 发布新版本
 
-推一个 `v*` 标签，`.github/workflows/release.yml` 就会在 GitHub Actions 里导入全部动画（包括桌宠自己的）、打包、签名，在 GitHub Releases 建一个草稿；你点了发布之后，装着的桌宠才会从那里的 `latest.json` 发现新版本，自动更新。
+推一个 `v*` 标签，`.github/workflows/release.yml` 就会在 GitHub Actions 里核对版本号、把 CI 的检查和测试再跑一遍，导入全部动画（包括桌宠自己的）、打包、签名，在 GitHub Releases 建一个草稿；你点了发布之后，装着的桌宠才会从那里的 `latest.json` 发现新版本，自动更新。
 
 1. 把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 里的版本号改成新的（三个要一样，工作流会核对），提交、推到 main。
-2. 打一个带说明的标签并推上去，说明就是更新日志，设置的「关于」里也会显示：
+2. 在 main 上打一个带说明的标签并推上去（不在 main 上的提交不发），说明就是更新日志，设置的「关于」里也会显示（签名过的标签，签名本身不会写进去）：
 
    ```bash
    git tag -a v0.2.0 -m "这一版改了什么"
@@ -309,7 +318,7 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 
 3. 等 Actions 里的「Release」跑完，到 GitHub 的 Releases 页面打开这个草稿，下载里面的安装包，自己先装一遍试试（动画齐不齐、装完会不会自己重新启动）。没问题再点「Publish release」。草稿桌宠看不到，发布之后开着自动更新的桌宠 6 小时内都会自己装上，所以有问题就别发布，改好了换个新版本号重来。
 
-更新包用 Tauri 的更新密钥签名：公钥在 `tauri.conf.json` 的 `plugins.updater.pubkey`，私钥放在仓库的 Actions secret `TAURI_SIGNING_PRIVATE_KEY`（有密码再加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）。私钥丢了，已经装着的桌宠就再也收不到更新，要另外备份好。`npm run build` 不签名，打出的安装包照常能装。
+更新包用 Tauri 的更新密钥签名：公钥在 `tauri.conf.json` 的 `plugins.updater.pubkey`，私钥放在 Actions secret `TAURI_SIGNING_PRIVATE_KEY`（有密码再加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），最好放在只许 `v*` 标签用的 `release` 环境里，而不是仓库级，做法见 [docs/dev/tooling.md](docs/dev/tooling.md)。私钥丢了，已经装着的桌宠就再也收不到更新，要另外备份好。`npm run build` 不签名，打出的安装包照常能装。
 
 ## 项目结构
 
@@ -322,9 +331,10 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 | [`ui/settings.html`](ui/settings.html) · [`settings.js`](ui/settings.js) · [`settings-config.js`](ui/settings-config.js) · [`settings-controls.js`](ui/settings-controls.js) · [`settings-nav.js`](ui/settings-nav.js) · [`settings-fields.js`](ui/settings-fields.js) · [`settings-kit.js`](ui/settings-kit.js) · [`settings-character.js`](ui/settings-character.js) · [`settings-system.js`](ui/settings-system.js) · [`settings-hotkeys.js`](ui/settings-hotkeys.js) · [`settings-ai.js`](ui/settings-ai.js) · [`settings-effort.js`](ui/settings-effort.js) · [`settings-persona.js`](ui/settings-persona.js) · [`settings-memory.js`](ui/settings-memory.js) · [`settings-recap.js`](ui/settings-recap.js) · [`settings-gallery.js`](ui/settings-gallery.js) · [`settings-about.js`](ui/settings-about.js) | 设置窗口：入口、存配置、自己的下拉列表和右键菜单、翻页、普通的开关和输入框，其余按页各一个模块 |
 | [`ui/util.js`](ui/util.js) · [`slug.js`](ui/slug.js) · [`quota.js`](ui/quota.js) · [`tokens.js`](ui/tokens.js) · [`heat.js`](ui/heat.js) · [`levels.js`](ui/levels.js) · [`blaze.js`](ui/blaze.js) · [`days.js`](ui/days.js) · [`sleep.js`](ui/sleep.js) · [`hotkeys.js`](ui/hotkeys.js) · [`ask.js`](ui/ask.js) · [`notes.js`](ui/notes.js) · [`prompt-parts.js`](ui/prompt-parts.js) · [`address.js`](ui/address.js) | 时间等小工具、挑动画、额度计算、每天的 token、回顾的热力图怎么排、模型有哪几档推理、推理滑块上的火、日子和周月、睡眠时段、审批快捷键、权限气泡和问题卡的答案、记忆笔记的名字和路径、提示词改没改、API 地址填得对不对 |
 | [`src-tauri/src/main.rs`](src-tauri/src/main.rs) · [`state.rs`](src-tauri/src/state.rs) · [`config.rs`](src-tauri/src/config.rs) | 启动、共用的状态、配置 |
+| [`src-tauri/src/log.rs`](src-tauri/src/log.rs) · [`lock.rs`](src-tauri/src/lock.rs) · [`clock.rs`](src-tauri/src/clock.rs) | 错误日志、线程出错后照样能用的锁、毫秒时间 |
 | [`src-tauri/src/layout.rs`](src-tauri/src/layout.rs) · [`cursor.rs`](src-tauri/src/cursor.rs) · [`shown.rs`](src-tauri/src/shown.rs) · [`tray.rs`](src-tauri/src/tray.rs) · [`quit.rs`](src-tauri/src/quit.rs) · [`settings_window.rs`](src-tauri/src/settings_window.rs) · [`shell.rs`](src-tauri/src/shell.rs) | 窗口大小和位置、鼠标穿透、显示和隐藏、托盘和菜单、退出、设置窗口、打开链接和文件 |
 | [`src-tauri/src/server.rs`](src-tauri/src/server.rs) · [`server/`](src-tauri/src/server) | 接收 hook 的本地 HTTP 服务，挂起权限请求 |
-| [`src-tauri/src/hooks.rs`](src-tauri/src/hooks.rs) · [`transcript.rs`](src-tauri/src/transcript.rs) · [`hotkeys.rs`](src-tauri/src/hotkeys.rs) | 安装 hook、读会话记录、审批快捷键 |
+| [`src-tauri/src/hooks.rs`](src-tauri/src/hooks.rs) · [`token.rs`](src-tauri/src/token.rs) · [`transcript.rs`](src-tauri/src/transcript.rs) · [`hotkeys.rs`](src-tauri/src/hotkeys.rs) | 安装 hook、hook 带的口令、读会话记录、审批快捷键 |
 | [`src-tauri/src/desktop_sessions.rs`](src-tauri/src/desktop_sessions.rs) · [`claude_app.rs`](src-tauri/src/claude_app.rs) · [`handoff.rs`](src-tauri/src/handoff.rs) | 桌面版的分支会话、切到会话、打开 Claude 和把活交过去 |
 | [`src-tauri/src/quota.rs`](src-tauri/src/quota.rs) | Claude 额度和状态栏中继 |
 | [`src-tauri/src/ai.rs`](src-tauri/src/ai.rs) · [`ai/`](src-tauri/src/ai) · [`secrets.rs`](src-tauri/src/secrets.rs) · [`screen.rs`](src-tauri/src/screen.rs) | AI 聊天和读文件、密钥、截屏 |
@@ -334,6 +344,7 @@ README 里的配图由 `python docs/readme/make_art.py` 从导入的动画生成
 | [`src-tauri/src/update.rs`](src-tauri/src/update.rs) · [`store.rs`](src-tauri/src/store.rs) | 检查、下载、安装更新；读写桌宠自己的文件 |
 | [`scenes/`](scenes) | 桌宠自己的动画（用 Clawd 400 的引擎渲染） |
 | [`scripts/`](scripts) · [`docs/`](docs) | 导入素材、生成触发一览和 README 配图 |
+| [`tools/`](tools) · [`tests/`](tests) · [`.github/`](.github) | 浏览器里预览页面、Windows 上的冒烟测试，前端单元测试，CI、发版和依赖更新 |
 | [`docs/dev/`](docs/dev) | 各部分为什么这样做，改代码前看 |
 
 ## 许可证

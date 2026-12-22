@@ -85,8 +85,8 @@ Rust：
 
 要一起改的：
 
-- Rust 版本：`rust-toolchain.toml` 和三个工作流里的 `dtolnay/rust-toolchain@…`。
+- Rust 版本：`rust-toolchain.toml` 和三个工作流里 `dtolnay/rust-toolchain` 下的 `toolchain:`。
 - `src-tauri/rustfmt.toml` 和 config-dump 的 `rustfmt.toml`。
-- `CLAWD_400_REF`：`self-check.yml` 和 `release.yml`。
+- `CLAWD_400_REF`：`self-check.yml`、`release.yml` 和 README「快速开始」里 checkout 的那个提交。
 - 版本号：`package.json`、`Cargo.toml`、`tauri.conf.json`。
 - `docs/readme/*.gif` 每重新生成一次，仓库历史永久多约 2.4 MB，配图攒在一起改。
