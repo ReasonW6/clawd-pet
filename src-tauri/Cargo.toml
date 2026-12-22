@@ -54,7 +54,7 @@ windows = { version = "0.62", features = [
 ] }
 # What its `implement` macro writes refers to it by name (drops.rs).
 windows-core = "0.62"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Gdi",
